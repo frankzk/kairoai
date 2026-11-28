@@ -185,6 +185,8 @@ function world() {
     lag: false,
     /** Rechaza el campo min_daily_budget en la lectura de la cuenta. */
     noMinField: false,
+    /** Meta rechaza la lectura directa por id (se usa el borde de la cuenta). */
+    noDirect: false,
     onPost: null as null | ((post: Post) => Response | undefined),
     posts: [] as Post[],
   };
@@ -238,6 +240,19 @@ const graphFetch = async (input: string | URL | Request, init?: RequestInit) => 
   if (refused) return refused;
   if (url.pathname === "/v24.0/me/permissions")
     return json({ data: graph.permissions });
+  // Lectura directa de una campaña o conjunto por su id (con account_id).
+  const byId = /^\/v24\.0\/(\d+)$/.exec(url.pathname);
+  if (byId) {
+    if (graph.noDirect) return metaError(100);
+    for (const [account, list] of [
+      ...Object.entries(graph.campaigns),
+      ...Object.entries(graph.adsets),
+    ]) {
+      const entity = list.find((e) => e.id === byId[1]);
+      if (entity) return json({ ...entity, account_id: account });
+    }
+    return metaError(100);
+  }
   const match = /^\/v24\.0\/act_(\d+)(?:\/(campaigns|adsets))?$/.exec(
     url.pathname,
   );
@@ -509,7 +524,21 @@ describe("GET: vista previa leída en vivo", () => {
     });
   });
 
+  it("lee la campaña por su id aunque Meta rechace la búsqueda por la cuenta (caso Honduras)", async () => {
+    onGet = (path) => (path.endsWith("/campaigns") ? metaError(100, 400) : undefined);
+    const res = await get("account=901&level=campaign&id=90", "mireva-hn");
+    expect(res.status).toBe(200);
+    expect((await res.json()).budget.currentMinor).toBe(1000);
+  });
+
+  it("por id, una campaña de otra cuenta no se acepta", async () => {
+    expect((await (await get("account=111&level=campaign&id=90")).json()).blocked).toBe(
+      BUDGET_TEXT.notFound,
+    );
+  });
+
   it("si Meta no deja leer la campaña: error genérico, sin el texto del proveedor", async () => {
+    graph.noDirect = true;
     onGet = (path) => (path.endsWith("/campaigns") ? metaError(200, 403) : undefined);
     const res = await get("account=111&level=campaign&id=10");
     expect(res.status).toBe(502);

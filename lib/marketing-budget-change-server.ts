@@ -203,6 +203,42 @@ async function readAccount(
   };
 }
 
+/**
+ * Una campaña o un conjunto por su id (`GET /{id}`), solo si es de `account`.
+ * null = existe pero es de otra cuenta; lanza si Meta no lo deja leer.
+ */
+async function readEntityById(
+  graph: Graph,
+  account: string,
+  level: BudgetLevel,
+  id: string,
+  signal: AbortSignal,
+): Promise<BudgetEntity | null> {
+  const url = new URL(`${root(graph)}/${id}`);
+  url.searchParams.set("fields", `${FIELDS[level]},account_id`);
+  const response = await graph.fetcher(url, {
+    headers: graph.headers,
+    signal,
+    cache: "no-store",
+    redirect: "error",
+  });
+  const body = obj(await response.json().catch(() => null));
+  if (!response.ok || body.error) {
+    // Solo el código y subcódigo de Meta (sin su texto) para diagnosticar.
+    const error = obj(body.error);
+    warn(graph, "leer por id (Meta)", {
+      status: response.status,
+      code: error.code ?? null,
+      subcode: error.error_subcode ?? null,
+      type: typeof error.type === "string" ? error.type : null,
+    });
+    throw new Error(`Provider HTTP error ${response.ok ? 400 : response.status}`);
+  }
+  if (String(body.account_id ?? "").replace(/^act_/, "") !== account) return null;
+  const entity = metaBudgetEntity(body, level);
+  return entity?.id === id ? entity : null;
+}
+
 /** Una campaña o un conjunto, por el borde de su cuenta. */
 async function readEntity(
   graph: Graph,
@@ -211,6 +247,17 @@ async function readEntity(
   id: string,
   signal: AbortSignal,
 ): Promise<BudgetEntity | null> {
+  // Primero, el objeto por su id (28/11/2026): la búsqueda por el borde de la
+  // cuenta con `filtering` + `effective_status` Meta la rechazó con 400 en
+  // producción (Honduras). Se valida que sea de la cuenta pedida.
+  const direct = await readEntityById(graph, account, level, id, signal).catch(
+    (error) => {
+      if (signal.aborted) throw error;
+      warn(graph, "leer por id", { reason: metaAccountFailure(error) });
+      return undefined;
+    },
+  );
+  if (direct !== undefined) return direct;
   const edge = EDGE[level];
   const read = (field: string) =>
     metaPages(
