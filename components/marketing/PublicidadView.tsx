@@ -1,9 +1,12 @@
 "use client";
 // Pestaña "Publicidad" de Marketing (25/11/2026): la tabla del administrador
 // de anuncios (campañas, conjuntos de anuncios y anuncios con sus métricas)
-// dentro de Kairo, con el período de arriba. SOLO LECTURA: no hay interruptor
-// de encender/apagar, ni edición de presupuesto, ni botón de crear campaña
-// (el token de Meta es de lectura y el equipo pidió "solo ver").
+// dentro de Kairo, con el período de arriba. Casi todo es de lectura: no hay
+// interruptor de encender/apagar ni botón de crear campaña. Lo único que se
+// cambia desde aquí es el presupuesto DIARIO de una campaña (CBO) o de un
+// conjunto (ABO) en Meta, con el botón «Cambiar presupuesto» (28/11/2026):
+// solo quien puede editar Marketing, siempre con confirmación y anotado en el
+// historial de cambios (components/marketing/BudgetChangeDialog.tsx).
 //
 // Los números son los que reporta Meta, no los pedidos reales de Kairo; todo
 // se muestra en USD como el resto de Marketing ("Conversión pendiente" cuando
@@ -28,6 +31,7 @@ import {
   RefreshCw,
   Search,
   Target,
+  Wallet,
   X,
 } from "lucide-react";
 import {
@@ -68,6 +72,7 @@ import {
 import type { MarketingControl } from "@/lib/marketing-real-orders";
 import { costCapReadyAds } from "@/lib/marketing-cost-cap-move";
 import { DECISION_RULES } from "@/lib/marketing-decisions";
+import { BudgetChangeDialog, type BudgetRowInfo } from "./BudgetChangeDialog";
 import { useUsdRate } from "./UsdContext";
 import { useResource } from "./useMarketing";
 import { count, money, shortDate } from "./format";
@@ -174,10 +179,13 @@ function readColumnChoices(): Partial<Record<PublicidadColumn, boolean>> {
 export function PublicidadView({
   period,
   revision,
+  canEdit = false,
 }: {
   period: MarketingPeriod | null;
   /** The page's "Actualizar": asks Meta again (skips the short cache). */
   revision: number;
+  /** Can edit Marketing: shows «Cambiar presupuesto» (the route checks it again). */
+  canEdit?: boolean;
 }) {
   const store = useMarketingStore();
   const fx = useUsdRate();
@@ -225,6 +233,8 @@ export function PublicidadView({
     setFilterOpen(null);
   }
   const [nonce, setNonce] = useState(0);
+  // «Cambiar presupuesto»: the row it was opened from (null = closed).
+  const [budgetRow, setBudgetRow] = useState<BudgetRowInfo | null>(null);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [choices, setChoices] = useState<
     Partial<Record<PublicidadColumn, boolean>>
@@ -732,6 +742,7 @@ export function PublicidadView({
             : "";
 
   return (
+    <>
     <div className={r.report}>
       <section className={p.view} aria-labelledby="publicidad-titulo">
         <h2 id="publicidad-titulo" className="sr-only">
@@ -1225,6 +1236,43 @@ export function PublicidadView({
                           )}
                           <CopyId id={row.id} what={meta.column} />
                         </small>
+                        {canEdit &&
+                          platform === "meta" &&
+                          level !== "ad" &&
+                          row.budget &&
+                          row.status !== "deleted" && (
+                            <button
+                              type="button"
+                              className={p.budgetButton}
+                              title={
+                                row.budget.scope === "campaign"
+                                  ? "El presupuesto es de la campaña (CBO): cambiarlo aplica a todos sus conjuntos."
+                                  : row.budget.kind === "lifetime"
+                                    ? "Usa presupuesto total: se cambia en Meta."
+                                    : `Cambiar en Meta el presupuesto diario de ${level === "campaign" ? "esta campaña" : "este conjunto"}.`
+                              }
+                              aria-label={`Cambiar presupuesto de ${row.name}`}
+                              onClick={() =>
+                                setBudgetRow({
+                                  level: level === "campaign" ? "campaign" : "adset",
+                                  accountId: row.accountId,
+                                  accountName: row.accountName,
+                                  id: row.id,
+                                  name: row.name,
+                                  campaignName: row.campaignName,
+                                  spendUsd: row.spend,
+                                  results: row.results,
+                                  resultType: row.resultType,
+                                  periodText: period
+                                    ? periodLabelText(period, today)
+                                    : "período elegido",
+                                })
+                              }
+                            >
+                              <Wallet size={11} aria-hidden />
+                              Cambiar presupuesto
+                            </button>
+                          )}
                         {readyAds?.has(`${row.accountId}:${row.id}`) && (
                           <span
                             className={p.readyTag}
@@ -1292,11 +1340,21 @@ export function PublicidadView({
         )}
         <p className={p.foot}>
           {platform === "meta"
-            ? "Los datos son los que reporta Meta: compras y valor de conversión del píxel, leads y resultados de Meta (atribución 7 días clic / 1 día vista). No son los pedidos reales de Kairo. Costo por compra, ROAS, CTR y CPC se calculan con los totales; los importes van en USD con la referencia de conversión de arriba. Se listan las filas con gasto o impresiones en el período y las activas sin entrega; las pausadas sin gasto no aparecen. \"Eliminado\" es una campaña, conjunto o anuncio que gastó en el período y que Meta ya no lista (se eliminó o archivó); si se volvió a crear con el mismo nombre, la nueva sale en otra fila. Es solo lectura: desde Kairo no se enciende, apaga ni edita nada en Meta."
+            ? "Los datos son los que reporta Meta: compras y valor de conversión del píxel, leads y resultados de Meta (atribución 7 días clic / 1 día vista). No son los pedidos reales de Kairo. Costo por compra, ROAS, CTR y CPC se calculan con los totales; los importes van en USD con la referencia de conversión de arriba. Se listan las filas con gasto o impresiones en el período y las activas sin entrega; las pausadas sin gasto no aparecen. \"Eliminado\" es una campaña, conjunto o anuncio que gastó en el período y que Meta ya no lista (se eliminó o archivó); si se volvió a crear con el mismo nombre, la nueva sale en otra fila. Desde Kairo no se enciende, apaga ni crea nada en Meta; lo único que se puede cambiar es el presupuesto diario de una campaña o conjunto, con «Cambiar presupuesto» (con confirmación y anotado en el historial de cambios)."
             : "Los datos son los que TikTok reportó a Make, no los pedidos reales de Kairo; compras = Complete Payment. Los importes van en USD con la referencia de conversión de arriba. Es solo lectura."}
         </p>
       </section>
     </div>
+    {/* Outside .report, whose button and input styles would leak into the dialog. */}
+    {budgetRow && (
+      <BudgetChangeDialog
+        row={budgetRow}
+        onClose={() => setBudgetRow(null)}
+        // The table reads Meta again (skipping the 60 s cache) with the new budget.
+        onChanged={() => setNonce((value) => value + 1)}
+      />
+    )}
+    </>
   );
 }
 

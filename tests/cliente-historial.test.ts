@@ -13,6 +13,20 @@ describe("historial de entrega por cliente", () => {
     expect(estadoParaHistorial(fila("a", "1", { anulacion_excluida: true }), "annulled")).toBeNull();
   });
 
+  it("sin cierre en el rastreo, usa el estado de iComfly (Entregado / Devolución), como en Honduras", () => {
+    const forza = { guide_number: "FZ123", courier: "Forza" };
+    expect(estadoParaHistorial(fila("a", "1", { ...forza, icomfly_estado: "Entregado" }), "in_transit")).toBe("entregado");
+    expect(estadoParaHistorial(fila("a", "1", { ...forza, icomfly_estado: "Devolucion" }), "pending")).toBe("devuelto");
+    expect(estadoParaHistorial(fila("a", "1", { ...forza, icomfly_estado: "En_Reparto" }), "pending")).toBe("en_camino");
+    // El rastreo de la transportadora manda si ya cerró.
+    expect(estadoParaHistorial(fila("a", "1", { ...forza, icomfly_estado: "Entregado" }), "returned")).toBe("devuelto");
+    const h = resumirHistorial([
+      { row: fila("a", "1", { ...forza, icomfly_estado: "Entregado" }), status: "in_transit" },
+      { row: fila("b", "1", { ...forza, icomfly_estado: "Entregado" }), status: "pending" },
+    ]);
+    expect(h).toMatchObject({ total: 2, entregados: 2, devueltos: 0, tasa: 100, riesgo: "confiable" });
+  });
+
   it("resume por transportadora y calcula la tasa sobre lo resuelto", () => {
     const h = resumirHistorial([
       { row: fila("a", "1", { guide_number: "MLCR1", courier: "MailAmericas" }), status: "delivered" },

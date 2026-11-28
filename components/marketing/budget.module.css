@@ -1,0 +1,204 @@
+/* "Cambiar presupuesto" (Publicidad): lo propio del diálogo. El marco
+   (overlay, cabecera, bloques, estados, botones) es el de "Pasar a COST CAP",
+   en acciones.module.css. Colores: solo los tokens --mk-* del tema. */
+
+.skeleton {
+  display: inline-block;
+  width: 70px;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--mk-soft);
+  vertical-align: middle;
+}
+.factUnit {
+  display: block;
+  color: var(--mk-muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: normal;
+}
+.info {
+  background: var(--mk-accent-soft);
+  color: var(--mk-text);
+}
+
+.entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.amount {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--mk-border);
+  border-radius: 8px;
+  background: var(--mk-surface);
+  color: var(--mk-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.amount:focus-within {
+  border-color: var(--mk-accent);
+  box-shadow: 0 0 0 3px var(--mk-accent-soft);
+}
+.amount input {
+  width: 110px;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--mk-text);
+  font: inherit;
+  font-size: 17px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.amount input::placeholder {
+  color: var(--mk-subtle);
+  font-weight: 500;
+}
+.amount:has(input[aria-invalid="true"]) {
+  border-color: var(--mk-warn);
+}
+.quick {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.quick button {
+  min-width: 56px;
+  font-variant-numeric: tabular-nums;
+}
+.quick button[aria-pressed="true"] {
+  border-color: var(--mk-accent);
+  background: var(--mk-accent-soft);
+  color: var(--mk-text);
+}
+.hint {
+  margin: 6px 0 0;
+  color: var(--mk-muted);
+  font-size: 12px;
+}
+
+/* Ahora → Nuevo, con el % grande a la derecha. */
+.compare {
+  display: grid;
+  grid-template-columns: minmax(0, auto) auto minmax(0, auto) 1fr;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--mk-border);
+  border-radius: 10px;
+}
+.compare > div {
+  display: grid;
+  min-width: 0;
+}
+.compareLabel {
+  color: var(--mk-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.compare strong {
+  font-size: 16px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.arrow {
+  color: var(--mk-subtle);
+  font-size: 16px;
+}
+.change {
+  justify-self: end;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--mk-soft);
+  color: var(--mk-muted);
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.compare[data-direction="up"] .change {
+  background: var(--mk-good-soft);
+  color: var(--mk-good);
+}
+.compare[data-direction="down"] .change {
+  background: var(--mk-warn-soft);
+  color: var(--mk-warn);
+}
+.compare[data-large="true"] {
+  border-color: var(--mk-warn);
+}
+.compare[data-large="true"] .change {
+  background: var(--mk-warn-soft);
+  color: var(--mk-warn);
+}
+
+.confirm {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--mk-warn);
+  border-radius: 8px;
+  background: var(--mk-warn-soft);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.confirm input {
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  accent-color: var(--mk-accent);
+}
+.note {
+  display: grid;
+  gap: 4px;
+  color: var(--mk-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.note input {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--mk-border);
+  border-radius: 6px;
+  background: var(--mk-surface);
+  color: var(--mk-text);
+  font: inherit;
+  font-weight: 400;
+  font-size: 13px;
+}
+.note input:focus {
+  border-color: var(--mk-accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--mk-accent-soft);
+}
+
+@media (max-width: 480px) {
+  .compare {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  }
+  .change {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+  .amount {
+    flex: 1 1 100%;
+  }
+  .amount input {
+    width: 100%;
+  }
+}

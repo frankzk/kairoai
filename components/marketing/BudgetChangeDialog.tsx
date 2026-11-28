@@ -15,6 +15,7 @@ import {
   budgetChange,
   checkBudget,
   fromMinor,
+  isLargeChange,
   parseBudgetInput,
   percentText,
   quickBudgets,
@@ -195,6 +196,13 @@ export function BudgetChangeDialog({
     current != null && nextMinor != null && nextMinor > 0
       ? budgetChange(current, nextMinor)
       : null;
+  // Color of the % (any big change) and the extra checkbox (only when it is
+  // the one thing missing).
+  const big =
+    current != null &&
+    nextMinor != null &&
+    nextMinor > 0 &&
+    isLargeChange(current, nextMinor);
   const large = Boolean(check?.large);
   const ready = Boolean(check?.ok) && !busy;
   const quick =
@@ -453,7 +461,7 @@ export function BudgetChangeDialog({
                       </p>
                     </div>
 
-                    <div className={b.compare} data-direction={direction} data-large={large}>
+                    <div className={b.compare} data-direction={direction} data-large={big}>
                       <div>
                         <span className={b.compareLabel}>Ahora</span>
                         <strong>{money(fromMinor(current), currency)}</strong>

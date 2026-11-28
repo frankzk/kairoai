@@ -830,3 +830,30 @@
   color: var(--mk-muted);
   font-variant-numeric: tabular-nums;
 }
+
+/* «Cambiar presupuesto» (campañas y conjuntos de Meta, solo quien edita Marketing). */
+.budgetButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 3px 6px 0 0;
+  padding: 1px 8px 1px 6px;
+  border: 1px solid var(--mk-border);
+  border-radius: 999px;
+  background: var(--mk-surface);
+  color: var(--mk-accent);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.budgetButton:hover {
+  border-color: var(--mk-accent);
+  background: var(--mk-accent-soft);
+}
+.budgetButton:focus-visible {
+  outline: 2px solid var(--mk-accent);
+  outline-offset: 1px;
+}
