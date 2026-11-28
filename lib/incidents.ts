@@ -9,6 +9,7 @@ import {
   patronPersona,
   type AccionNovedad,
   type NovedadDePersona,
+  type ResumenResultados,
 } from "@/lib/productividad-novedades";
 import { DEFAULT_FINANCE_STORE_ID } from "@/lib/store-config";
 import { applyDetection, buildIncidentKey } from "@/lib/incidents-detect";
@@ -693,8 +694,11 @@ export async function getIncident(id: number, storeId?: number): Promise<Inciden
 // ventana Productividad de Novedades. Lo comparten la tabla
 // (listAccionesNovedades) y la lista de UNA persona (getNovedadesDePersona):
 // la misma tienda, el mismo periodo y "con persona", para que la lista tenga
-// tantas novedades como el numero que se apreto.
-const SELECT_ACCIONES = "incident_id, kind, created_at, actor:metadata->actor->>nombre, incidents!inner(store_id)";
+// tantas novedades como el numero que se apreto. La novedad unida (que ya hace
+// falta para filtrar la tienda) trae tambien su estado y su ultimo tracking de
+// hoy: con eso sale la columna Efectividad sin otra consulta.
+const SELECT_ACCIONES =
+  "incident_id, kind, to_status, created_at, actor:metadata->actor->>nombre, incidents!inner(store_id, status, last_tracking_group)";
 function accionesDelPeriodo(storeId: number, desdeIso: string, hastaIso: string) {
   return getDB()
     .from("incident_events")
@@ -741,6 +745,8 @@ export interface NovedadesDePersona {
   incompleto: boolean;
   /** Las de accion mas reciente primero, con la ficha de las primeras MAX_NOVEDADES_LISTA. */
   novedades: Array<NovedadDePersona & { incident: Incident | null }>;
+  /** Como terminaron TODAS (tambien las sin ficha): lo mismo que la columna Efectividad. */
+  resultados: ResumenResultados;
 }
 
 /**
@@ -795,6 +801,7 @@ export async function getNovedadesDePersona(
     acciones: r.acciones,
     incompleto,
     novedades: conFicha.map((n) => ({ ...n, incident: fichas.get(n.incident_id) ?? null })),
+    resultados: r.resultados,
   };
 }
 

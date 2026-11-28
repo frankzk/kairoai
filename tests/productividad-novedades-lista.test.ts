@@ -159,16 +159,17 @@ describe("cómo terminó el envío", () => {
     expect(resultadoEntrega(null).clave).toBe("abierto");
   });
 
-  it("resume entregadas / devueltas / abiertas, y lo mismo de las que reprogramó", () => {
+  it("resume entregadas / devueltas / abiertas, y lo mismo de las que resolvió (sin las descartadas)", () => {
     const r = resumenResultados([
-      { group: "delivered", tipos: { reprogramada: 1 } },
-      { group: "delivered", tipos: { llamada: 2 } },
-      { group: "returned", tipos: { reprogramada: 2 } },
-      { group: "in_progress", tipos: { reprogramada: 1 } },
-      { group: "", tipos: { nota: 1 } },
+      { group: "delivered", resolvio: true },
+      { group: "delivered", resolvio: false },
+      { group: "returned", resolvio: true },
+      { group: "in_progress", resolvio: true },
+      { group: "", resolvio: false },
+      { group: "returned", status: "descartada", resolvio: true },
     ]);
-    expect(r.todas).toEqual({ total: 5, entregado: 2, devuelto: 1, abierto: 2 });
-    expect(r.reprogramadas).toEqual({ total: 3, entregado: 1, devuelto: 1, abierto: 1 });
+    expect(r.todas).toEqual({ total: 6, entregado: 2, devuelto: 2, abierto: 2 });
+    expect(r.resueltas).toEqual({ total: 3, entregado: 1, devuelto: 1, abierto: 1 });
   });
 });
 
@@ -201,7 +202,7 @@ describe("conteo de la tabla == lista de la persona, de punta a punta con la bas
     expect(acciones).toHaveLength(2); // 1.200 acciones suyas: dos paginas
     for (const c of acciones) {
       expect(c.ops).toEqual(expect.arrayContaining([
-        ["select", "incident_id, kind, created_at, actor:metadata->actor->>nombre, incidents!inner(store_id)"],
+        ["select", "incident_id, kind, to_status, created_at, actor:metadata->actor->>nombre, incidents!inner(store_id, status, last_tracking_group)"],
         ["eq", "incidents.store_id", 1], ["gte", "created_at", FROM], ["lt", "created_at", TO],
         ["not", "metadata->actor->>nombre", "is", null], ["ilike", "metadata->actor->>nombre", "%Leny%Mora%"],
         ["order", "created_at", { ascending: false }],

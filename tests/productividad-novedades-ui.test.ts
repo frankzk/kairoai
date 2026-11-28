@@ -8,7 +8,8 @@ import type { PersonaNovedades } from "../lib/productividad-novedades";
 import type { Incident } from "../lib/incidents-types";
 
 const persona = (over: Partial<PersonaNovedades> = {}): PersonaNovedades => ({
-  nombre: "Leny", novedades: 32, acciones: 50, llamadas: 30, reprogramadas: 10, notas: 8, otras: 2, porDia: {}, ...over,
+  nombre: "Leny", novedades: 32, acciones: 50, llamadas: 30, reprogramadas: 10, notas: 8, otras: 2, porDia: {},
+  efectividad: { total: 0, entregado: 0, devuelto: 0, abierto: 0 }, ...over,
 });
 
 const incidente = (over: Partial<Incident>): Incident => ({
@@ -40,11 +41,11 @@ describe("la lista de novedades de la persona", () => {
     total: 3, acciones: 6, incompleto: false, max_novedades: 500,
     novedades: [
       { incident_id: 1, acciones: 4, primera: "2026-11-28T15:05:00.000Z", ultima: "2026-11-28T17:40:00.000Z",
-        tipos: { llamada: 2, reprogramada: 1, nota: 1 }, incident: incidente({}) },
+        tipos: { llamada: 2, reprogramada: 1, nota: 1 }, resolvio: true, incident: incidente({}) },
       { incident_id: 2, acciones: 1, primera: "2026-11-28T16:00:00.000Z", ultima: "2026-11-28T16:00:00.000Z",
-        tipos: { descartada: 1 }, incident: incidente({ id: 2, order_name: "MV1002", customer_name: "José", customer_phone: "8888 7777",
+        tipos: { descartada: 1 }, resolvio: false, incident: incidente({ id: 2, order_name: "MV1002", customer_name: "José", customer_phone: "8888 7777",
           status: "descartada", reprogramada_para: null, last_tracking_group: "returned" }) },
-      { incident_id: 3, acciones: 1, primera: "2026-11-28T16:30:00.000Z", ultima: "2026-11-28T16:30:00.000Z", tipos: { nota: 1 }, incident: null },
+      { incident_id: 3, acciones: 1, primera: "2026-11-28T16:30:00.000Z", ultima: "2026-11-28T16:30:00.000Z", tipos: { nota: 1 }, resolvio: false, incident: null },
     ],
   };
 
@@ -79,7 +80,7 @@ describe("la lista de novedades de la persona", () => {
     expect(html).toMatch(/Entregada<\/dt><dd[^>]*><span[^>]*>1<\/span><span[^>]*>50%/);
     expect(html).toMatch(/Devuelta<\/dt><dd[^>]*><span[^>]*>1<\/span>/);
     expect(html).toMatch(/Siguen abiertas<\/dt><dd[^>]*><span[^>]*>0<\/span>/);
-    expect(html).toContain("que reprogramó");
+    expect(html).toContain("que reprogramó o dio por resueltas");
   });
 
   it("avisa si el numero de la tabla ya no coincide o si el periodo se recorto; sin onOpen no hay botones", () => {
