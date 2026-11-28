@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { ChevronRight, RefreshCw, ShoppingBag, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronRight, ShoppingBag } from "lucide-react";
+import { DialogoProductividad, ErrorConReintento, FilasCargando } from "@/components/DialogoProductividad";
 import { getStatusDef } from "@/lib/leads-classify";
 import { formatLeadPhone } from "@/lib/phone-cr";
 import { resumenTipos } from "@/lib/leads-productividad-leads";
@@ -197,18 +198,12 @@ export default function ProductivityLeadsModal({
   onOpenLead?: (lead: LeadParaAbrir) => void;
   onClose: () => void;
 }) {
-  const titleId = useId();
-  const descId = useId();
-  const boxRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
   const rowRefs = useRef(new Map<number, HTMLButtonElement>());
   const ultimoAbierto = useRef<number | null>(null);
   const [data, setData] = useState<RespuestaLeadsDeAsesora | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [abriendo, setAbriendo] = useState<number | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
   const conDia = Date.parse(toIso) - Date.parse(fromIso) > 86_400_000 + 60_000;
 
   const cargar = useCallback(async (signal?: AbortSignal) => {
@@ -235,57 +230,8 @@ export default function ProductivityLeadsModal({
     return () => controller.abort();
   }, [cargar]);
 
-  // Al cerrar, el foco vuelve al numero que se apreto.
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    return () => previous?.focus?.();
-  }, []);
-
-  // Foco adentro; al volver de la ficha, en el lead que se abrio.
-  useEffect(() => {
-    if (suspendido) {
-      setAbriendo(null);
-      return;
-    }
-    const fila = ultimoAbierto.current != null ? rowRefs.current.get(ultimoAbierto.current) : null;
-    (fila ?? closeRef.current)?.focus();
-  }, [suspendido]);
-
-  // Dialogo de verdad: Esc cierra, Tab no se escapa, y las teclas no llegan a
-  // los atajos del tablero de atras (j/k/Enter// en LeadsBoard).
-  useEffect(() => {
-    if (suspendido) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        e.preventDefault();
-        onCloseRef.current();
-        return;
-      }
-      if (e.key !== "Tab") {
-        e.stopPropagation();
-        return;
-      }
-      const box = boxRef.current;
-      if (!box) return;
-      const items = Array.from(box.querySelectorAll<HTMLElement>("button:not([disabled])"));
-      if (!items.length) return;
-      const first = items[0];
-      const last = items[items.length - 1];
-      const active = document.activeElement as HTMLElement | null;
-      if (!box.contains(active) || active === box) {
-        e.preventDefault();
-        (e.shiftKey ? last : first).focus();
-      } else if (!e.shiftKey && active === last) {
-        e.preventDefault();
-        first.focus();
-      } else if (e.shiftKey && active === first) {
-        e.preventDefault();
-        last.focus();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => document.removeEventListener("keydown", onKeyDown, true);
+    if (suspendido) setAbriendo(null);
   }, [suspendido]);
 
   const abrir = (lead: LeadParaAbrir) => {
@@ -296,75 +242,34 @@ export default function ProductivityLeadsModal({
   };
 
   return (
-    <div
-      hidden={suspendido}
-      className={`fixed inset-0 z-50 ${suspendido ? "hidden" : "flex"} items-end justify-center bg-[rgb(15_15_30/0.36)] p-0 sm:items-center sm:p-4 dark:bg-black/60`}
-      onClick={onClose}
+    <DialogoProductividad
+      titulo={<>Leads que gestionó {nombre}</>}
+      descripcion={
+        <>
+          {periodoLabel} · {data ? `${data.total} ${data.total === 1 ? "lead" : "leads"}, ${data.gestiones} ${data.gestiones === 1 ? "gestión" : "gestiones"}` : `${esperado} ${esperado === 1 ? "lead" : "leads"}`}.
+          {" "}Cuenta cada lead con al menos una gestión suya (resultado, WhatsApp o pedido); abrir la ficha sin registrar nada no cuenta.
+        </>
+      }
+      suspendido={suspendido}
+      cargando={loading}
+      onClose={onClose}
+      focoAlVolver={() => (ultimoAbierto.current != null ? rowRefs.current.get(ultimoAbierto.current) : null)}
     >
-      <div
-        ref={boxRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={descId}
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-[10px] border border-border bg-card shadow-[0_12px_32px_-8px_rgb(20_20_31/0.18),0_2px_6px_rgb(20_20_31/0.06)] outline-none sm:max-h-[80vh] sm:rounded-[10px]"
-      >
-        <div className="flex items-start gap-3 px-4 pb-3 pt-4">
-          <div className="min-w-0 flex-1">
-            <h2 id={titleId} className="text-[15px] font-semibold leading-snug text-foreground">
-              Leads que gestionó {nombre}
-            </h2>
-            <p id={descId} className="mt-1 text-xs leading-[1.45] text-muted-foreground">
-              {periodoLabel} · {data ? `${data.total} ${data.total === 1 ? "lead" : "leads"}, ${data.gestiones} ${data.gestiones === 1 ? "gestión" : "gestiones"}` : `${esperado} ${esperado === 1 ? "lead" : "leads"}`}.
-              {" "}Cuenta cada lead con al menos una gestión suya (resultado, WhatsApp o pedido); abrir la ficha sin registrar nada no cuenta.
-            </p>
-          </div>
-          <button
-            ref={closeRef}
-            type="button"
-            onClick={onClose}
-            aria-label="Cerrar"
-            className="-mr-1 -mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto pb-2" aria-busy={loading}>
-          {loading && !data ? (
-            <ul aria-hidden="true" className="divide-y divide-border/60 border-t border-border/60">
-              {Array.from({ length: Math.min(Math.max(esperado, 1), 5) }, (_, i) => (
-                <li key={i} className="px-4 py-3">
-                  <span className="block h-3 w-40 rounded-sm bg-muted" />
-                  <span className="mt-2 block h-3 w-24 rounded-sm bg-muted" />
-                </li>
-              ))}
-            </ul>
-          ) : error ? (
-            <div role="alert" className="px-4 py-8 text-center">
-              <p className="text-sm text-muted-foreground">{error}</p>
-              <button
-                type="button"
-                onClick={() => void cargar()}
-                className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <RefreshCw className="h-3 w-3" aria-hidden="true" /> Reintentar
-              </button>
-            </div>
-          ) : data ? (
-            <ListaLeadsDeAsesora
-              data={data}
-              esperado={esperado}
-              timeZone={timeZone}
-              conDia={conDia}
-              abriendo={abriendo}
-              onOpen={abrir}
-              rowRefs={rowRefs}
-            />
-          ) : null}
-        </div>
-      </div>
-    </div>
+      {loading && !data ? (
+        <FilasCargando esperado={esperado} />
+      ) : error ? (
+        <ErrorConReintento error={error} onRetry={() => void cargar()} />
+      ) : data ? (
+        <ListaLeadsDeAsesora
+          data={data}
+          esperado={esperado}
+          timeZone={timeZone}
+          conDia={conDia}
+          abriendo={abriendo}
+          onOpen={abrir}
+          rowRefs={rowRefs}
+        />
+      ) : null}
+    </DialogoProductividad>
   );
 }

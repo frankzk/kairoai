@@ -167,6 +167,18 @@ const SOURCE_KEYS: Record<IncidentSource, true> = {
 };
 
 export const INCIDENT_STATUSES = Object.keys(STATUS_KEYS) as IncidentStatus[];
+
+/** Como se nombra cada estado en pantalla (bandeja, detalle, Productividad). */
+export const INCIDENT_STATUS_LABEL: Record<IncidentStatus, string> = {
+  pendiente: "Pendiente",
+  reprogramada: "Reprogramada",
+  reprog_fallida: "Reprog. fallida",
+  sin_contestar: "Sin contestar",
+  no_llamar: "No llamar",
+  resuelta: "Resuelta",
+  perdida: "Perdida",
+  descartada: "Descartada",
+};
 export const INCIDENT_CATEGORIES = Object.keys(CATEGORY_KEYS) as IncidentCategory[];
 export const INCIDENT_SOURCES = Object.keys(SOURCE_KEYS) as IncidentSource[];
 

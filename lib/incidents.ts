@@ -1,7 +1,15 @@
 import { getDB } from "@/lib/db";
 import { COLUMNAS_PEDIDO_ICOMFLY, productosDePedidoIcomfly, type PedidoIcomflyCrudo } from "@/lib/icomfly-pedidos";
 import { identidadActual } from "@/lib/identidad";
-import type { AccionNovedad } from "@/lib/productividad-novedades";
+import {
+  LOTE_NOVEDADES,
+  MAX_ACCIONES_LISTA,
+  MAX_NOVEDADES_LISTA,
+  novedadesDePersona,
+  patronPersona,
+  type AccionNovedad,
+  type NovedadDePersona,
+} from "@/lib/productividad-novedades";
 import { DEFAULT_FINANCE_STORE_ID } from "@/lib/store-config";
 import { applyDetection, buildIncidentKey } from "@/lib/incidents-detect";
 import { buildTrend } from "@/lib/incidents-trend";
@@ -681,19 +689,28 @@ export async function getIncident(id: number, storeId?: number): Promise<Inciden
   return (data as Incident | null) ?? null;
 }
 
-// Las acciones con persona de una tienda en [desde, hasta): la ventana
-// Productividad de Novedades. Paginado (PostgREST corta en 1.000).
+// Las acciones con persona de una tienda en [desde, hasta): el filtro de la
+// ventana Productividad de Novedades. Lo comparten la tabla
+// (listAccionesNovedades) y la lista de UNA persona (getNovedadesDePersona):
+// la misma tienda, el mismo periodo y "con persona", para que la lista tenga
+// tantas novedades como el numero que se apreto.
+const SELECT_ACCIONES = "incident_id, kind, created_at, actor:metadata->actor->>nombre, incidents!inner(store_id)";
+function accionesDelPeriodo(storeId: number, desdeIso: string, hastaIso: string) {
+  return getDB()
+    .from("incident_events")
+    .select(SELECT_ACCIONES)
+    .eq("incidents.store_id", storeId)
+    .gte("created_at", desdeIso)
+    .lt("created_at", hastaIso)
+    .not("metadata->actor->>nombre", "is", null);
+}
+
+// Paginado (PostgREST corta en 1.000).
 export async function listAccionesNovedades(storeId: number, desdeIso: string, hastaIso: string): Promise<AccionNovedad[]> {
   const pageSize = 1000;
   const all: AccionNovedad[] = [];
   for (let from = 0; ; from += pageSize) {
-    const { data, error } = await getDB()
-      .from("incident_events")
-      .select("incident_id, kind, created_at, actor:metadata->actor->>nombre, incidents!inner(store_id)")
-      .eq("incidents.store_id", storeId)
-      .gte("created_at", desdeIso)
-      .lt("created_at", hastaIso)
-      .not("metadata->actor->>nombre", "is", null)
+    const { data, error } = await accionesDelPeriodo(storeId, desdeIso, hastaIso)
       .order("id")
       .range(from, from + pageSize - 1);
     if (error) throw new Error(`listAccionesNovedades: ${error.message}`);
@@ -702,6 +719,83 @@ export async function listAccionesNovedades(storeId: number, desdeIso: string, h
     if (page.length < pageSize) break;
   }
   return all;
+}
+
+/**
+ * Columnas de la novedad que muestra la lista y que necesita el detalle para
+ * abrirse al instante (la forma de `Incident`). El detalle completo (historial,
+ * tracking) lo trae despues el popup, como desde la bandeja.
+ */
+export const COLUMNAS_NOVEDAD_LISTA = [
+  "id", "store_id", "incident_key", "source", "order_name", "guide_number", "shopify_order_id",
+  "customer_name", "customer_phone", "courier", "cod_amount", "category", "status", "detail", "notes",
+  "reprogramada_para", "reprogramada_at", "intentos_llamada", "ultimo_intento_at", "last_tracking_status",
+  "last_tracking_group", "manual_override", "created_at", "updated_at",
+].join(",");
+
+export interface NovedadesDePersona {
+  /** Novedades distintas con al menos una accion suya (lo que dice la tabla). */
+  total: number;
+  acciones: number;
+  /** Se llego al tope de acciones leidas: puede faltar alguna novedad vieja. */
+  incompleto: boolean;
+  /** Las de accion mas reciente primero, con la ficha de las primeras MAX_NOVEDADES_LISTA. */
+  novedades: Array<NovedadDePersona & { incident: Incident | null }>;
+}
+
+/**
+ * Las novedades detras del numero "Novedades" de UNA persona en Productividad.
+ *
+ * Lee SOLO sus acciones: el filtro de la tabla mas un ilike por su nombre
+ * (patronPersona, que deja pasar de mas y nunca de menos), de la mas reciente a
+ * la mas vieja, en paginas de 1.000 y con tope MAX_ACCIONES_LISTA. Despues la
+ * regla de la tabla (novedadesDePersona) decide cuales cuentan. Las fichas se
+ * leen por id (llave primaria) y tienda, en tandas de LOTE_NOVEDADES.
+ */
+export async function getNovedadesDePersona(
+  storeId: number,
+  persona: string,
+  desdeIso: string,
+  hastaIso: string
+): Promise<NovedadesDePersona> {
+  const pageSize = 1000;
+  const acciones: AccionNovedad[] = [];
+  let incompleto = false;
+  for (let from = 0; ; from += pageSize) {
+    if (from >= MAX_ACCIONES_LISTA) {
+      incompleto = true;
+      break;
+    }
+    const { data, error } = await accionesDelPeriodo(storeId, desdeIso, hastaIso)
+      .ilike("metadata->actor->>nombre", patronPersona(persona))
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(from, from + pageSize - 1);
+    if (error) throw new Error(`getNovedadesDePersona: ${error.message}`);
+    const page = (data ?? []) as unknown as AccionNovedad[];
+    acciones.push(...page);
+    if (page.length < pageSize) break;
+  }
+  const r = novedadesDePersona(acciones, persona, desdeIso, hastaIso);
+  const conFicha = r.novedades.slice(0, MAX_NOVEDADES_LISTA);
+  const fichas = new Map<number, Incident>();
+  for (let i = 0; i < conFicha.length; i += LOTE_NOVEDADES) {
+    const ids = conFicha.slice(i, i + LOTE_NOVEDADES).map((n) => n.incident_id);
+    const { data, error } = await getDB()
+      .from("incidents")
+      .select(COLUMNAS_NOVEDAD_LISTA)
+      .eq("store_id", storeId)
+      .in("id", ids)
+      .limit(ids.length);
+    if (error) throw new Error(`getNovedadesDePersona(incidents): ${error.message}`);
+    for (const row of (data ?? []) as unknown as Incident[]) fichas.set(Number(row.id), row);
+  }
+  return {
+    total: r.novedades.length,
+    acciones: r.acciones,
+    incompleto,
+    novedades: conFicha.map((n) => ({ ...n, incident: fichas.get(n.incident_id) ?? null })),
+  };
 }
 
 export async function listIncidentEvents(incidentId: number): Promise<IncidentEvent[]> {
