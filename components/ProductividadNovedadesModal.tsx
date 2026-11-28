@@ -7,12 +7,16 @@ import { horaDeGestion } from "@/components/ProductivityLeadsModal";
 import { formatLeadPhone } from "@/lib/phone-cr";
 import { INCIDENT_STATUS_LABEL, type Incident } from "@/lib/incidents-types";
 import {
+  cerradas,
   resultadoEntrega,
   resumenResultados,
   resumenTiposNovedad,
+  textoEfectividad,
+  tasaEfectividad,
   type ConteoResultados,
   type NovedadDePersona,
   type ResultadoEntrega,
+  type ResumenResultados as Resumen,
 } from "@/lib/productividad-novedades";
 
 export interface NovedadDeLista extends NovedadDePersona {
@@ -24,6 +28,11 @@ export interface RespuestaNovedadesDePersona {
   acciones: number;
   incompleto: boolean;
   max_novedades: number;
+  /**
+   * Como terminaron TODAS sus novedades del periodo (tambien las que no traen
+   * ficha). Lo calcula el servidor con la regla de la columna Efectividad.
+   */
+  resultados?: Resumen;
   novedades: NovedadDeLista[];
 }
 
@@ -50,13 +59,15 @@ const ESTILO_RESULTADO: Record<ResultadoEntrega, string> = {
 
 const pct = (n: number, total: number) => (total ? `${Math.round((n / total) * 100)}%` : "—");
 
-function ResumenResultados({ todas, reprogramadas, recortada }: { todas: ConteoResultados; reprogramadas: ConteoResultados; recortada: boolean }) {
+function ResumenResultados({ todas, resueltas, recortada }: { todas: ConteoResultados; resueltas: ConteoResultados; recortada: boolean }) {
   if (!todas.total) return null;
   const tiles: Array<{ clave: ResultadoEntrega; label: string; n: number }> = [
     { clave: "entregado", label: todas.entregado === 1 ? "Entregada" : "Entregadas", n: todas.entregado },
     { clave: "devuelto", label: todas.devuelto === 1 ? "Devuelta" : "Devueltas", n: todas.devuelto },
     { clave: "abierto", label: todas.abierto === 1 ? "Sigue abierta" : "Siguen abiertas", n: todas.abierto },
   ];
+  const nCerradas = cerradas(resueltas);
+  const conTasa = tasaEfectividad(resueltas) != null;
   return (
     <section aria-label="Cómo terminaron los envíos" className="mx-4 mb-3">
       <p className="mb-1.5 text-[11px] text-muted-foreground">
@@ -75,14 +86,26 @@ function ResumenResultados({ todas, reprogramadas, recortada }: { todas: ConteoR
           </div>
         ))}
       </dl>
-      {reprogramadas.total ? (
-        <p className="mt-2 text-xs text-foreground/90">
-          De las <span className="font-semibold tabular-nums">{reprogramadas.total}</span> que reprogramó:{" "}
-          <span className="font-semibold tabular-nums text-emerald-300">{reprogramadas.entregado}</span> {reprogramadas.entregado === 1 ? "entregada" : "entregadas"} ({pct(reprogramadas.entregado, reprogramadas.total)})
+      {resueltas.total ? (
+        <p className="mt-2 text-xs leading-relaxed text-foreground/90">
+          De las <span className="font-semibold tabular-nums">{resueltas.total}</span> que reprogramó o dio por resueltas (sin las descartadas):{" "}
+          <span className="font-semibold tabular-nums text-emerald-300">{resueltas.entregado}</span> {resueltas.entregado === 1 ? "entregada" : "entregadas"}
           {" · "}
-          <span className="tabular-nums">{reprogramadas.devuelto}</span> {reprogramadas.devuelto === 1 ? "devuelta" : "devueltas"}
+          <span className="tabular-nums">{resueltas.devuelto}</span> {resueltas.devuelto === 1 ? "devuelta" : "devueltas"}
           {" · "}
-          <span className="tabular-nums">{reprogramadas.abierto}</span> {reprogramadas.abierto === 1 ? "abierta" : "abiertas"}
+          <span className="tabular-nums">{resueltas.abierto}</span> {resueltas.abierto === 1 ? "abierta" : "abiertas"}.{" "}
+          {conTasa ? (
+            <>
+              Efectividad <span className="font-semibold tabular-nums">{textoEfectividad(resueltas)}</span>{" "}
+              <span className="text-muted-foreground">
+                (<span className="tabular-nums">{resueltas.entregado}</span> de <span className="tabular-nums">{nCerradas}</span> cerradas)
+              </span>
+            </>
+          ) : (
+            <span className="text-muted-foreground">
+              Efectividad: — (<span className="tabular-nums">{nCerradas}</span> {nCerradas === 1 ? "cerrada" : "cerradas"}, muy pocas para un %)
+            </span>
+          )}
         </p>
       ) : null}
     </section>
@@ -107,9 +130,17 @@ export function ListaNovedadesDePersona({
   rowRefs?: React.MutableRefObject<Map<number, HTMLButtonElement>>;
 }) {
   const recortada = data.total > data.novedades.length;
+  // Lo del servidor cubre todas sus novedades (y es lo que dice su celda de
+  // Efectividad); si no viniera, lo de las fichas que se muestran.
   const resumen = useMemo(
-    () => resumenResultados(data.novedades.filter((n) => n.incident).map((n) => ({ group: n.incident!.last_tracking_group, tipos: n.tipos }))),
-    [data.novedades]
+    () =>
+      data.resultados ??
+      resumenResultados(
+        data.novedades
+          .filter((n) => n.incident)
+          .map((n) => ({ group: n.incident!.last_tracking_group, status: n.incident!.status, resolvio: n.resolvio }))
+      ),
+    [data.resultados, data.novedades]
   );
   return (
     <>
@@ -123,7 +154,7 @@ export function ListaNovedadesDePersona({
           El período tiene demasiadas acciones: se muestran las más recientes. Acorta el rango para verlas todas.
         </p>
       ) : null}
-      <ResumenResultados todas={resumen.todas} reprogramadas={resumen.reprogramadas} recortada={recortada} />
+      <ResumenResultados todas={resumen.todas} resueltas={resumen.resueltas} recortada={recortada && !data.resultados} />
       {recortada ? (
         <p className="mx-4 mb-2 text-xs text-muted-foreground">
           Se muestran las {data.novedades.length} de acción más reciente, de {data.total}.

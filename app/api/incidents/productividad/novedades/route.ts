@@ -55,6 +55,9 @@ export async function GET(req: NextRequest) {
         acciones: r.acciones,
         incompleto: r.incompleto,
         max_novedades: MAX_NOVEDADES_LISTA,
+        // Sobre TODAS sus novedades (no solo las que traen ficha): son los
+        // mismos numeros que su celda de Efectividad en la tabla.
+        resultados: r.resultados,
         novedades: r.novedades,
       },
       { headers: { "Cache-Control": "private, no-store" } }

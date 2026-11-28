@@ -176,7 +176,7 @@ describe("lo que se lee de la base", () => {
         "range:0|999",
       ])
     );
-    expect(llamadas.some((l) => l.startsWith("select:") && l.includes("incidents!inner(store_id)"))).toBe(true);
+    expect(llamadas.some((l) => l.startsWith("select:") && l.includes("incidents!inner(store_id, status, last_tracking_group)"))).toBe(true);
   });
 });
 

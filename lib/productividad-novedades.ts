@@ -18,6 +18,14 @@ export interface AccionNovedad {
   created_at: string;
   /** metadata.actor.nombre: quien hizo la accion. */
   actor: string | null;
+  /** to_status del evento (los cambios de estado dicen a que estado pasaron). */
+  to_status?: string | null;
+  /**
+   * La novedad HOY, embebida en la misma lectura de acciones (el !inner que ya
+   * filtra la tienda): su estado y su ultimo tracking. Es lo que usa la
+   * columna Efectividad, sin otra consulta.
+   */
+  incidents?: { status?: string | null; last_tracking_group?: string | null } | null;
 }
 
 export interface PersonaNovedades {
@@ -32,6 +40,8 @@ export interface PersonaNovedades {
   otras: number;
   /** Novedades distintas trabajadas por dia local (YYYY-MM-DD). */
   porDia: Record<string, number>;
+  /** Columna Efectividad: como terminaron las que resolvio (ver `esResolucionPositiva`). */
+  efectividad: ConteoResultados;
 }
 
 export interface ResumenNovedades {
@@ -40,6 +50,8 @@ export interface ResumenNovedades {
   /** Novedades distintas trabajadas por alguien en el periodo. */
   novedades: number;
   acciones: number;
+  /** Efectividad del equipo: cada novedad resuelta cuenta una vez aunque la tocaran dos. */
+  efectividad: ConteoResultados;
 }
 
 // ─── La regla de la columna "Novedades" ──────────────────────────────────────
@@ -73,8 +85,12 @@ export function accionCuenta(a: Pick<AccionNovedad, "actor" | "created_at">, des
 export function resumenNovedades(acciones: AccionNovedad[], desdeIso: string, hastaIso: string): ResumenNovedades {
   const desde = new Date(desdeIso).getTime();
   const hasta = new Date(hastaIso).getTime();
-  const personas = new Map<string, PersonaNovedades & { _novedades: Set<string>; _porDia: Map<string, Set<string>> }>();
+  const personas = new Map<
+    string,
+    PersonaNovedades & { _novedades: Set<string>; _porDia: Map<string, Set<string>>; _resueltas: Map<string, EstadoHoy> }
+  >();
   const todas = new Set<string>();
+  const resueltasEquipo = new Map<string, EstadoHoy>();
   let total = 0;
 
   for (const a of acciones) {
@@ -92,8 +108,10 @@ export function resumenNovedades(acciones: AccionNovedad[], desdeIso: string, ha
         notas: 0,
         otras: 0,
         porDia: {},
+        efectividad: conteoVacio(),
         _novedades: new Set(),
         _porDia: new Map(),
+        _resueltas: new Map(),
       };
       personas.set(clave, p);
     }
@@ -110,17 +128,29 @@ export function resumenNovedades(acciones: AccionNovedad[], desdeIso: string, ha
       delDia.add(id);
       p._porDia.set(dia, delDia);
     }
+    if (esResolucionPositiva(a)) {
+      const hoy = estadoHoy(a);
+      p._resueltas.set(id, hoy);
+      resueltasEquipo.set(id, hoy);
+    }
     todas.add(id);
     total += 1;
   }
 
-  const lista: PersonaNovedades[] = Array.from(personas.values()).map(({ _novedades, _porDia, ...p }) => ({
+  const lista: PersonaNovedades[] = Array.from(personas.values()).map(({ _novedades, _porDia, _resueltas, ...p }) => ({
     ...p,
     novedades: _novedades.size,
     porDia: Object.fromEntries(Array.from(_porDia.entries()).map(([dia, ids]) => [dia, ids.size])),
+    efectividad: conteoEfectividad(_resueltas.values()),
   }));
   lista.sort((a, b) => b.novedades - a.novedades || b.acciones - a.acciones || a.nombre.localeCompare(b.nombre));
-  return { personas: lista, dias: diasDelRango(desdeIso, hastaIso), novedades: todas.size, acciones: total };
+  return {
+    personas: lista,
+    dias: diasDelRango(desdeIso, hastaIso),
+    novedades: todas.size,
+    acciones: total,
+    efectividad: conteoEfectividad(resueltasEquipo.values()),
+  };
 }
 
 // ─── La lista detras del numero ──────────────────────────────────────────────
@@ -134,6 +164,8 @@ export interface NovedadDePersona {
   ultima: string | null;
   /** Acciones por tipo (kind de incident_events). */
   tipos: Record<string, number>;
+  /** Tuvo en el periodo al menos una accion suya de resolucion positiva (`esResolucionPositiva`). */
+  resolvio: boolean;
 }
 
 /**
@@ -145,13 +177,14 @@ export function novedadesDePersona(
   persona: string,
   desdeIso: string,
   hastaIso: string
-): { novedades: NovedadDePersona[]; acciones: number } {
+): { novedades: NovedadDePersona[]; acciones: number; resultados: ResumenResultados } {
   const clave = clavePersona(persona);
   const desde = new Date(desdeIso).getTime();
   const hasta = new Date(hastaIso).getTime();
   const porId = new Map<number, NovedadDePersona>();
+  const hoyPorId = new Map<number, EstadoHoy>();
   let total = 0;
-  if (!clave) return { novedades: [], acciones: 0 };
+  if (!clave) return { novedades: [], acciones: 0, resultados: resumenResultados([]) };
   for (const a of acciones) {
     if (!accionCuenta(a, desde, hasta) || clavePersona(a.actor) !== clave) continue;
     const id = Number(a.incident_id);
@@ -159,10 +192,12 @@ export function novedadesDePersona(
     total += 1;
     let n = porId.get(id);
     if (!n) {
-      n = { incident_id: id, acciones: 0, primera: null, ultima: null, tipos: {} };
+      n = { incident_id: id, acciones: 0, primera: null, ultima: null, tipos: {}, resolvio: false };
       porId.set(id, n);
     }
+    hoyPorId.set(id, estadoHoy(a));
     n.acciones += 1;
+    if (esResolucionPositiva(a)) n.resolvio = true;
     n.tipos[a.kind] = (n.tipos[a.kind] ?? 0) + 1;
     const t = Date.parse(a.created_at);
     if (!n.primera || t < Date.parse(n.primera)) n.primera = a.created_at;
@@ -171,7 +206,10 @@ export function novedadesDePersona(
   const novedades = Array.from(porId.values()).sort(
     (a, b) => (Date.parse(b.ultima ?? "") || 0) - (Date.parse(a.ultima ?? "") || 0) || b.incident_id - a.incident_id
   );
-  return { novedades, acciones: total };
+  // Como terminaron TODAS (no solo las que traen ficha), con el estado de hoy
+  // que vino embebido en la misma lectura: es lo que dice la columna Efectividad.
+  const resultados = resumenResultados(novedades.map((n) => ({ ...hoyPorId.get(n.incident_id)!, resolvio: n.resolvio })));
+  return { novedades, acciones: total, resultados };
 }
 
 /**
@@ -268,25 +306,115 @@ export interface ConteoResultados {
   abierto: number;
 }
 
+const conteoVacio = (): ConteoResultados => ({ total: 0, entregado: 0, devuelto: 0, abierto: 0 });
+
+// ─── La regla de la columna "Efectividad" ────────────────────────────────────
+//
+// Lo que el dueño llama "resolvio positivamente": la persona reprogramo la
+// novedad (kind 'reprogramada') o la paso a mano a resuelta/reprogramada
+// (kind 'estado_cambiado', to_status 'resuelta' o 'reprogramada'), con una
+// accion suya que cuente en el periodo (`accionCuenta`: la fecha de la ACCION
+// manda). Se cuenta cada novedad una vez. No entran las que HOY estan
+// descartadas. Como termino cada una sale de su ultimo tracking HOY
+// (`resultadoEntrega`): entregada, devuelta (devuelto, no entregado, anulado)
+// o sigue abierta.
+//
+// Efectividad = entregadas / (entregadas + devueltas): solo sobre las ya
+// cerradas, porque las abiertas todavia pueden ir para cualquier lado (se
+// muestran aparte). Con menos de MIN_CERRADAS_EFECTIVIDAD cerradas no se da %.
+//
+// La usan la columna (`resumenNovedades`) y el resumen de la lista de la
+// persona (`novedadesDePersona` -> "De las N que reprogramó o dio por
+// resueltas"), con los mismos datos: tests/productividad-novedades-efectividad.test.ts.
+
+export const ESTADOS_RESOLUCION_POSITIVA: readonly string[] = ["resuelta", "reprogramada"];
+/** Con menos cerradas que esto, el % no se muestra (1 de 1 no es 100 %). */
+export const MIN_CERRADAS_EFECTIVIDAD = 5;
+
+export function esResolucionPositiva(a: Pick<AccionNovedad, "kind" | "to_status">): boolean {
+  if (a.kind === "reprogramada") return true;
+  return a.kind === "estado_cambiado" && ESTADOS_RESOLUCION_POSITIVA.includes(String(a.to_status ?? "").trim());
+}
+
+interface EstadoHoy {
+  status?: string | null;
+  group?: string | null;
+}
+
+function estadoHoy(a: Pick<AccionNovedad, "incidents">): EstadoHoy {
+  return { status: a.incidents?.status ?? null, group: a.incidents?.last_tracking_group ?? null };
+}
+
+/** Como terminaron las novedades resueltas, sin las que hoy estan descartadas. */
+export function conteoEfectividad(items: Iterable<EstadoHoy>): ConteoResultados {
+  const c = conteoVacio();
+  for (const it of Array.from(items)) {
+    if (String(it.status ?? "").trim() === "descartada") continue;
+    c.total += 1;
+    c[resultadoEntrega(it.group).clave] += 1;
+  }
+  return c;
+}
+
+export function cerradas(c: Pick<ConteoResultados, "entregado" | "devuelto">): number {
+  return c.entregado + c.devuelto;
+}
+
+/** entregadas / cerradas (0..1), o null si hay menos de MIN_CERRADAS_EFECTIVIDAD cerradas. */
+export function tasaEfectividad(c: Pick<ConteoResultados, "entregado" | "devuelto">): number | null {
+  const n = cerradas(c);
+  return n >= MIN_CERRADAS_EFECTIVIDAD ? c.entregado / n : null;
+}
+
+/** "41%" (como "% del total" en la misma tabla), o "—" con muestra chica. */
+export function textoEfectividad(c: Pick<ConteoResultados, "entregado" | "devuelto">): string {
+  const t = tasaEfectividad(c);
+  return t == null ? "—" : `${Math.round(t * 100)}%`;
+}
+
+/**
+ * Ordena por Efectividad (mayor o menor primero). Las de muestra chica (sin %)
+ * van SIEMPRE al final, en los dos sentidos: nadie queda primero con 1 de 1.
+ * Empates: mas cerradas primero.
+ */
+export function ordenarPorEfectividad<T>(filas: readonly T[], de: (f: T) => ConteoResultados, sentido: "desc" | "asc"): T[] {
+  const signo = sentido === "desc" ? -1 : 1;
+  const conTasa = filas.filter((f) => tasaEfectividad(de(f)) != null);
+  const sinTasa = filas.filter((f) => tasaEfectividad(de(f)) == null);
+  conTasa.sort((a, b) => signo * (tasaEfectividad(de(a))! - tasaEfectividad(de(b))!) || cerradas(de(b)) - cerradas(de(a)));
+  sinTasa.sort((a, b) => cerradas(de(b)) - cerradas(de(a)) || de(b).total - de(a).total);
+  return [...conTasa, ...sinTasa];
+}
+
+/** La frase completa de una celda (title / aria-label). */
+export function explicacionEfectividad(c: ConteoResultados, quien: string): string {
+  const n = cerradas(c);
+  if (!c.total) return `${quien}: ninguna novedad reprogramada o dada por resuelta en el período.`;
+  const abiertas = c.abierto ? `; ${c.abierto} ${c.abierto === 1 ? "sigue abierta" : "siguen abiertas"}` : "";
+  const base = `${quien}: de ${c.total} que reprogramó o dio por resueltas, ${c.entregado} ${c.entregado === 1 ? "entregada" : "entregadas"} de ${n} ${n === 1 ? "cerrada" : "cerradas"}${abiertas}`;
+  const t = tasaEfectividad(c);
+  return t == null ? `${base}. Muy pocas cerradas para dar un %.` : `${base}. Efectividad ${textoEfectividad(c)}.`;
+}
+
+export interface ResumenResultados {
+  /** Todas las novedades de la lista. */
+  todas: ConteoResultados;
+  /** Las que resolvio (regla de la columna Efectividad). */
+  resueltas: ConteoResultados;
+}
+
 /**
  * Resumen de arriba de la lista: de las novedades listadas, cuantas terminaron
- * entregadas, devueltas o siguen abiertas; y lo mismo solo para las que esa
- * persona reprogramo (lo que el dueño llama "resolvio positivamente").
+ * entregadas, devueltas o siguen abiertas; y lo mismo para las que esa persona
+ * resolvio con la regla de la columna Efectividad (sin las descartadas).
  */
 export function resumenResultados(
-  items: ReadonlyArray<{ group: string | null | undefined; tipos: Record<string, number> }>
-): { todas: ConteoResultados; reprogramadas: ConteoResultados } {
-  const vacio = (): ConteoResultados => ({ total: 0, entregado: 0, devuelto: 0, abierto: 0 });
-  const todas = vacio();
-  const reprogramadas = vacio();
+  items: ReadonlyArray<{ group?: string | null; status?: string | null; resolvio: boolean }>
+): ResumenResultados {
+  const todas = conteoVacio();
   for (const it of items) {
-    const { clave } = resultadoEntrega(it.group);
     todas.total += 1;
-    todas[clave] += 1;
-    if ((it.tipos.reprogramada ?? 0) > 0) {
-      reprogramadas.total += 1;
-      reprogramadas[clave] += 1;
-    }
+    todas[resultadoEntrega(it.group).clave] += 1;
   }
-  return { todas, reprogramadas };
+  return { todas, resueltas: conteoEfectividad(items.filter((it) => it.resolvio)) };
 }
