@@ -1,7 +1,9 @@
 // "Pasar a COST CAP" con un botón (25/11/2026): lectura y ESCRITURA en Meta.
 // Solo servidor: el token se lee aquí y nunca sale.
 //
-// Es lo primero de Kairo que escribe en Meta. Lo único que puede escribir es:
+// Fue lo primero de Kairo que escribe en Meta (la otra escritura es "Cambiar
+// presupuesto", lib/marketing-budget-change-server.ts). Lo único que puede
+// escribir ESTE módulo es:
 //   POST /act_<cuenta>/ads          → UN anuncio ACTIVO en un conjunto que ya
 //                                     existe de una COST CAP que ya existe.
 //   POST /act_<cuenta>/adcreatives  → UN creativo a partir de la publicación,
