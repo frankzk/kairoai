@@ -7,7 +7,7 @@
 // Puro: se prueba en tests/cliente-historial.test.ts.
 
 import { isDispatchedStatus, resolveCourierFamily, type TrackableOrderRow } from "./finance-orders";
-import { etapaVentaIcomfly } from "./icomfly-estado-venta";
+import { claveEstado, etapaVentaIcomfly } from "./icomfly-estado-venta";
 
 export interface ClienteHistorialCourier {
   id: string;
@@ -39,6 +39,12 @@ export type Estado = "entregado" | "devuelto" | "en_camino" | "sin_despachar" | 
 export function estadoParaHistorial(row: Fila, status: string): Estado {
   if (status === "delivered") return "entregado";
   if (status === "not_delivered" || status === "returned") return "devuelto";
+  // Sin cierre en el rastreo de la transportadora, manda el estado de iComfly
+  // (28/11/2026): en Honduras el rastreo de Forza no siempre llega al cierre y
+  // el historial quedaba "en camino" o vacío, aunque iComfly ya dijera
+  // Entregado o Devolución (es lo que muestra su globo de entregas).
+  const resultadoIcomfly = resultadoEnIcomfly(row.icomfly_estado);
+  if (resultadoIcomfly && status !== "annulled") return resultadoIcomfly;
   const courierAnnulled = status === "annulled";
   const despachado = !courierAnnulled && (Boolean(row.guide_number) || isDispatchedStatus(status) || status === "recolectado");
   if (despachado) return "en_camino";
@@ -46,6 +52,14 @@ export function estadoParaHistorial(row: Fila, status: string): Estado {
   if (courierAnnulled || etapa === "anulado") return row.anulacion_excluida ? null : "cancelado";
   if (etapa === "no_cuenta") return null;
   return "sin_despachar";
+}
+
+/** Entregado / devuelto según el estado de hoy en iComfly; null si no está cerrado. */
+export function resultadoEnIcomfly(estado: string | null | undefined): "entregado" | "devuelto" | null {
+  const clave = claveEstado(estado);
+  if (clave === "entregado" || clave === "entregada") return "entregado";
+  if (clave === "devolucion" || clave === "devuelto" || clave === "devuelta") return "devuelto";
+  return null;
 }
 
 export function riesgoCliente(entregados: number, devueltos: number): ClienteRiesgo {

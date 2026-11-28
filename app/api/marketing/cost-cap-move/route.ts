@@ -1,9 +1,10 @@
 // Marketing › Acciones › "Pasar a COST CAP" (25/11/2026): crea en Meta un
 // anuncio nuevo, ACTIVO, con la misma publicación, dentro de un conjunto que
-// ya existe de la campaña COST CAP del mismo producto. Es la ÚNICA ruta de
-// Kairo que escribe en Meta: nunca toca presupuestos, pujas ni estados, nunca
-// crea campañas ni conjuntos, no borra nada y nada es automático (sin cron:
-// solo con el botón y su confirmación).
+// ya existe de la campaña COST CAP del mismo producto. Es una de las DOS rutas
+// de Kairo que escriben en Meta (la otra, app/api/marketing/budget-change,
+// solo cambia el presupuesto diario desde Publicidad). Esta nunca toca
+// presupuestos, pujas ni estados, nunca crea campañas ni conjuntos, no borra
+// nada y nada es automático (sin cron: solo con el botón y su confirmación).
 //
 //   GET  ?store=mireva-cr|mireva-hn&account=<cuenta del anuncio>&ad=<anuncio>
 //        → vista previa leída en vivo de Meta: el anuncio, las COST CAP destino

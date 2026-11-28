@@ -545,7 +545,11 @@ function Dashboard({ store }: { store: FinanceStoreCode }) {
             onChanged={() => setRevision((value) => value + 1)}
           />
         ) : view === "publicidad" ? (
-          <PublicidadView period={period} revision={revision} />
+          <PublicidadView
+            period={period}
+            revision={revision}
+            canEdit={canEdit}
+          />
         ) : ["matrix", "structure", "subtraction"].includes(view) ? (
           charlie.report.loading || !charlieModel || !period ? (
             <div
