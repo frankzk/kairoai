@@ -3,23 +3,68 @@
 // Ventana "Productividad" de Novedades: quien trabaja las novedades, por
 // persona y por dia. Los datos salen de /api/incidents/productividad
 // (lib/productividad-novedades.ts). El marco y el titulo los pone la ventana.
+// El numero de "Novedades" de cada persona abre la lista de esas novedades
+// (ProductividadNovedadesModal, /api/incidents/productividad/novedades).
 
 import { useCallback, useEffect, useState } from "react";
-import type { PersonaNovedades } from "@/lib/productividad-novedades";
+import { etiquetaVerNovedades, type PersonaNovedades } from "@/lib/productividad-novedades";
+import type { Incident } from "@/lib/incidents-types";
+import { getFinanceStore } from "@/lib/store-config";
 import { pct, SelectorPeriodo, TablaPorDia, usePeriodo } from "@/components/productividad-comun";
+import ProductividadNovedadesModal from "@/components/ProductividadNovedadesModal";
 
 interface Respuesta {
   range_label: string;
+  /** El periodo EXACTO de los numeros: la lista de una persona se pide con el mismo [from, to). */
+  from?: string;
+  to?: string;
   personas: PersonaNovedades[];
   dias: string[];
   novedades: number;
   acciones: number;
 }
 
-export default function ProductividadNovedades({ storeCode }: { storeCode: string }) {
+interface Detalle {
+  nombre: string;
+  novedades: number;
+  from: string;
+  to: string;
+  label: string;
+}
+
+/** La celda "Novedades": un boton que abre la lista cuando se puede, si no el numero. */
+export function CeldaNovedades({ persona, onVer }: { persona: PersonaNovedades; onVer?: (p: PersonaNovedades) => void }) {
+  if (!onVer || !persona.novedades) return <span className="pr-2">{persona.novedades}</span>;
+  const etiqueta = etiquetaVerNovedades(persona.novedades, persona.nombre);
+  return (
+    <button
+      type="button"
+      onClick={() => onVer(persona)}
+      aria-label={etiqueta}
+      title={etiqueta}
+      aria-haspopup="dialog"
+      className="inline-flex min-h-8 min-w-8 items-center justify-end rounded-md px-2 font-semibold text-primary underline decoration-primary/40 underline-offset-2 transition-colors hover:bg-primary/10 hover:decoration-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {persona.novedades}
+    </button>
+  );
+}
+
+export default function ProductividadNovedades({
+  storeCode,
+  onOpenIncident,
+  detalleAbierto = false,
+}: {
+  storeCode: string;
+  /** Abre el detalle de una novedad (el mismo de la bandeja) desde la lista de una persona. */
+  onOpenIncident?: (incident: Incident) => void;
+  /** El detalle de una novedad esta abierto: la lista se esconde mientras. */
+  detalleAbierto?: boolean;
+}) {
   const periodo = usePeriodo();
   const query = periodo.query(storeCode);
   const [data, setData] = useState<Respuesta | null>(null);
+  const [detalle, setDetalle] = useState<Detalle | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -44,6 +89,10 @@ export default function ProductividadNovedades({ storeCode }: { storeCode: strin
   }, [load]);
 
   const personas = data?.personas ?? [];
+  const bounds = data?.from && data?.to ? { from: data.from, to: data.to, label: data.range_label } : null;
+  const verNovedades = bounds
+    ? (p: PersonaNovedades) => setDetalle({ nombre: p.nombre, novedades: p.novedades, from: bounds.from, to: bounds.to, label: bounds.label })
+    : undefined;
   const totalDe = (campo: "llamadas" | "reprogramadas" | "notas" | "otras") => personas.reduce((s, p) => s + p[campo], 0);
 
   return (
@@ -63,7 +112,9 @@ export default function ProductividadNovedades({ storeCode }: { storeCode: strin
               <thead>
                 <tr className="border-b border-border text-left text-xs text-muted-foreground">
                   <th className="py-2 pr-4 font-medium">Persona</th>
-                  <th className="py-2 pr-4 text-right font-medium">Novedades</th>
+                  <th className="py-2 pr-4 text-right font-medium" title="Novedades distintas con al menos una acción suya en el período. Aprieta el número para verlas">
+                    Novedades
+                  </th>
                   <th className="py-2 pr-4 text-right font-medium">% del total</th>
                   <th className="py-2 pr-4 text-right font-medium">Llamadas</th>
                   <th className="py-2 pr-4 text-right font-medium">Reprogramadas</th>
@@ -84,7 +135,9 @@ export default function ProductividadNovedades({ storeCode }: { storeCode: strin
                   personas.map((p) => (
                     <tr key={p.nombre} className="border-b border-border/50">
                       <td className="py-2 pr-4">{p.nombre}</td>
-                      <td className="py-2 pr-4 text-right font-semibold tabular-nums">{p.novedades}</td>
+                      <td className="py-1 pr-2 text-right font-semibold tabular-nums">
+                        <CeldaNovedades persona={p} onVer={verNovedades} />
+                      </td>
                       <td className="py-2 pr-4 text-right tabular-nums">{pct(p.novedades, data?.novedades ?? 0)}</td>
                       <td className="py-2 pr-4 text-right tabular-nums">{p.llamadas}</td>
                       <td className="py-2 pr-4 text-right tabular-nums">{p.reprogramadas}</td>
@@ -115,6 +168,22 @@ export default function ProductividadNovedades({ storeCode }: { storeCode: strin
       </div>
 
       {!error && data && <TablaPorDia titulo="Novedades trabajadas por día" dias={data.dias} filas={personas} />}
+
+      {detalle ? (
+        <ProductividadNovedadesModal
+          key={`${detalle.nombre}:${detalle.from}:${detalle.to}`}
+          store={storeCode}
+          persona={detalle.nombre}
+          esperado={detalle.novedades}
+          fromIso={detalle.from}
+          toIso={detalle.to}
+          periodoLabel={detalle.label}
+          timeZone={getFinanceStore(storeCode).timezone}
+          suspendido={detalleAbierto}
+          onOpenIncident={onOpenIncident}
+          onClose={() => setDetalle(null)}
+        />
+      ) : null}
     </div>
   );
 }

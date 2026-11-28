@@ -20,7 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { pctResueltas } from "@/lib/incidents-trend";
 import { incidentCourier, matchesIncidentCourier } from "@/lib/incidents-courier";
-import { type Incident, type IncidentEvent, type IncidentStatus, type IncidentCategory, type IncidentExecutiveStats, type IncidentCausaStat, type IncidentPeriodTotal, type TrackingEvent } from "@/lib/incidents-types";
+import { INCIDENT_STATUS_LABEL, type Incident, type IncidentEvent, type IncidentStatus, type IncidentCategory, type IncidentExecutiveStats, type IncidentCausaStat, type IncidentPeriodTotal, type TrackingEvent } from "@/lib/incidents-types";
 import { FINANCE_STORES, getCurrencySymbol, getFinanceStore, type FinanceStoreCode } from "@/lib/store-config";
 import { useSelectedStore } from "@/lib/use-selected-store";
 import { exportXlsx } from "@/lib/export-xlsx";
@@ -30,14 +30,14 @@ import { courierYaNoReintenta, diasSinEntregaDe, esDiaSinEntrega, reglaReprogram
 type BadgeVariant = "default" | "secondary" | "destructive" | "outline" | "success" | "warning" | "info" | "muted";
 
 const STATUS_META: Record<IncidentStatus, { label: string; variant: BadgeVariant }> = {
-  pendiente: { label: "Pendiente", variant: "info" },
-  reprogramada: { label: "Reprogramada", variant: "success" },
-  reprog_fallida: { label: "Reprog. fallida", variant: "destructive" },
-  sin_contestar: { label: "Sin contestar", variant: "warning" },
-  no_llamar: { label: "No llamar", variant: "destructive" },
-  resuelta: { label: "Resuelta", variant: "success" },
-  perdida: { label: "Perdida", variant: "muted" },
-  descartada: { label: "Descartada", variant: "outline" },
+  pendiente: { label: INCIDENT_STATUS_LABEL.pendiente, variant: "info" },
+  reprogramada: { label: INCIDENT_STATUS_LABEL.reprogramada, variant: "success" },
+  reprog_fallida: { label: INCIDENT_STATUS_LABEL.reprog_fallida, variant: "destructive" },
+  sin_contestar: { label: INCIDENT_STATUS_LABEL.sin_contestar, variant: "warning" },
+  no_llamar: { label: INCIDENT_STATUS_LABEL.no_llamar, variant: "destructive" },
+  resuelta: { label: INCIDENT_STATUS_LABEL.resuelta, variant: "success" },
+  perdida: { label: INCIDENT_STATUS_LABEL.perdida, variant: "muted" },
+  descartada: { label: INCIDENT_STATUS_LABEL.descartada, variant: "outline" },
 };
 
 const CATEGORY_LABELS: Record<IncidentCategory, string> = {
@@ -1002,7 +1002,14 @@ export default function IncidenciasPage() {
                   <X className="h-4 w-4" />
                 </Button>
               </div>
-              <ProductividadNovedades storeCode={selectedStoreCode} />
+              {/* La lista de novedades de una persona abre el detalle por el
+                  mismo camino que la bandeja (openDetail); con la copia de la
+                  bandeja si esta cargada, si no con la que trae la lista. */}
+              <ProductividadNovedades
+                storeCode={selectedStoreCode}
+                onOpenIncident={(incident) => openDetail(incidents.find((i) => i.id === incident.id) ?? incident)}
+                detalleAbierto={selected != null}
+              />
             </CardContent>
           </Card>
         )}
