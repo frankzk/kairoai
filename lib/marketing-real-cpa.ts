@@ -293,6 +293,68 @@ export function realCpa(
   };
 }
 
+/**
+ * Orders behind the three CPAs of one period (Resumen › «¿Llegamos a la
+ * meta?»). Same cohort as the headline: orders created in the period, with
+ * their status as of today. Testeos never reach Marketing's order rows (the
+ * orders dataset drops them, lib/icomfly-pedidos.ts), so they are not in
+ * `created` either.
+ */
+export interface CpaOrderBases {
+  /** Every created order, annulled included. */
+  created: number;
+  /** Created minus annulled (the headline's base). */
+  real: number;
+  /** Delivered as of today (courier tracking, settlement, or iComfly «Entregado»). */
+  delivered: number;
+  /** Real orders without a final status yet: pending, in transit, incident. */
+  open: number;
+}
+
+const whole = (value: number | null | undefined) =>
+  Number.isFinite(value) && (value as number) > 0
+    ? Math.floor(value as number)
+    : 0;
+
+/**
+ * Bases from the summary's period totals (`buildMarketingSummary().totals`),
+ * or from today's pace (generated = created, annulled = created − real).
+ * Counts are clamped so that delivered ≤ real ≤ created.
+ */
+export function cpaOrderBases(totals: {
+  generated: number;
+  annulled: number;
+  delivered: number;
+  failed: number;
+}): CpaOrderBases {
+  const created = whole(totals.generated);
+  const real = Math.max(0, created - Math.min(created, whole(totals.annulled)));
+  const delivered = Math.min(real, whole(totals.delivered));
+  const failed = Math.min(real - delivered, whole(totals.failed));
+  return { created, real, delivered, open: real - delivered - failed };
+}
+
+const perOrder = (spendUsd: number | null, orders: number) =>
+  spendUsd != null && Number.isFinite(spendUsd) && orders > 0
+    ? spendUsd / orders
+    : null;
+
+/**
+ * Same USD spend over each base: real (headline, = realCpa().cpaReal), all
+ * created orders (annulled included) and delivered. null without spend or
+ * without orders in that base.
+ */
+export function cpaByBasis(
+  spendUsd: number | null,
+  bases: CpaOrderBases,
+): { real: number | null; all: number | null; delivered: number | null } {
+  return {
+    real: perOrder(spendUsd, bases.real),
+    all: perOrder(spendUsd, bases.created),
+    delivered: perOrder(spendUsd, bases.delivered),
+  };
+}
+
 /** A campaign of the sources with its effective product assignment. */
 export interface AssignedCampaign {
   key: string;

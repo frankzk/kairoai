@@ -30,7 +30,13 @@ import {
 } from "@/lib/marketing-copy";
 import { periodGoals } from "@/lib/marketing-period-goals";
 import { buildDailyPace } from "@/lib/marketing-pace";
-import { realCpa, buildRealEstimate } from "@/lib/marketing-real-cpa";
+import {
+  realCpa,
+  buildRealEstimate,
+  cpaByBasis,
+  cpaOrderBases,
+  type CpaOrderBases,
+} from "@/lib/marketing-real-cpa";
 import { reportChannel } from "@/lib/marketing-team-report";
 import { buildPixelReport } from "@/lib/marketing-pixel";
 import { buildCancelReport } from "@/lib/marketing-cancellations";
@@ -109,6 +115,70 @@ function Meter({
     >
       <span style={{ width: `${width * 100}%` }} />
     </div>
+  );
+}
+
+/**
+ * Two secondary CPAs under the headline CPA real: the same spend over every
+ * created order (annulled included) and over the orders delivered so far.
+ */
+function OtherCpas({
+  bases,
+  cpa,
+  approx,
+  loading,
+}: {
+  bases: CpaOrderBases | null;
+  cpa: { all: number | null; delivered: number | null } | null;
+  approx: boolean;
+  loading: boolean;
+}) {
+  const shown = (value: number | null | undefined) =>
+    value == null
+      ? loading
+        ? "…"
+        : "Sin datos"
+      : `${approx ? "≈ " : ""}${usd(value)}`;
+  const none = (text: string) => (
+    <>
+      <span aria-hidden="true">—</span>
+      <span className="sr-only">{text}</span>
+    </>
+  );
+  return (
+    <dl className={rs.otherCpa}>
+      <div className={rs.otherCpaRow}>
+        <dt>CPA con todos los pedidos</dt>
+        <dd className={rs.otherCpaValue}>
+          {bases && bases.created === 0
+            ? none("Sin pedidos en el período")
+            : shown(cpa?.all)}
+        </dd>
+        <dd className={rs.otherCpaDetail}>
+          incluye anulados
+          {bases ? ` · ${count(bases.created)} pedidos` : ""}
+        </dd>
+      </div>
+      <div className={rs.otherCpaRow}>
+        <dt>CPA por entregado</dt>
+        <dd className={rs.otherCpaValue}>
+          {bases && bases.delivered === 0
+            ? none("Sin entregados todavía")
+            : shown(cpa?.delivered)}
+        </dd>
+        {bases && (
+          <dd className={rs.otherCpaDetail}>
+            {count(bases.delivered)} entregados · {count(bases.open)} aún sin
+            cerrar
+          </dd>
+        )}
+        {bases && bases.open > 0 && (
+          <dd className={rs.otherCpaDetail}>
+            Baja a medida que se entreguen los que siguen abiertos.
+          </dd>
+        )}
+      </div>
+    </dl>
   );
 }
 
@@ -218,6 +288,18 @@ export function ResumenView({
         cpaApprox: !aligned,
         loading: sourcesLoading,
       };
+  // Same spend and cohort as the headline; today alone counts from the pace.
+  const bases = isToday
+    ? pace
+      ? cpaOrderBases({
+          generated: pace.orders.created,
+          annulled: pace.orders.created - pace.orders.real,
+          delivered: data.totals.delivered,
+          failed: data.totals.failed,
+        })
+      : null
+    : cpaOrderBases(data.totals);
+  const otherCpa = bases ? cpaByBasis(hero.spend, bases) : null;
   const ordersProgress =
     hero.orders == null ? null : hero.orders / hero.ordersGoal;
   const cpaOver = hero.cpa != null && hero.cpa > t.cpaUsd;
@@ -472,6 +554,12 @@ export function ResumenView({
                     : ". Orientativo: calendarios de cuenta distintos (≈)."
                 : "."}
             </small>
+            <OtherCpas
+              bases={bases}
+              cpa={otherCpa}
+              approx={hero.cpaApprox}
+              loading={hero.loading}
+            />
             {!isToday && pixelCpa != null && (
               <small className={rs.note}>
                 Referencia: píxel de Meta {usd(pixelCpa)} por compra.

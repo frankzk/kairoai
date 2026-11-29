@@ -184,6 +184,42 @@
   border-radius: 1px;
   background: currentColor;
 }
+/* CPA con todos los pedidos y por entregado: secundarios, bajo el CPA real. */
+.otherCpa {
+  display: grid;
+  gap: 8px;
+  margin: 2px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--mk-border);
+}
+.otherCpaRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 10px;
+}
+.otherCpaRow > dt {
+  color: var(--mk-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.otherCpaRow > dd {
+  margin: 0;
+}
+.otherCpaValue {
+  color: var(--mk-text);
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+}
+.otherCpaDetail {
+  grid-column: 1 / -1;
+  color: var(--mk-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
 .spark {
   margin-top: 4px;
 }
