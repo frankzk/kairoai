@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { esDeLaTiendaIcomfly } from "@/lib/icomfly-tienda";
 import { normalizarNombreProducto, totalPedidoLead, type ItemPedidoLead, type PedidoLead } from "@/lib/icomfly-pedido-lead";
 
 export interface IcomflyCatalogProduct {
@@ -42,7 +43,7 @@ function variantsOf(raw: unknown): Array<Record<string, unknown>> {
 
 export function resolveManualOrderLine(item: ItemPedidoLead, product: IcomflyCatalogProduct, externalStoreId: number): ManualOrderLine {
   const productId = Number(product.id);
-  if (!Number.isSafeInteger(productId) || productId <= 0 || Number(product.store_id) !== externalStoreId) {
+  if (!Number.isSafeInteger(productId) || productId <= 0 || !esDeLaTiendaIcomfly(product.store_id, externalStoreId)) {
     throw new Error("El producto no pertenece al catálogo de esta tienda.");
   }
   if (!Number.isSafeInteger(item.quantity) || item.quantity <= 0 || !Number.isFinite(item.price) || item.price <= 0) {

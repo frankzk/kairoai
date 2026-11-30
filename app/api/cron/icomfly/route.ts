@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { listConfiguredIcomflyStoreContexts } from "@/lib/icomfly";
+import { getIcomflyExternalStoreId, listConfiguredIcomflyStoreContexts } from "@/lib/icomfly";
+import { reconciliarRecibosPendientes } from "@/lib/icomfly-receipts-reconcile";
 import { errorDeTienda, runIcomflySync } from "@/lib/icomfly-sync";
 import { withCronRun } from "@/lib/cron-runs";
 import { getFinanceStore } from "@/lib/store-config";
@@ -30,6 +31,15 @@ async function handle() {
     // La tabla de Gestion se rearma aca y no solo en finance-index (cada hora):
     // un pedido nuevo de iComfly se ve en 15 minutos (cron :05, :18, :35 y :48). Una tienda tras otra, y
     // un fallo de la tabla no tumba la sincronizacion.
+    // Pedidos creados desde Leads que quedaron sin verificar (lib/icomfly-receipts-reconcile.ts):
+    // con el pedido ya sincronizado, se anota la venta a la asesora. Un fallo no tumba el cron.
+    const recibos: Record<string, unknown> = {};
+    for (const target of targets) {
+      recibos[target.store.code] = await reconciliarRecibosPendientes(
+        getFinanceStore(target.store.code).id,
+        target.externalStoreId ?? getIcomflyExternalStoreId(target.store.code),
+      ).catch((err) => `error: ${err instanceof Error ? err.message : err}`);
+    }
     const tablas: Record<string, string> = {};
     for (const target of targets) {
       tablas[target.store.code] = await refreshFinanceDatasetCache(getFinanceStore(target.store.code))
@@ -39,6 +49,7 @@ async function handle() {
     return NextResponse.json({
       stores_synced: results.length,
       results,
+      recibos,
       tablas,
       ...(error ? { ok: false, error } : {}),
     });

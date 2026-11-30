@@ -5,6 +5,7 @@
 // login con ICOMFLY_EMAIL/ICOMFLY_PASSWORD (POST /auth/login) y se cachea el
 // token en memoria. (Mismo flujo que scripts/icomfly-probe.mjs.)
 
+import { esDeLaTiendaIcomfly } from "./icomfly-tienda";
 import type { AttributionActor, NormalizedIcomflyOrder } from "./dispatch";
 import {
   DEFAULT_FINANCE_STORE_CODE,
@@ -198,7 +199,7 @@ export async function getIcomflyOrderDetalle(
   if (!/^[1-9]\d*$/.test(id)) throw new Error("ID de pedido inválido.");
   const result = (await icomflyFetch(`/orders/${id}`, store, timeoutMs)) as Record<string, unknown>;
   const order = (result.data ?? result) as Record<string, unknown>;
-  if (String(order.id) !== id || Number(order.store_id) !== getIcomflyExternalStoreId(store)) {
+  if (String(order.id) !== id || !esDeLaTiendaIcomfly(order.store_id, getIcomflyExternalStoreId(store))) {
     throw new Error("El pedido no pertenece a esta tienda.");
   }
   return order;
@@ -242,7 +243,7 @@ export async function getIcomflyOrder(store: FinanceStoreCode, id: string): Prom
   if (!/^[1-9]\d*$/.test(id)) throw new Error("ID de pedido inválido.");
   const result = await icomflyFetch(`/orders/${id}`, store) as Record<string, unknown>;
   const order = (result.data ?? result) as Record<string, unknown>;
-  if (String(order.id) !== id || Number(order.store_id) !== getIcomflyExternalStoreId(store)) {
+  if (String(order.id) !== id || !esDeLaTiendaIcomfly(order.store_id, getIcomflyExternalStoreId(store))) {
     throw new Error("El pedido no pertenece a esta tienda.");
   }
   if (Array.isArray(order.items) && order.items.length > 0) return order;
@@ -252,7 +253,7 @@ export async function getIcomflyOrder(store: FinanceStoreCode, id: string): Prom
     const result = await listOrdersWithAttribution({
       storeId: getFinanceStore(store).id, externalStoreId: getIcomflyExternalStoreId(store)!, page, limit: 100,
     });
-    const found = result.raw.find(row => String(row.id) === id && Number(row.store_id) === Number(order.store_id));
+    const found = result.raw.find(row => String(row.id) === id && esDeLaTiendaIcomfly(row.store_id, getIcomflyExternalStoreId(store)));
     if (found && Array.isArray(found.items) && found.items.length > 0) return found;
     if (found || !result.hasMore) break;
   }
@@ -263,7 +264,7 @@ export async function getIcomflyCatalogProduct(storeCode: FinanceStoreCode, prod
   if (!Number.isSafeInteger(productId) || productId <= 0) throw new Error("Producto inválido.");
   const response = await icomflyFetch(`/products/${productId}`, storeCode) as Record<string, unknown>;
   const product = (response.data ?? response) as import("./icomfly-manual-order").IcomflyCatalogProduct;
-  if (Number(product.id) !== productId || Number(product.store_id) !== getIcomflyExternalStoreId(storeCode)) {
+  if (Number(product.id) !== productId || !esDeLaTiendaIcomfly(product.store_id, getIcomflyExternalStoreId(storeCode))) {
     throw new Error("El producto no pertenece a esta tienda.");
   }
   return product;

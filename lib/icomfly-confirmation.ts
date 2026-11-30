@@ -1,3 +1,4 @@
+import { esDeLaTiendaIcomfly } from "@/lib/icomfly-tienda";
 import { listOrdersWithAttribution, getIcomflyExternalStoreId } from "@/lib/icomfly";
 import { getFinanceStore, type FinanceStoreCode } from "@/lib/store-config";
 import { matchesExpectedIcomflyOrder, type ExpectedIcomflyOrder } from "@/lib/icomfly-manual-order";
@@ -10,7 +11,7 @@ export async function verifyCreatedIcomflyOrder(storeCode: FinanceStoreCode, id:
   const result=await listOrdersWithAttribution({storeId:getFinanceStore(storeCode).id,externalStoreId:expected,page,limit:100});
   const row=result.raw.find(r=>String(r.id)===id);
   if(row){
-   if(Number(row.store_id)!==expected || !/^MANUAL-/.test(String(row.order_number||"")))return null;
+   if(!esDeLaTiendaIcomfly(row.store_id,expected) || !/^MANUAL-/.test(String(row.order_number||"")))return null;
    if(expectedOrder && !matchesExpectedIcomflyOrder(row,expectedOrder))return null;
    const seq=String(row.store_web_seq??"").trim();
    return {id,orderNumber:String(row.order_number),storeWebSeq:/^[1-9]\d*$/.test(seq)?seq:null,total:row.total};

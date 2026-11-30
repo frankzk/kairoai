@@ -78,7 +78,7 @@ export async function POST(req: NextRequest) {
       const catalogs = await Promise.all(lines.map(l => l.productId === selection.product_id ? product : getIcomflyCatalogProduct(store.code, l.productId)));
       const catalogSubtotal = catalogSubtotalForUpsell(lines, catalogs as Array<typeof product & Record<string, unknown>>);
       const id = randomUUID();
-      const built = buildUpsellReplacement(original, line, id, staff.data.name, catalogSubtotal);
+      const built = buildUpsellReplacement(original, line, id, staff.data.name, catalogSubtotal, getIcomflyExternalStoreId(store.code));
       receipt = await reserveOrderUpsell({ id, store_id: store.id, original_id: String(original.id), original_name: name,
         advisor_id: advisorId, advisor_name: staff.data.name, canal: body.canal, source_fingerprint: sourceFingerprint(original),
         payload: built.body, expected: built.expected, selection, creation_started_at: null, replacement_id: null,
