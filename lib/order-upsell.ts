@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { esDeLaTiendaIcomfly } from "./icomfly-tienda";
 import { buildManualOrder, matchesExpectedIcomflyOrder, type ExpectedIcomflyOrder, type ManualOrderLine } from "./icomfly-manual-order";
 
 export type RemoteOrder = Record<string, unknown>;
@@ -52,7 +53,15 @@ export function originalLines(o: RemoteOrder): ManualOrderLine[] {
       variantId: i.variant_id == null ? null : String(i.variant_id), variantName: i.variant_name == null ? null : String(i.variant_name), quantity, price };
   });
 }
-export function buildUpsellReplacement(o: RemoteOrder, line: ManualOrderLine, requestId: string, advisor: string, catalogSubtotal?: number) {
+/** Número de tienda para el pedido nuevo: el del original si es numérico; si iComfly
+ * ya devuelve el id público ("st_…"), el de la tienda configurada (30/11/2026). */
+function numeroDeTienda(storeId: unknown, externalStoreId?: number | null): number {
+  const n = Number(storeId);
+  if (Number.isSafeInteger(n) && n > 0) return n;
+  if (externalStoreId != null && esDeLaTiendaIcomfly(storeId, externalStoreId)) return externalStoreId;
+  return NaN;
+}
+export function buildUpsellReplacement(o: RemoteOrder, line: ManualOrderLine, requestId: string, advisor: string, catalogSubtotal?: number, externalStoreId?: number | null) {
   assertReplaceable(o);
   // A paid order requires an additional collection arrangement. Do not silently charge it twice.
   if (o.is_no_collection === true || o.collection_type === "sin_recaudo" || !/contra\s*entrega|contraentrega|cod/i.test(String(o.payment_method))) {
@@ -70,7 +79,7 @@ export function buildUpsellReplacement(o: RemoteOrder, line: ManualOrderLine, re
   const result = buildManualOrder({
     items: lines.map(l => ({ title: l.productName, price: l.price, quantity: l.quantity })),
     envio: { name, address, canton: city, province: department }, nombreLead: name, telefono: phone, pago: "cod",
-  }, lines, Number(o.store_id), requestId);
+  }, lines, numeroDeTienda(o.store_id, externalStoreId), requestId);
   const total = (cents(o.total) + cents(line.price) * line.quantity) / 100;
   const subtotal = lines.reduce((n, l) => n + l.price * l.quantity, 0);
   result.body.total = total;
@@ -89,7 +98,7 @@ export function buildUpsellReplacement(o: RemoteOrder, line: ManualOrderLine, re
 }
 export function matchesReplacement(o: RemoteOrder, receipt: UpsellReceipt, checkTotal = true): boolean {
   const p = receipt.payload;
-  return Number(o.store_id) === Number(p.store_id) && String(o.order_number) === String(p.orderNumber) &&
+  return esDeLaTiendaIcomfly(o.store_id, Number(p.store_id)) && String(o.order_number) === String(p.orderNumber) &&
     matchesExpectedIcomflyOrder(o, { ...receipt.expected, total: checkTotal ? receipt.expected.total : Number(o.total) }) &&
     ["shipping_name", "shipping_phone", "shipping_address", "shipping_city", "shipping_department", "shipping_district", "shipping_province", "shipping_zip"].every(k => String(o[k] ?? "") === String(p[k] ?? ""));
 }
