@@ -13,7 +13,12 @@ import {
   defaultFollowupAt,
   defaultFollowupForStatus,
   DISPOSITION_OPTIONS,
+  getStatusDef,
+  isManualStatus,
+  isNoAnswerStatus,
+  statusesForBoard,
 } from "../lib/leads-classify";
+import { isInCallQueue } from "../lib/leads-segment";
 import type { ConversationMessage, IcomflyConversation, LeadStateSnapshot } from "../lib/leads-types";
 
 function makeConv(partial: Partial<IcomflyConversation> = {}): IcomflyConversation {
@@ -420,5 +425,64 @@ describe("defaultFollowupForStatus (reintento automatico)", () => {
     expect(defaultFollowupForStatus("contactado_dejo_wsp", now)).toBeNull();
     expect(defaultFollowupForStatus("sin_stock", now)).toBeNull();
     expect(defaultFollowupForStatus("cancelado", now)).toBeNull();
+  });
+});
+
+// Mejora 6 (pedido del equipo): "No tengo dinero" como resultado de la llamada.
+// Es una objecion de plata, no un descarte: se sigue trabajando (Seguimiento),
+// igual que la etiqueta "no tiene dinero" de iComfly.
+describe("estado 'No tengo dinero'", () => {
+  it("esta en el catalogo como estado manual abierto, en Seguimiento", () => {
+    const def = getStatusDef("no_tengo_dinero");
+    expect(def).toMatchObject({ label: "No tengo dinero", category: "open", source: "manual", callable: true, board: "seguimiento" });
+    expect(statusCategory("no_tengo_dinero")).toBe("open");
+    expect(statusBoardStage("no_tengo_dinero")).toBe("seguimiento");
+    expect(isManualStatus("no_tengo_dinero")).toBe(true);
+    expect(statusesForBoard("seguimiento")).toContain("no_tengo_dinero");
+    expect(statusesForBoard("descartado")).not.toContain("no_tengo_dinero");
+  });
+
+  it("se puede elegir en el desplegable 'Resultado de la llamada' y el API lo acepta", () => {
+    const opt = DISPOSITION_OPTIONS.find((o) => o.code === "no_tengo_dinero");
+    expect(opt?.label).toBe("No tengo dinero");
+    expect(isValidDisposition("no_tengo_dinero")).toBe(true);
+    // Junto a las otras respuestas de una llamada contestada, antes del bloque de descartes.
+    const codes = DISPOSITION_OPTIONS.map((o) => o.code);
+    expect(codes.indexOf("no_tengo_dinero")).toBeLessThan(codes.indexOf("ya_tiene_pedido"));
+  });
+
+  it("no agenda recontacto solo ni cuenta como 'no contesto': la fecha la pone la asesora", () => {
+    const now = new Date("2026-07-20T16:00:00Z");
+    expect(schedulesFollowup("no_tengo_dinero")).toBe(false);
+    expect(isNoAnswerStatus("no_tengo_dinero")).toBe(false);
+    expect(defaultFollowupForStatus("no_tengo_dinero", now)).toBeNull();
+  });
+
+  it("entra a la cola de llamadas (no es un descarte) y una compra real lo cierra", () => {
+    expect(
+      isInCallQueue({
+        status: "no_tengo_dinero",
+        status_source: "manual",
+        category: "open",
+        cart_item_count: null,
+        shopify_cart_open: false,
+        shopify_draft_cart_count: 0,
+        has_cart_signal: false,
+        inbound_count: 3,
+      })
+    ).toBe(true);
+    const current: LeadStateSnapshot = { status: "no_tengo_dinero", category: "open", statusSource: "manual", hasOrder: false, hasCartSignal: false };
+    const compra = { category: "won" as const, status: "pedido_generado", autoReason: "orden", hasCartSignal: false };
+    expect(nextLeadState(current, compra)?.status).toBe("pedido_generado");
+    expect(isProtectedFromPurchase("no_tengo_dinero")).toBe(false);
+  });
+
+  it("la etiqueta 'no tiene dinero' de iComfly cae en este estado; 'va a cuadrar' sigue siendo volver a llamar", () => {
+    expect(classifyByLabels(["NO TIENE DINERO"])?.status).toBe("no_tengo_dinero");
+    expect(classifyByLabels(["Cliente sin dinero"])?.status).toBe("no_tengo_dinero");
+    expect(classifyByLabels(["va a cuadrar"])?.status).toBe("volver_a_llamar");
+    const c = classifyConversation(makeConv({ labels: ["No tiene dinero"] }));
+    expect(c.status).toBe("no_tengo_dinero");
+    expect(c.category).toBe("open");
   });
 });

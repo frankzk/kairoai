@@ -65,6 +65,13 @@ export const LEAD_STATUSES: StatusDef[] = [
   { code: "sin_stock", label: "Sin stock", category: "open", source: "manual", callable: true, board: "seguimiento" },
   { code: "otros_productos", label: "Consultó otros productos", category: "open", source: "manual", callable: true, board: "seguimiento" },
   { code: "repetido", label: "Repetido", category: "open", source: "manual", callable: true, board: "seguimiento" },
+  // Objecion de plata: el cliente quiere el producto pero hoy no puede pagarlo.
+  // NO es un descarte como "Solo miraba" (ahi no hay intencion de compra): es
+  // la misma lectura que el equipo ya le daba a la etiqueta "no tiene dinero"
+  // de iComfly (ver LABEL_RULES), que se trabaja volviendo a llamar. Por eso
+  // queda abierto en Seguimiento, fuera de Hoy, hasta que la asesora agende el
+  // recontacto (p. ej. el dia de pago) o una compra lo cierre.
+  { code: "no_tengo_dinero", label: "No tengo dinero", category: "open", source: "manual", callable: true, board: "seguimiento" },
   // lost / descartado (terminal)
   { code: "cancelado_cliente", label: "Cancelado por cliente", category: "lost", source: "manual", callable: false, board: "descartado" },
   { code: "cancelado", label: "Cancelado", category: "lost", source: "auto", callable: false, board: "descartado" },
@@ -128,7 +135,8 @@ const LABEL_RULES: LabelRule[] = [
   { pattern: /fuera del pais|fuera de pais|esta fuera del pais|fuera de la ciudad|fuera de ciudad/, status: "fuera_de_ciudad", reason: "etiqueta: fuera de la ciudad", tier: "strong" },
   { pattern: /requerimiento humano|revision humana|revisi.n humana/, status: "por_cerrar", reason: "etiqueta: requiere humano", tier: "human" },
   { pattern: /falta (la )?direc|espera de direc|falta subir|subir|falta que envie|falta la ubicacion|revision de direc|revisi.n de direc/, status: "en_espera_direccion", reason: "etiqueta: falta direccion/subir", tier: "human" },
-  { pattern: /no tiene dinero|vaa cuadrar|va a cuadrar/, status: "volver_a_llamar", reason: "etiqueta: sin dinero / volver a llamar", tier: "human" },
+  { pattern: /no tiene dinero|no tengo dinero|sin dinero/, status: "no_tengo_dinero", reason: "etiqueta: sin dinero", tier: "human" },
+  { pattern: /vaa cuadrar|va a cuadrar/, status: "volver_a_llamar", reason: "etiqueta: va a cuadrar / volver a llamar", tier: "human" },
   { pattern: /carrito abandonado|carrito sin recuperar/, status: "carrito_abandonado", reason: "etiqueta: carrito abandonado", tier: "cart" },
 ];
 
@@ -447,6 +455,7 @@ export const DISPOSITION_OPTIONS: DispositionOption[] = [
   { code: "buzon", label: "Buzón de voz" },
   { code: "sin_stock", label: "Sin stock" },
   { code: "cuelga", label: "Cuelga" },
+  { code: "no_tengo_dinero", label: "No tengo dinero" },
   { code: "otros_productos", label: "Consultó otros productos" },
   { code: "repetido", label: "Repetido" },
   // Cierre GANADO: va antes del bloque de descartes para que no se pierda
