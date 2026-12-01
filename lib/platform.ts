@@ -84,7 +84,9 @@ export function fallbackPlatformStores(): PlatformStore[] {
     shopify_created_at_min:
       store.code === "mireva-hn"
         ? "2025-12-09T00:00:00-06:00"
-        : "2026-01-01T00:00:00-06:00",
+        : store.sinShopify
+          ? null
+          : "2026-01-01T00:00:00-06:00",
     default_courier_code: store.logisticsProvider,
     active: true,
     metadata: { fallback: true },

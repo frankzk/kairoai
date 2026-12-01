@@ -16,7 +16,7 @@ function requiredStore(req: NextRequest) {
     return {
       store: null,
       response: NextResponse.json(
-        { error: "store requerido: usa mireva-cr o mireva-hn" },
+        { error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" },
         { status: 400 }
       ),
     };
@@ -35,6 +35,10 @@ function errorResponse(error: unknown) {
 export async function GET(req: NextRequest) {
   const resolved = requiredStore(req);
   if (!resolved.store) return resolved.response;
+  // El Salvador no tiene Shopify: sin borradores (no es un error).
+  if (resolved.store.sinShopify) {
+    return NextResponse.json({ orders: [], total: 0, store: resolved.store.code, sin_shopify: true });
+  }
 
   try {
     const drafts = await fetchOpenShopifyDraftOrders(resolved.store);

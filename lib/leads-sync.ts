@@ -28,6 +28,7 @@ import {
 import { nextLeadState } from "./leads-classify";
 import { normalizePhone, phoneConfigForStore } from "./phone-cr";
 import type { FinanceStoreCode } from "./store-config";
+import { esDeOtraTiendaConocidaIcomfly } from "./icomfly-tienda";
 
 const DEFAULT_MAX_PAGES = 20;
 const MAX_MAX_PAGES = 200;
@@ -44,6 +45,12 @@ export interface LeadsSyncResult {
   conversations_seen: number;
   leads_written: number;
   skipped_no_phone: number;
+  /**
+   * Conversaciones que iComfly devolvió de OTRA tienda conocida (la cuenta
+   * compartida de los chats no "ve" la tienda pedida y contesta con otra): se
+   * descartan. Solo aparece si hubo alguna.
+   */
+  skipped_other_store?: number;
   preserved_manual: number;
   pages_fetched: number;
   has_more: boolean;
@@ -92,6 +99,7 @@ export async function runLeadsSync(opts: {
   let leadsWritten = 0;
   let conversationsSeen = 0;
   let skippedNoPhone = 0;
+  let skippedOtherStore = 0;
   let preservedManual = 0;
   let pagesFetched = 0;
   let hasMore = false;
@@ -107,6 +115,14 @@ export async function runLeadsSync(opts: {
 
     for (const conv of res.conversations) {
       conversationsSeen += 1;
+      // Los chats se leen con la cuenta compartida (X-Active-Store-Ids): si esa
+      // cuenta no tiene la tienda (El Salvador recien sumada), iComfly puede
+      // contestar con las conversaciones de otra. Solo se descarta lo que se
+      // sabe de otra tienda (lib/icomfly-tienda.ts); sin dato, sigue igual.
+      if (esDeOtraTiendaConocidaIcomfly(conv.raw?.store_id, externalStoreId)) {
+        skippedOtherStore += 1;
+        continue;
+      }
       const phone = normalizePhone(conv.phone, phoneCfg);
       if (!phone) {
         skippedNoPhone += 1;
@@ -208,6 +224,7 @@ export async function runLeadsSync(opts: {
     conversations_seen: conversationsSeen,
     leads_written: leadsWritten,
     skipped_no_phone: skippedNoPhone,
+    ...(skippedOtherStore ? { skipped_other_store: skippedOtherStore } : {}),
     preserved_manual: preservedManual,
     pages_fetched: pagesFetched,
     has_more: hasMore,

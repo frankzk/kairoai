@@ -1,6 +1,6 @@
 // Normalizacion de telefonos a E.164 sin '+', parametrizada por pais para que
-// el mismo modulo sirva a Costa Rica (506 + 8 digitos) y a Honduras (504 + 8)
-// el dia de manana, sin tocar codigo.
+// el mismo modulo sirva a Costa Rica (506 + 8 digitos), Honduras (504 + 8) y
+// El Salvador (503 + 8).
 //
 // Costa Rica: moviles de 8 digitos que inician en 5, 6, 7 u 8.
 // Icomfly ya entrega el telefono como '506########' (verificado en Fase 0),
@@ -64,6 +64,15 @@ export const HN_PHONE: PhoneCountryConfig = {
   mobilePrefixes: ["3", "8", "9"],
 };
 
+// El Salvador: 503 + 8 digitos. Moviles 6xxx-xxxx y 7xxx-xxxx (los fijos
+// empiezan en 2 y no tienen WhatsApp). iComfly ya los entrega como
+// "503########" (pedidos de Mireva El Salvador, 01/12/2026).
+export const SV_PHONE: PhoneCountryConfig = {
+  countryCode: "503",
+  nationalLength: 8,
+  mobilePrefixes: ["6", "7"],
+};
+
 // Mexico: 10 digitos desde 2019 (lada + numero, fijos y moviles iguales), asi
 // que no se valida prefijo. WhatsApp y algunos CRM todavia mandan "521" + 10.
 export const MX_PHONE: PhoneCountryConfig = {
@@ -75,7 +84,7 @@ export const MX_PHONE: PhoneCountryConfig = {
 
 // Por el pais de la tienda: una tienda de un pais nuevo tomaba el telefono de
 // Costa Rica y descartaba a todos sus clientes como "sin telefono".
-const PHONE_BY_COUNTRY: Record<CountryCode, PhoneCountryConfig> = { CR: CR_PHONE, HN: HN_PHONE, MX: MX_PHONE };
+const PHONE_BY_COUNTRY: Record<CountryCode, PhoneCountryConfig> = { CR: CR_PHONE, HN: HN_PHONE, SV: SV_PHONE, MX: MX_PHONE };
 
 export function phoneConfigForStore(storeCode?: string | null): PhoneCountryConfig {
   return PHONE_BY_COUNTRY[getFinanceStore(storeCode).countryCode] ?? CR_PHONE;

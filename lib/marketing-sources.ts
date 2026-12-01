@@ -32,7 +32,7 @@ import {
   metaPendingMessage,
   type MetaStoreConfig,
 } from "./marketing-meta-config";
-import { marketingClockZones, marketingStoreInfo } from "./marketing-stores";
+import { marketingClockZones, marketingStoreInfo, sinShipHeroMensaje } from "./marketing-stores";
 import type { FinanceStoreCode } from "./store-config";
 
 type Env = Record<string, string | undefined>;
@@ -1156,7 +1156,16 @@ export async function getMarketingSources(
             accounts: [await tiktokAds(period, env, fetcher, signal)],
           }))
         : tiktokDesdeMake(options.tiktokDesdeMake, period),
-    (async () => {
+    (async (): Promise<MarketingSource<MarketingInventory>> => {
+      // A store without ShipHero (Honduras, El Salvador) says so plainly
+      // instead of "pendiente de configurar": there is nothing to connect.
+      if (!info.shiphero)
+        return {
+          status: "pending",
+          checkedAt: new Date().toISOString(),
+          message: sinShipHeroMensaje(store),
+          data: null,
+        };
       // A ready snapshot of the Kairo connection goes first. Without one (no
       // connection, disconnected, pending or waiting for a choice), the static
       // SHIPHERO_CR_* configuration works exactly as before.

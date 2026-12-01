@@ -296,17 +296,19 @@ export function AccountStatus({
       )}
 
       <h3 className="mt-6">Tipo de cambio aplicado</h3>
-      <ul className={r.statusList}>
-        {rates.map((rate) => (
-          <RateLine
-            key={rate.currency}
-            rate={rate}
-            canEdit={canEdit}
-            busy={busy}
-            onSave={(value) => save(rate.currency, value)}
-          />
-        ))}
-      </ul>
+      {rates.length > 0 && (
+        <ul className={r.statusList}>
+          {rates.map((rate) => (
+            <RateLine
+              key={rate.currency}
+              rate={rate}
+              canEdit={canEdit}
+              busy={busy}
+              onSave={(value) => save(rate.currency, value)}
+            />
+          ))}
+        </ul>
+      )}
       {message.text && (
         <p
           role={message.error ? "alert" : "status"}
@@ -323,6 +325,11 @@ export function AccountStatus({
           {referenceText(rates[0])} CRC y {referenceText(rates[1])} PEN por
           dólar; se marca cuando la tasa aplicada se aleja más de{" "}
           {MARKETING_FX_REFERENCE.maxDriftPct} %.
+        </p>
+      ) : store.currency === "USD" ? (
+        <p className={r.caption}>
+          Los precios de {store.country} van en USD, la misma moneda en que
+          cobra Meta: no hace falta tipo de cambio.
         </p>
       ) : (
         <p className={r.caption}>

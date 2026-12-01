@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FINANCE_STORES, getStoreConfig } from "@/lib/stores";
+import { tiendasActivas } from "@/lib/icomfly";
+import { getStoreConfig } from "@/lib/stores";
 import { EN_COLA, refreshFinanceDatasetCache } from "@/app/api/finance/_shared/orders-dataset";
 import { withCronRun } from "@/lib/cron-runs";
 
@@ -18,9 +19,11 @@ export const dynamic = "force-dynamic";
 // no caiga en el path del request del dashboard. Se ejecuta cada ~10 min (ver
 // vercel.json) y las mutaciones tambien refrescan tras cada cambio.
 async function run(storeFilter: string | null) {
+  // Solo las tiendas encendidas: El Salvador entra cuando su iComfly esta configurado.
+  const activas = tiendasActivas();
   const targets = storeFilter
-    ? FINANCE_STORES.filter((publicStore) => publicStore.code === storeFilter)
-    : FINANCE_STORES;
+    ? activas.filter((publicStore) => publicStore.code === storeFilter)
+    : activas;
   const results: Array<{ store: string; row_count: number; error?: string; en_cola?: boolean }> = [];
 
   for (const publicStore of targets) {

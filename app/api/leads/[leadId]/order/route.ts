@@ -58,7 +58,7 @@ export async function POST(req: NextRequest, ctx: { params: { leadId: string } }
   const body = (await req.json().catch(() => null)) as OrderBody | null;
   const store = getRequiredStoreFromBody(body);
   if (!store) {
-    return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400 });
+    return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400 });
   }
   if(body?.destino !== "icomfly") return NextResponse.json({error:"La creación en Shopify está desactivada. Recarga y usa Crear en iComfly."},{status:403});
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.request_id||""))return NextResponse.json({error:"Recarga la página para crear el pedido."},{status:400});

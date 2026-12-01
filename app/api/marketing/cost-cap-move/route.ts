@@ -6,11 +6,11 @@
 // presupuestos, pujas ni estados, nunca crea campañas ni conjuntos, no borra
 // nada y nada es automático (sin cron: solo con el botón y su confirmación).
 //
-//   GET  ?store=mireva-cr|mireva-hn&account=<cuenta del anuncio>&ad=<anuncio>
+//   GET  ?store=mireva-cr|mireva-hn|mireva-sv&account=<cuenta del anuncio>&ad=<anuncio>
 //        → vista previa leída en vivo de Meta: el anuncio, las COST CAP destino
 //          (de cualquier cuenta ACTIVA) con sus conjuntos, si la publicación ya
 //          está ahí y `blocked` con el motivo cuando no se puede.
-//   POST ?store=mireva-cr|mireva-hn  { account, ad, targetAccount, adset }
+//   POST ?store=mireva-cr|mireva-hn|mireva-sv  { account, ad, targetAccount, adset }
 //        → vuelve a validar todo en el servidor, reserva en el registro de
 //          cambios, crea el anuncio y deja el "Hecho". Devuelve el id nuevo.
 //

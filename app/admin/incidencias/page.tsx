@@ -21,7 +21,7 @@ import { Badge } from "@/components/ui/badge";
 import { pctResueltas } from "@/lib/incidents-trend";
 import { incidentCourier, matchesIncidentCourier } from "@/lib/incidents-courier";
 import { INCIDENT_STATUS_LABEL, type Incident, type IncidentEvent, type IncidentStatus, type IncidentCategory, type IncidentExecutiveStats, type IncidentCausaStat, type IncidentPeriodTotal, type TrackingEvent } from "@/lib/incidents-types";
-import { FINANCE_STORES, getCurrencySymbol, getFinanceStore, type FinanceStoreCode } from "@/lib/store-config";
+import { FINANCE_STORES, decimalesDeMoneda, getCurrencySymbol, getFinanceStore, type FinanceStoreCode } from "@/lib/store-config";
 import { useSelectedStore } from "@/lib/use-selected-store";
 import { exportXlsx } from "@/lib/export-xlsx";
 import type { ChatLeadSummary } from "@/lib/leads-types";
@@ -103,11 +103,21 @@ const CUENTA_REENVIO: Record<FinanceStoreCode, CuentaReenvio | null> = {
     cuenta: "CR39010200009692837534",
   },
   "mireva-hn": null,
+  // El Salvador: pendiente de definir (en dolares).
+  "mireva-sv": null,
 };
 
 // En la moneda de la tienda: antes Honduras mostraba sus lempiras como colones.
-const currency = (n: number, store: FinanceStoreCode) =>
-  getCurrencySymbol(store) + Math.round(Number(n) || 0).toLocaleString(getFinanceStore(store).locale);
+const currency = (n: number, store: FinanceStoreCode) => {
+  const decimales = decimalesDeMoneda(getFinanceStore(store).currency);
+  return (
+    getCurrencySymbol(store) +
+    (Number(n) || 0).toLocaleString(getFinanceStore(store).locale, {
+      minimumFractionDigits: decimales,
+      maximumFractionDigits: decimales,
+    })
+  );
+};
 const fmtDate = (s: string | null) =>
   s ? new Date(s).toLocaleString("es-CR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 const fmtDay = (s: string | null) => (s ? s.slice(0, 10).split("-").reverse().join("/") : "—");

@@ -25,6 +25,9 @@ const cachedTokens = new Map<string, { token: string; expiresAt: number }>();
 const ICOMFLY_STORE_ENV_BY_CODE: Record<FinanceStoreCode, string[]> = {
   "mireva-cr": ["ICOMFLY_CR_STORE_ID", "ICOMFLY_STORE_ID"],
   "mireva-hn": ["ICOMFLY_HN_STORE_ID"],
+  // El Salvador: sin valor por defecto (es 3988). Sin esta variable y su clave
+  // propia la tienda queda apagada (ver icomflyConfigurado).
+  "mireva-sv": ["ICOMFLY_SV_STORE_ID"],
 };
 
 export function defaultStoreId(): number {
@@ -37,14 +40,52 @@ export interface IcomflyStoreContext {
   externalStoreId: number;
 }
 
-export function getIcomflyExternalStoreId(storeCode: FinanceStoreCode): number | null {
+function numeroDeTiendaEnEnv(storeCode: FinanceStoreCode, env: Record<string, string | undefined>): number | null {
   const envNames = ICOMFLY_STORE_ENV_BY_CODE[storeCode] ?? [];
   for (const envName of envNames) {
-    const raw = process.env[envName];
-    if (raw != null && raw !== "" && !Number.isNaN(Number(raw))) return Number(raw);
+    const raw = env[envName]?.trim();
+    if (raw && /^[1-9]\d*$/.test(raw)) return Number(raw);
   }
   if (storeCode === DEFAULT_FINANCE_STORE_CODE) return defaultStoreId();
   return null;
+}
+
+/**
+ * Numero de la tienda en iComfly, o null si la tienda no esta configurada en
+ * este entorno. Una tienda que exige clave propia (El Salvador) sin esa clave
+ * tambien da null: asi los crons la saltan y nada la consulta con la clave
+ * compartida, que "ve" otra tienda.
+ */
+export function getIcomflyExternalStoreId(
+  storeCode: FinanceStoreCode,
+  env: Record<string, string | undefined> = process.env
+): number | null {
+  const numero = numeroDeTiendaEnEnv(storeCode, env);
+  if (numero == null) return null;
+  if (ICOMFLY_CREDENCIAL_PROPIA_OBLIGATORIA.has(storeCode) && !credencialPropia(storeCode, env)) return null;
+  return numero;
+}
+
+/** Nombres (nunca valores) de las variables que le faltan a la tienda para usar iComfly. */
+export function faltanEnvIcomfly(
+  storeCode: FinanceStoreCode,
+  env: Record<string, string | undefined> = process.env
+): string[] {
+  const faltan: string[] = [];
+  if (numeroDeTiendaEnEnv(storeCode, env) == null) faltan.push(ICOMFLY_STORE_ENV_BY_CODE[storeCode]?.[0] ?? "ICOMFLY_STORE_ID");
+  const propia = ICOMFLY_CRED_ENV_BY_CODE[storeCode];
+  if (propia && ICOMFLY_CREDENCIAL_PROPIA_OBLIGATORIA.has(storeCode) && !credencialPropia(storeCode, env)) {
+    faltan.push(`${propia.token} (o ${propia.email} + ${propia.password})`);
+  }
+  return faltan;
+}
+
+/** La tienda tiene iComfly configurado en este entorno (numero y, si la exige, clave propia). */
+export function icomflyConfigurado(
+  storeCode: FinanceStoreCode,
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return getIcomflyExternalStoreId(storeCode, env) != null;
 }
 
 export function resolveIcomflyStoreContext(opts: {
@@ -60,7 +101,9 @@ export function resolveIcomflyStoreContext(opts: {
     );
     const resolvedStore = internalStore ?? externalStore;
     if (!resolvedStore) {
-      throw new Error(`Tienda iComfly no reconocida para store_id=${opts.storeId}. Envia store=mireva-cr o store=mireva-hn.`);
+      throw new Error(
+        `Tienda iComfly no reconocida para store_id=${opts.storeId}. Envia store=${FINANCE_STORES.map((s) => s.code).join(", store=")}.`
+      );
     }
     store = resolvedStore;
   } else {
@@ -68,10 +111,27 @@ export function resolveIcomflyStoreContext(opts: {
   }
   const externalStoreId = opts.externalStoreId ?? getIcomflyExternalStoreId(store.code);
   if (externalStoreId == null) {
-    const expectedEnv = ICOMFLY_STORE_ENV_BY_CODE[store.code]?.[0] ?? "ICOMFLY_STORE_ID";
+    const faltan = faltanEnvIcomfly(store.code);
+    const expectedEnv = faltan.length ? faltan.join(" y ") : ICOMFLY_STORE_ENV_BY_CODE[store.code]?.[0] ?? "ICOMFLY_STORE_ID";
     throw new Error(`iComfly no configurado para ${store.label}: define ${expectedEnv}.`);
   }
   return { store, externalStoreId };
+}
+
+/**
+ * La tienda esta encendida en este entorno: las de siempre, si; una que
+ * requiereActivacion (El Salvador), solo con su iComfly configurado.
+ */
+export function tiendaActiva(
+  store: Pick<FinanceStorePublic, "code" | "requiereActivacion">,
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return !store.requiereActivacion || icomflyConfigurado(store.code, env);
+}
+
+/** Tiendas encendidas, para crons y listas del servidor que recorren todas. */
+export function tiendasActivas(env: Record<string, string | undefined> = process.env): FinanceStorePublic[] {
+  return FINANCE_STORES.filter((store) => tiendaActiva(store, env));
 }
 
 export function listConfiguredIcomflyStoreContexts(): IcomflyStoreContext[] {
@@ -88,7 +148,28 @@ export function listConfiguredIcomflyStoreContexts(): IcomflyStoreContext[] {
 const ICOMFLY_CRED_ENV_BY_CODE: Record<FinanceStoreCode, { token: string; email: string; password: string }> = {
   "mireva-cr": { token: "ICOMFLY_CR_TOKEN", email: "ICOMFLY_CR_EMAIL", password: "ICOMFLY_CR_PASSWORD" },
   "mireva-hn": { token: "ICOMFLY_HN_TOKEN", email: "ICOMFLY_HN_EMAIL", password: "ICOMFLY_HN_PASSWORD" },
+  "mireva-sv": { token: "ICOMFLY_SV_TOKEN", email: "ICOMFLY_SV_EMAIL", password: "ICOMFLY_SV_PASSWORD" },
 };
+
+/**
+ * Tiendas que SOLO usan su clave propia, nunca la compartida (ICOMFLY_TOKEN /
+ * ICOMFLY_EMAIL): la compartida no "ve" El Salvador y contestaria con los
+ * pedidos de otra tienda. Sin clave propia la tienda queda sin configurar.
+ */
+export const ICOMFLY_CREDENCIAL_PROPIA_OBLIGATORIA: ReadonlySet<FinanceStoreCode> = new Set<FinanceStoreCode>(["mireva-sv"]);
+
+function credencialPropia(
+  storeCode: FinanceStoreCode,
+  env: Record<string, string | undefined>
+): CredencialIcomfly | null {
+  const propia = ICOMFLY_CRED_ENV_BY_CODE[storeCode];
+  if (!propia) return null;
+  if (env[propia.token]) return { origen: propia.token, token: env[propia.token] };
+  if (env[propia.email] && env[propia.password]) {
+    return { origen: propia.email, email: env[propia.email], password: env[propia.password] };
+  }
+  return null;
+}
 
 export interface CredencialIcomfly {
   /** Nombre de la variable de entorno que se usa: para errores, nunca el valor. */
@@ -102,10 +183,12 @@ export function credencialIcomfly(
   storeCode: FinanceStoreCode,
   env: Record<string, string | undefined> = process.env
 ): CredencialIcomfly {
-  const propia = ICOMFLY_CRED_ENV_BY_CODE[storeCode];
-  if (propia && env[propia.token]) return { origen: propia.token, token: env[propia.token] };
-  if (propia && env[propia.email] && env[propia.password]) {
-    return { origen: propia.email, email: env[propia.email], password: env[propia.password] };
+  const propia = credencialPropia(storeCode, env);
+  if (propia) return propia;
+  // Sin clave propia, una tienda que la exige no cae en la compartida: queda
+  // sin credencial y getToken lo dice con el nombre de la variable.
+  if (ICOMFLY_CREDENCIAL_PROPIA_OBLIGATORIA.has(storeCode)) {
+    return { origen: ICOMFLY_CRED_ENV_BY_CODE[storeCode]?.token ?? "ICOMFLY_TOKEN" };
   }
   if (env.ICOMFLY_TOKEN) return { origen: "ICOMFLY_TOKEN", token: env.ICOMFLY_TOKEN };
   return { origen: "ICOMFLY_EMAIL", email: env.ICOMFLY_EMAIL, password: env.ICOMFLY_PASSWORD };
@@ -123,6 +206,10 @@ async function getToken(storeCode: FinanceStoreCode): Promise<string> {
 
   const { email, password } = cred;
   if (!email || !password) {
+    if (ICOMFLY_CREDENCIAL_PROPIA_OBLIGATORIA.has(storeCode)) {
+      const propia = ICOMFLY_CRED_ENV_BY_CODE[storeCode];
+      throw new Error(`iComfly no configurado para ${getFinanceStore(storeCode).label}: define ${propia.token} o ${propia.email} + ${propia.password}.`);
+    }
     throw new Error("iComfly no configurado: define ICOMFLY_TOKEN o ICOMFLY_EMAIL + ICOMFLY_PASSWORD.");
   }
   const res = await fetch(`${BASE}/auth/login`, {

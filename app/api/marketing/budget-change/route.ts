@@ -6,7 +6,7 @@
 // crea ni borra nada, y nada es automático (sin cron: solo con el botón y su
 // confirmación).
 //
-//   GET  ?store=mireva-cr|mireva-hn&account=<cuenta>&level=campaign|adset&id=<id>
+//   GET  ?store=mireva-cr|mireva-hn|mireva-sv&account=<cuenta>&level=campaign|adset&id=<id>
 //        → vista previa leída en vivo de Meta: dónde está el presupuesto
 //          (`target`: la campaña en CBO, el conjunto en ABO), el diario
 //          actual en centavos, la moneda y el mínimo de la cuenta, los topes,

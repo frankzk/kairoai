@@ -55,6 +55,26 @@ export function getDispatchSubstage(
   return "esperando_guia";
 }
 
-export function dispatchSubstageLabel(substage: DispatchSubstage): string {
+/**
+ * Etiqueta de la subetapa. Con `plataforma` (la tienda sube sus pedidos a una
+ * plataforma de despacho: Drop en El Salvador) la solicitud sin guía se nombra
+ * por la plataforma: "Subido a Drop, esperando guía".
+ */
+export function dispatchSubstageLabel(
+  substage: DispatchSubstage,
+  plataforma?: string | null,
+): string {
+  if (plataforma && substage === "esperando_guia")
+    return `Subido a ${plataforma}, esperando guía`;
   return DISPATCH_SUBSTAGES.find((s) => s.value === substage)!.label;
+}
+
+/** Descripción de la subetapa (con la plataforma de despacho, si la tienda tiene). */
+export function dispatchSubstageDescription(
+  substage: DispatchSubstage,
+  plataforma?: string | null,
+): string {
+  if (plataforma && substage === "esperando_guia")
+    return `Despachado a la plataforma ${plataforma}; todavía sin guía de la transportadora sincronizada.`;
+  return DISPATCH_SUBSTAGES.find((s) => s.value === substage)!.description;
 }

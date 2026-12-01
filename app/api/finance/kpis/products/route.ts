@@ -10,6 +10,7 @@ import {
 import { readMarketingProductCatalog } from "@/lib/marketing-product-groups-db";
 import { buildVariantIndex } from "@/lib/marketing-variant-keys";
 import { readShipHeroInventory } from "@/lib/shiphero-connection";
+import { marketingStoreInfo, sinShipHeroMensaje } from "@/lib/marketing-stores";
 import { buildStockAlerts, buildTopProducts, type StockAlerts, type TopProducts } from "@/lib/panel-productos";
 import { PANEL_SERIES_MAX_DAYS, spanDays } from "@/lib/panel-serie";
 import { getOrdersDataset, isOrdersDatasetUnavailableError } from "../../_shared/orders-dataset";
@@ -53,7 +54,7 @@ export async function GET(req: NextRequest) {
   const params = req.nextUrl.searchParams;
   const store = getRequiredStoreFromSearchParams(params);
   if (!store) {
-    return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400 });
+    return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400 });
   }
   const range = params.get("period") as KpiRange | null;
   if (!range || !RANGES.includes(range)) {
@@ -122,7 +123,10 @@ export async function GET(req: NextRequest) {
             message:
               inventory?.status === "pending" && inventory.message
                 ? inventory.message
-                : "Esta tienda no tiene inventario conectado en Kairo.",
+                : marketingStoreInfo(store.code).shiphero
+                  ? "Esta tienda no tiene inventario conectado en Kairo."
+                  : // Honduras, El Salvador: no hay ShipHero que conectar.
+                    sinShipHeroMensaje(store.code),
           };
 
     const data: Payload = { range, top, stock };

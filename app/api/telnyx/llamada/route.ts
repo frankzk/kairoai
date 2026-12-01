@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => null)) as Body | null;
   const store = getRequiredStoreFromBody(body);
   if (!store) {
-    return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400 });
+    return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400 });
   }
   const vendedoraId = vendedoraEfectiva(body?.vendedora_id) ?? NaN;
   if (!Number.isFinite(vendedoraId) || vendedoraId <= 0) {

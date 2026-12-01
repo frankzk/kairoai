@@ -14,7 +14,7 @@ function storeRequerida(req: NextRequest) {
 }
 
 function sinTienda() {
-  return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400 });
+  return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400 });
 }
 
 // Crear una nota: queda como evento kind "nota" en el historial de la novedad.

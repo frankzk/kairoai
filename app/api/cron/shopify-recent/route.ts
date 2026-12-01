@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FINANCE_STORES, getStoreConfig } from "@/lib/stores";
+import { FINANCE_STORES_CON_SHOPIFY, getStoreConfig } from "@/lib/stores";
 import { runShopifyRefresh, windowStart } from "@/lib/shopify-refresh-run";
 import { refreshFinanceDatasetCache } from "@/app/api/finance/_shared/orders-dataset";
 import { withCronRun } from "@/lib/cron-runs";
@@ -32,7 +32,7 @@ async function handleGet(req: NextRequest) {
 
   const results: Array<{ store: string; synced: number; error?: string }> = [];
 
-  for (const publicStore of FINANCE_STORES) {
+  for (const publicStore of FINANCE_STORES_CON_SHOPIFY) {
     const store = getStoreConfig(publicStore.code);
     try {
       const { synced } = await runShopifyRefresh({

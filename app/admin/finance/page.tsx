@@ -12,6 +12,7 @@ import type { ConfirmationActor, KairoConfirmation } from "@/lib/order-confirmat
 import { workEvidenceLabel, type AdvisorActivity, type AdvisorWork } from "@/lib/advisor-work";
 import {
   DISPATCH_SUBSTAGES,
+  dispatchSubstageDescription,
   dispatchSubstageLabel,
   getDispatchSubstage,
   type DispatchSubstageCounts,
@@ -103,6 +104,7 @@ import {
 } from "@/lib/wyn";
 import {
   FINANCE_STORES,
+  decimalesDeMoneda,
   getCurrencySymbol,
   getFinanceStore,
   type FinanceStoreCode,
@@ -552,6 +554,8 @@ const EXPENSE_VIEW_CONFIG: Array<{
 const FINANCE_SHOPIFY_CREATED_AT_MIN_BY_STORE: Record<FinanceStoreCode, string> = {
   "mireva-cr": "2026-01-01T00:00:00-06:00",
   "mireva-hn": "2025-12-09T00:00:00-06:00",
+  // Sin Shopify (vende solo por iComfly desde el 27/11/2026).
+  "mireva-sv": "2026-11-27T00:00:00-06:00",
 };
 // Solo la primera pagina (Shopify base + logistica): el resto de tabs cargan
 // server-side, asi que ya NO se pagina hacia el snapshot completo en el navegador.
@@ -568,7 +572,7 @@ export default function FinancePage() {
   useEffect(() => {
     const yo = leerYo();
     const firstKenku = KENKU_MANAGEMENT_STORES.find(s => yo?.tiendas.includes(s.code));
-    const only = Boolean(yo && yo.id !== 0 && firstKenku && !yo.tiendas.some(t => t === "mireva-cr" || t === "mireva-hn"));
+    const only = Boolean(yo && yo.id !== 0 && firstKenku && !yo.tiendas.some(t => FINANCE_STORES.some(s => s.code === t)));
     setItaliaOnly(only);
     if (only && firstKenku) window.location.replace(firstKenku.path);
   }, []);
@@ -837,7 +841,9 @@ function LegacyFinancePage() {
         (json) => setSummary(json.summary ?? null),
         { delayMs: 600 }
       );
-      loadJson(
+      // El Salvador no tiene Shopify: sus pedidos salen solo de iComfly.
+      const conShopify = !getFinanceStore(activeStoreCode).sinShopify;
+      if (conShopify) loadJson(
         "pedidos recientes Shopify",
         () =>
           fetchWithTimeout(
@@ -856,7 +862,7 @@ function LegacyFinancePage() {
         },
         { delayMs: 400 }
       );
-      loadJson(
+      if (conShopify) loadJson(
         "notas Shopify",
         () =>
           fetchWithTimeout(
@@ -944,6 +950,11 @@ function LegacyFinancePage() {
 
   async function loadShopifyProducts() {
     const activeStoreCode = selectedStore.code;
+    if (selectedStore.sinShopify) {
+      setShopifyProducts([]);
+      setProductsError(`${selectedStore.label} no tiene Shopify: no hay catálogo de Shopify que cargar.`);
+      return;
+    }
     setProductsLoading(true);
     setProductsError("");
     try {
@@ -2509,7 +2520,7 @@ function OrdersTab({
           "Último movimiento courier": row.courier_last_at ? new Date(row.courier_last_at).toLocaleString("es", { timeZone: selectedStore.timezone }) : "",
           "Subetapa de despacho": (() => {
             const substage = getDispatchSubstage(status, row);
-            return substage ? dispatchSubstageLabel(substage) : "";
+            return substage ? dispatchSubstageLabel(substage, selectedStore.plataformaDespacho) : "";
           })(),
           "Confirmó en Kairo": row.confirmation_kairo?.staffName ?? "",
           "Asesora de gestión": row.advisor_work?.staffName ?? "",
@@ -2834,7 +2845,7 @@ function OrdersTab({
                     </GrupoChips>
                     <GrupoChips>
                       {DISPATCH_SUBSTAGES.map(substage => (
-                        <FilterChip key={substage.value} label={substage.label} count={dispatchCounts[substage.value]} active={dispatchSubstageFilter === substage.value} onClick={() => setDispatchSubstageFilter(substage.value)} />
+                        <FilterChip key={substage.value} label={dispatchSubstageLabel(substage.value, selectedStore.plataformaDespacho)} count={dispatchCounts[substage.value]} active={dispatchSubstageFilter === substage.value} onClick={() => setDispatchSubstageFilter(substage.value)} />
                       ))}
                     </GrupoChips>
                   </FilaFiltros>
@@ -2842,7 +2853,7 @@ function OrdersTab({
                   <p className="text-[11px] text-muted-foreground">
                     {dispatchSubstageFilter === "all"
                       ? "Confirmados por solicitar, solicitudes sin guía y guías pendientes de recolección."
-                      : DISPATCH_SUBSTAGES.find(s => s.value === dispatchSubstageFilter)?.description}
+                      : dispatchSubstageDescription(dispatchSubstageFilter, selectedStore.plataformaDespacho)}
                   </p>
                 </div>
               )}
@@ -3237,7 +3248,8 @@ function DiasSinMovimiento({ row, status }: { row: OrderRowWithTraces; status: s
 function LineaDespacho({ row, status }: { row: OrderRowWithTraces; status: string }) {
   const substage = getDispatchSubstage(status, row);
   if (!substage) return null;
-  return <span className="block text-[11px] leading-4 text-foreground/85">{dispatchSubstageLabel(substage)}</span>;
+  // La tienda que se esta viendo (El Salvador sube sus pedidos a Drop).
+  return <span className="block text-[11px] leading-4 text-foreground/85">{dispatchSubstageLabel(substage, tiendaDeLosMontos.plataformaDespacho)}</span>;
 }
 
 function AdvisorWorkLine({ work, tz }: { work: AdvisorWork; tz: string }) {
@@ -10044,7 +10056,8 @@ function currency(value: number, store = tiendaDeLosMontos): string {
   return new Intl.NumberFormat(store.locale, {
     style: "currency",
     currency: store.currency,
-    maximumFractionDigits: 0,
+    minimumFractionDigits: decimalesDeMoneda(store.currency),
+    maximumFractionDigits: decimalesDeMoneda(store.currency),
   }).format(Number(value || 0));
 }
 

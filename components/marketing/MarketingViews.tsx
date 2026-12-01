@@ -12,7 +12,7 @@ import { CampaignPriorityList } from "./CampaignWorkspace";
 import s from "./dashboard.module.css";
 import { useUsdMoney } from "./UsdContext";
 import { ShipHeroConnect } from "./ShipHeroConnect";
-import { marketingStoreInfo } from "@/lib/marketing-stores";
+import { marketingStoreInfo, sinShipHeroMensaje } from "@/lib/marketing-stores";
 import { useMarketingStore } from "./MarketingStoreContext";
 
 export function AlertList({
@@ -439,7 +439,7 @@ export function SourceConnections({
         "Stock por SKU, pedidos esperando y unidades en camino. Se necesita para cobertura y reposición.",
       needs: store.shiphero
         ? "Conéctalo abajo con tu usuario de ShipHero."
-        : `ShipHero no está conectado para ${store.country}.`,
+        : sinShipHeroMensaje(store.code),
     },
   ];
   return (

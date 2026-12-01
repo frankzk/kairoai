@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getRequiredStoreFromSearchParams, getShopifyCredentials } from "@/lib/stores";
 import { cargarCatalogoRespaldo } from "@/lib/catalogo-respaldo";
+import { cargarCatalogoIcomfly } from "@/lib/catalogo-icomfly";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,9 +21,22 @@ export async function GET(req: NextRequest) {
   const store = getRequiredStoreFromSearchParams(req.nextUrl.searchParams);
   if (!store) {
     return NextResponse.json(
-      { error: "store requerido: usa mireva-cr o mireva-hn" },
+      { error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" },
       { status: 400 }
     );
+  }
+  // El Salvador no tiene Shopify: el catalogo sale de iComfly (su conector).
+  if (store.sinShopify) {
+    try {
+      const products = await cargarCatalogoIcomfly(store.code);
+      return NextResponse.json({ products, store: store.code, fuente: "icomfly" });
+    } catch (err) {
+      console.warn(`[shopify/products] catalogo iComfly ${store.code}:`, err instanceof Error ? err.message : err);
+      return NextResponse.json(
+        { error: `No se pudo leer el catálogo de iComfly de ${store.label}. Revisa su conector (ICOMFLY_SV_MCP_URL / _TOKEN).` },
+        { status: 503 }
+      );
+    }
   }
   // Desde el 28/10/2026 Shopify esta suspendido: si no contesta, el catalogo
   // sale del respaldo (lib/catalogo-respaldo.ts) con la misma forma.

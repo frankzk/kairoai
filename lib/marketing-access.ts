@@ -1,4 +1,4 @@
-// Acceso a las rutas de Marketing (Mireva Costa Rica y Mireva Honduras):
+// Acceso a las rutas de Marketing (Mireva Costa Rica, Honduras y El Salvador):
 // permiso "marketing", la tienda pedida asignada a la persona y store=<tienda>
 // en la consulta. Escribir exige además no ser "solo_lectura". Las reglas son
 // las mismas para las dos tiendas (lib/marketing-stores.ts).

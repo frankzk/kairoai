@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
   const params = req.nextUrl.searchParams;
   const store = getRequiredStoreFromSearchParams(params);
   if (!store) {
-    return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400 });
+    return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400 });
   }
   const range = params.get("period") as KpiRange | null;
   if (!range || !RANGES.includes(range)) {

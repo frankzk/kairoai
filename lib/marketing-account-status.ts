@@ -133,6 +133,8 @@ export function storeRates(
     const { crc, pen } = appliedRates(fx);
     return [crc, pen];
   }
+  // El Salvador vende en USD, la moneda de Meta: no hay nada que convertir.
+  if (storeCurrency === "USD") return [];
   const local =
     fx?.local && fx.local.currency === storeCurrency ? fx.local : null;
   const valid = local != null && Number.isFinite(local.rate) && local.rate > 0;
@@ -190,6 +192,7 @@ export function storeRatesShortText(rates: AppliedRate[]): string {
       : rate.rate == null
         ? `${rate.currency} sin tasa (equipo ${referenceText(rate)})`
         : `${rateNumberText(rate.rate)} ${rate.currency}/USD (${RATE_SOURCE_LABEL[rate.source]}${rate.date ? `, ${shortDateText(rate.date)}` : ""} · equipo ${referenceText(rate)})`;
+  if (!rates.length) return "USD · la tienda vende en USD, sin conversión";
   return `USD · ${rates.map(part).join(" · ")}`;
 }
 

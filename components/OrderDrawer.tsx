@@ -50,6 +50,7 @@ import type { LlamadaHistorial } from "@/lib/llamadas-historial";
 import GrabacionLlamada from "@/components/GrabacionLlamada";
 import { fechaComentarioIso, type ComentarioIcomfly, type NotasIcomfly } from "@/lib/icomfly-comentarios";
 import type { IcomflyAdOrigin } from "@/lib/icomfly-ad-origin";
+import { decimalesDeMoneda, getFinanceStore } from "@/lib/store-config";
 import {
   ORDER_EVENT_CANALES,
   ORDER_EVENT_OUTCOME_LABEL,
@@ -215,8 +216,12 @@ function EstadoCopiaIcomfly({ evento }: { evento: OrderEvent }) {
   return null;
 }
 
-function money(value: number, symbol: string): string {
-  return `${symbol}${Math.round(Number(value) || 0).toLocaleString("es-CR")}`;
+// `decimales`: 2 en dolares (El Salvador, $29.90); 0 en colones y lempiras.
+function money(value: number, symbol: string, decimales = 0): string {
+  return `${symbol}${(Number(value) || 0).toLocaleString("es-CR", {
+    minimumFractionDigits: decimales,
+    maximumFractionDigits: decimales,
+  })}`;
 }
 
 function whenCR(iso: string | null | undefined): string {
@@ -309,6 +314,7 @@ export default function OrderDrawer({
   const [pactando, setPactando] = useState<string | null>(null);
   const [fechaPactada, setFechaPactada] = useState("");
   const tz = tzDeTienda(storeCode);
+  const decimales = decimalesDeMoneda(getFinanceStore(storeCode).currency);
   const puedeUpsell = useOrderUpsellAccess();
 
   useEffect(() => { setUpsellCompleted(false); setUpsellInProgress(false); }, [storeCode, target.order_name]);
@@ -575,7 +581,7 @@ export default function OrderDrawer({
                 </Field>
                 <Field label="Fecha">{whenCR(target.created_at)}</Field>
                 <Field label="COD">
-                  <span className="font-medium">{money(target.cod_amount, currencySymbol)}</span>
+                  <span className="font-medium">{money(target.cod_amount, currencySymbol, decimales)}</span>
                 </Field>
                 <div className="flex items-baseline gap-1.5">
                   <span className="text-muted-foreground">Pedidos del cliente:</span>
@@ -618,7 +624,7 @@ export default function OrderDrawer({
 
               {summary && (
                 <div className="flex flex-wrap gap-1.5">
-                  <Badge variant="muted">{money(summary.total_spent, currencySymbol)} gastados</Badge>
+                  <Badge variant="muted">{money(summary.total_spent, currencySymbol, decimales)} gastados</Badge>
                   {summary.delivered > 0 && <Badge variant="success">{summary.delivered} entregados</Badge>}
                   {summary.returned > 0 && <Badge variant="destructive">{summary.returned} devueltos</Badge>}
                   {summary.in_transit > 0 && <Badge variant="warning">{summary.in_transit} en camino</Badge>}
@@ -660,7 +666,7 @@ export default function OrderDrawer({
                           >
                             {o.state_label}
                           </Badge>
-                          <span className="font-medium">{money(o.total, currencySymbol)}</span>
+                          <span className="font-medium">{money(o.total, currencySymbol, decimales)}</span>
                         </div>
                       </li>
                     ))}

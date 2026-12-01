@@ -5,7 +5,8 @@
 // usa el mismo servidor que el conector de Claude: JSON-RPC sobre HTTP, con la
 // clave que se genera en iComfly -> Conector Claude. Cada clave ve UNA tienda:
 // ICOMFLY_CR_MCP_URL / _TOKEN para Costa Rica, ICOMFLY_HN_MCP_URL / _TOKEN para
-// Honduras. Sin sesion: cada llamada va sola (medido el 24/10/2026).
+// Honduras, ICOMFLY_SV_MCP_URL / _TOKEN para El Salvador. Sin sesion: cada
+// llamada va sola (medido el 24/10/2026).
 //
 // crear_pedido devuelve el pedido creado (id interno y numero) en la misma
 // respuesta; el webhook de entrada de iComfly solo contesta {"ok":true} y no
@@ -16,6 +17,7 @@ import { getFinanceStore, type FinanceStoreCode } from "@/lib/store-config";
 const MCP_ENV_BY_CODE: Record<FinanceStoreCode, { url: string; token: string }> = {
   "mireva-cr": { url: "ICOMFLY_CR_MCP_URL", token: "ICOMFLY_CR_MCP_TOKEN" },
   "mireva-hn": { url: "ICOMFLY_HN_MCP_URL", token: "ICOMFLY_HN_MCP_TOKEN" },
+  "mireva-sv": { url: "ICOMFLY_SV_MCP_URL", token: "ICOMFLY_SV_MCP_TOKEN" },
 };
 
 const TIMEOUT_MS = 20000;

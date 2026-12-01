@@ -966,13 +966,19 @@ export function TeamReport({
       <p className={r.explanation}>
         Los pedidos reales excluyen los anulados en iComfly al momento de
         consultar; un pedido anulado más tarde cambia el CPA de días anteriores.
-        El stock y los presupuestos son actuales. Los importes{" "}
-        {marketingStoreInfo(store).currency === "CRC"
-          ? "CRC y PEN"
-          : marketingStoreInfo(store).currency}{" "}
-        se
-        reexpresan en USD con la referencia indicada arriba; no representan
-        cobros ni utilidad final.
+        El stock y los presupuestos son actuales.{" "}
+        {marketingStoreInfo(store).currency === "USD" ? (
+          <>Los importes ya están en USD;</>
+        ) : (
+          <>
+            Los importes{" "}
+            {marketingStoreInfo(store).currency === "CRC"
+              ? "CRC y PEN"
+              : marketingStoreInfo(store).currency}{" "}
+            se reexpresan en USD con la referencia indicada arriba;
+          </>
+        )}{" "}
+        no representan cobros ni utilidad final.
       </p>
     </div>
   );

@@ -4,7 +4,7 @@
 // dio la API) en el MISMO orden: orders = raw.map(normalize). Aca se arma la
 // fila de icomfly_order_payloads con el id ya normalizado y el objeto crudo.
 
-import { esIdPublicoTienda, idPublicoDeTienda } from "./icomfly-tienda";
+import { esDeOtraTiendaIcomfly } from "./icomfly-tienda";
 import type { NormalizedIcomflyOrder } from "@/lib/dispatch";
 
 export interface IcomflyPayloadRow {
@@ -58,11 +58,9 @@ export function deLaTienda(
     const datos = crudo && typeof crudo === "object" && !Array.isArray(crudo) ? (crudo as Record<string, unknown>) : {};
     const tienda = datos.store_id == null || datos.store_id === "" ? NaN : Number(datos.store_id);
     // Desde el 30/11/2026 iComfly manda un id público ("st_…"): uno conocido de
-    // otra tienda también es ajeno (lib/icomfly-tienda.ts).
-    // Solo si se conoce el id público de esta tienda: si no, no se descarta nada.
-    const propio = idPublicoDeTienda(externalStoreId);
-    const ajenoPorIdPublico = propio != null && esIdPublicoTienda(datos.store_id) && datos.store_id.trim() !== propio;
-    if ((Number.isFinite(tienda) && tienda !== externalStoreId) || ajenoPorIdPublico) {
+    // otra tienda también es ajeno (lib/icomfly-tienda.ts). Sin el id público
+    // de esta tienda, solo se descarta el que se sabe de otra.
+    if (esDeOtraTiendaIcomfly(datos.store_id, externalStoreId)) {
       pagina.ajenos += 1;
       const nombre = typeof datos.store_name === "string" && datos.store_name ? ` (${datos.store_name})` : "";
       ajenas.add(`${Number.isFinite(tienda) ? tienda : String(datos.store_id)}${nombre}`);

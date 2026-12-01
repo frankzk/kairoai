@@ -318,6 +318,10 @@ export interface ShopifyDraftCartSyncResult {
 export async function runShopifyDraftCartSync(
   store: FinanceStoreConfig
 ): Promise<ShopifyDraftCartSyncResult> {
+  // El Salvador no tiene Shopify: no hay borradores que leer ni cerrar.
+  if (store.sinShopify) {
+    return { store: store.code, drafts_open: 0, leads_with_open_drafts: 0, leads_written: 0, drafts_closed: 0, leads_closed: 0, skipped_no_phone: 0 };
+  }
   const drafts = await fetchOpenShopifyDraftOrders(store);
   const aggregation = aggregateShopifyDraftCarts(drafts, store.code);
   const snapshots = await loadLeadSnapshots(store.id);

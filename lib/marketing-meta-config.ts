@@ -7,6 +7,8 @@
 //   META_CR_GRAPH_VERSION, META_CR_APP_ID          → Mireva Costa Rica
 //   META_HN_ACCESS_TOKEN, META_HN_AD_ACCOUNT_IDS (o META_HN_AD_ACCOUNT_ID),
 //   META_HN_GRAPH_VERSION, META_HN_APP_ID          → Mireva Honduras
+//   META_SV_ACCESS_TOKEN, META_SV_AD_ACCOUNT_IDS (o META_SV_AD_ACCOUNT_ID),
+//   META_SV_GRAPH_VERSION, META_SV_APP_ID          → Mireva El Salvador
 // Una tienda nunca lee las variables de otra: sin las suyas queda "pendiente
 // de configurar".
 //
@@ -18,7 +20,7 @@ type Env = Record<string, string | undefined>;
 
 export interface MetaStoreConfig {
   store: FinanceStoreCode;
-  /** Prefijo de sus variables: "META_CR", "META_HN". */
+  /** Prefijo de sus variables: "META_CR", "META_HN", "META_SV". */
   prefix: string;
   /** Versión, token y lista de cuentas presentes (no dice si son válidos). */
   configured: boolean;

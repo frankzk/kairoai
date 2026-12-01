@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { listForzaSyncCandidates } from "@/lib/finance";
 import { syncForzaGuides } from "@/lib/forza-sync";
-import { FINANCE_STORES, getStoreConfig } from "@/lib/stores";
+import { tiendasActivas } from "@/lib/icomfly";
+import { getStoreConfig } from "@/lib/stores";
 import { refreshFinanceDatasetCache } from "@/app/api/finance/_shared/orders-dataset";
 import { detectIncidents } from "@/lib/incidents-run";
 import { withCronRun } from "@/lib/cron-runs";
@@ -52,7 +53,8 @@ async function run(chainDetect: boolean) {
   const results: StoreResult[] = [];
   let anyChecked = false;
 
-  for (const publicStore of FINANCE_STORES.filter((s) => s.logisticsProvider === "forza")) {
+  // Honduras y El Salvador (este, cuando esta encendido): mismo rastreo de Forza.
+  for (const publicStore of tiendasActivas().filter((s) => s.logisticsProvider === "forza")) {
     const store = getStoreConfig(publicStore.code);
     try {
       const guides = await listForzaSyncCandidates(store.id, {

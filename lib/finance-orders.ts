@@ -7,7 +7,7 @@
 import { tasaConfirmacion } from "./anulacion-motivos";
 import type { KpiWindow } from "./kpi-windows";
 import { esEnviadaIcomfly, etapaVentaIcomfly } from "./icomfly-estado-venta";
-import { FINANCE_STORES, type FinanceStorePublic } from "@/lib/store-config";
+import { FINANCE_STORES, decimalesDeMoneda, type FinanceStorePublic } from "@/lib/store-config";
 import type {
   BusinessExpense,
   ForzaTrackingRow,
@@ -1759,7 +1759,8 @@ function currency(value: number, store = FINANCE_STORES[0]): string {
   return new Intl.NumberFormat(store.locale, {
     style: "currency",
     currency: store.currency,
-    maximumFractionDigits: 0,
+    minimumFractionDigits: decimalesDeMoneda(store.currency),
+    maximumFractionDigits: decimalesDeMoneda(store.currency),
   }).format(Number(value || 0));
 }
 

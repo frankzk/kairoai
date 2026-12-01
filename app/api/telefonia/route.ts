@@ -19,7 +19,7 @@ export async function GET(req: NextRequest) {
   const yo = identidadActual();
   if (req.nextUrl.searchParams.get("store")) {
     const store = getRequiredStoreFromSearchParams(req.nextUrl.searchParams);
-    if (!store) return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400, headers });
+    if (!store) return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400, headers });
     const { principal, respaldo } = await leerConfigTelefonia(store.id);
     return NextResponse.json({ store: store.code, principal, respaldo }, { headers });
   }
@@ -44,7 +44,7 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null);
   const store = getRequiredStoreFromBody(body);
   if (!store || !storeAllowed(store.code)) {
-    return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400, headers });
+    return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400, headers });
   }
   const config = validarConfigTelefonia(body);
   if (!config) {

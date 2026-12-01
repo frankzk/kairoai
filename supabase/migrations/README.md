@@ -12,6 +12,19 @@ Reglas:
 
 Estado actual:
 
+Mireva El Salvador: `20261201120000_tienda_mireva_sv.sql`.
+Aplicada el 01/12/2026. Va ANTES de configurar las variables de El Salvador en Vercel
+(`ICOMFLY_SV_STORE_ID` + su clave): casi todas las tablas referencian
+`stores(id)` y sin la fila la primera escritura de El Salvador (leads, pedidos
+de iComfly, novedades) falla por FK. Mientras falten las variables la tienda
+está apagada (los crons la saltan, el admin no la ve), así que aplicarla antes
+no cambia nada visible. Inserta la fila `stores` id 6 (`mireva-sv`, «Mireva El
+Salvador», `SV`, `USD`, `America/El_Salvador`, `es-SV`, courier `forza`, sin
+`shopify_created_at_min`, metadata `{"sin_shopify": true,
+"plataforma_despacho": "Drop"}`) con `ON CONFLICT DO NOTHING`, mueve
+`stores_id_seq` después del máximo y agrega su `courier_accounts` Forza (como
+Honduras, `ON CONFLICT DO NOTHING`). Sin secretos. Re-ejecutable.
+
 Leads, una asesora a la vez por lead: `20261128120000_lead_holds.sql`
 Aplicada el 27/11/2026. Sin ella los leads se abren y se gestionan como
 siempre (la app detecta que falta, no reserva, no muestra candados ni avisos y

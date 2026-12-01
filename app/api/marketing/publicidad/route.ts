@@ -2,7 +2,7 @@
 // (campañas, conjuntos de anuncios y anuncios con sus métricas) para un rango.
 // SOLO LECTURA: esta ruta solo tiene GET y hacia Meta solo hace GET.
 //
-//   GET ?store=mireva-cr|mireva-hn&from=YYYY-MM-DD&to=YYYY-MM-DD&level=campaign|adset|ad
+//   GET ?store=mireva-cr|mireva-hn|mireva-sv&from=YYYY-MM-DD&to=YYYY-MM-DD&level=campaign|adset|ad
 //       [&platform=meta|tiktok][&account=<id>][&campaign=<id>][&adset=<id>][&refresh=1]
 //
 // Meta se lee en vivo (lib/marketing-publicidad-server.ts, con caché de 60 s
@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
   const store = getRequiredStoreFromSearchParams(params);
   if (!store || !isMarketingStore(store.code))
     return reply(
-      { error: "store=mireva-cr o mireva-hn requerido y autorizado." },
+      { error: "store=mireva-cr, mireva-hn o mireva-sv requerido y autorizado." },
       400,
     );
   const period = periodFromParams(params);
