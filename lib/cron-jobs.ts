@@ -62,7 +62,7 @@ export const CRON_JOBS: CronJob[] = [
   { name: "finance-pendientes", label: "Tabla de Gestión en cola", everyMinutes: 3 },
   { name: "incidencias", label: "Novedades", everyMinutes: 60 },
   { name: "moovin", label: "Tracking Moovin", everyMinutes: 60 },
-  { name: "forza", label: "Tracking Forza (Honduras)", everyMinutes: 60 },
+  { name: "forza", label: "Tracking Forza (Honduras y El Salvador)", everyMinutes: 60 },
   { name: "cargo-expreso", label: "Tracking Cargo Expreso (Honduras)", everyMinutes: 60 },
   { name: "c807", label: "Tracking c807 Xpress (Honduras)", everyMinutes: 60 },
   { name: "wyn", label: "Tracking WYN", everyMinutes: 30 },

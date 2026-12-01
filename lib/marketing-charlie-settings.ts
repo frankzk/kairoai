@@ -94,7 +94,9 @@ export function storeUsdRate(
     date: null,
     source: "unavailable",
     checkedAt: now.toISOString(),
-    message: local
+    message: currency === "USD"
+      ? "La tienda vende en USD: sus importes no necesitan tipo de cambio."
+      : local
       ? local.source === "manual"
         ? "Tasa del equipo fijada a mano, no tipo de cambio histórico ni liquidación bancaria."
         : "Referencia oficial del día. Períodos anteriores reexpresados a esta tasa, no tipo de cambio histórico ni liquidación bancaria."

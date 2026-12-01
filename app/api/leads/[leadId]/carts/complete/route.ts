@@ -20,7 +20,7 @@ export async function POST(req: NextRequest, ctx: { params: { leadId: string } }
   const body = (await req.json().catch(() => null)) as { store?: string; draft_id?: string | number; vendedora_id?: number } | null;
   const store = getRequiredStoreFromBody(body);
   if (!store) {
-    return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400 });
+    return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400 });
   }
   const leadId = Number(ctx.params.leadId);
   const draftId = String(body?.draft_id ?? "").trim();

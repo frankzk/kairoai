@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
   const storeCode = String(cuerpo?.store ?? "").trim();
   const store = FINANCE_STORES.find((s) => s.code === storeCode);
   if (!store) {
-    return NextResponse.json({ error: "store invalido: usa mireva-cr o mireva-hn" }, { status: 400 });
+    return NextResponse.json({ error: "store invalido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400 });
   }
   const crudas = Array.isArray(cuerpo.rows) ? (cuerpo.rows as unknown[]) : [cuerpo];
   // Un dia sin anuncios activos llega vacio: no es un error.

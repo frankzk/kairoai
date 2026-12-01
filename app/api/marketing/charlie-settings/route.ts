@@ -120,10 +120,14 @@ export async function PATCH(req: NextRequest) {
       // in Honduras. The store's currency goes in crc_per_usd/rate_date of
       // its own row (marketing_charlie_config is keyed by store_id), so
       // Honduras needs no new column.
+      // El Salvador (USD) no convierte nada: no acepta ninguna tasa.
+      const storeCurrency = marketingStoreInfo(allowed.store.code).currency;
       const own =
-        marketingStoreInfo(allowed.store.code).currency === "HNL"
+        storeCurrency === "HNL"
           ? ["hnl"]
-          : ["crc", "pen"];
+          : storeCurrency === "USD"
+            ? []
+            : ["crc", "pen"];
       if (!own.includes(String(body.kind)))
         return reply({ error: "Esta tienda no usa esa moneda." }, 400);
       const pen = body.kind === "pen";

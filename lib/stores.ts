@@ -1,6 +1,7 @@
 import {
   DEFAULT_FINANCE_STORE_CODE,
   FINANCE_STORES,
+  FINANCE_STORES_CON_SHOPIFY,
   getFinanceStore,
   normalizeFinanceStoreCode,
   type FinanceStoreCode,
@@ -50,7 +51,7 @@ function envShopify(prefijo: string): Pick<TiendaShopify, "shopDomainEnv" | "acc
 
 /** Todas las tiendas de Shopify que se respaldan: las de Kairo y las de solo respaldo. */
 export function tiendasARespaldar(): TiendaShopify[] {
-  return [...FINANCE_STORES.map((store) => getStoreConfig(store.code)), ...TIENDAS_SOLO_RESPALDO];
+  return [...FINANCE_STORES_CON_SHOPIFY.map((store) => getStoreConfig(store.code)), ...TIENDAS_SOLO_RESPALDO];
 }
 
 /**
@@ -84,6 +85,14 @@ const STORE_SECRET_ENV: Record<FinanceStoreCode, Omit<TiendaShopify, "id" | "cod
     accessTokenEnv: "SHOPIFY_HN_ACCESS_TOKEN",
     clientIdEnv: "SHOPIFY_HN_CLIENT_ID",
     clientSecretEnv: "SHOPIFY_HN_CLIENT_SECRET",
+  },
+  // El Salvador no tiene Shopify (sinShopify en lib/store-config.ts): los
+  // nombres existen para que el tipo este completo; nadie los pide.
+  "mireva-sv": {
+    shopDomainEnv: "SHOPIFY_SV_SHOP_DOMAIN",
+    accessTokenEnv: "SHOPIFY_SV_ACCESS_TOKEN",
+    clientIdEnv: "SHOPIFY_SV_CLIENT_ID",
+    clientSecretEnv: "SHOPIFY_SV_CLIENT_SECRET",
   },
 };
 
@@ -196,4 +205,4 @@ export function getStoreCodeFromUnknown(value: unknown): FinanceStoreCode {
   return normalizeFinanceStoreCode(typeof value === "string" ? value : null);
 }
 
-export { FINANCE_STORES, DEFAULT_FINANCE_STORE_CODE, normalizeFinanceStoreCode };
+export { FINANCE_STORES, FINANCE_STORES_CON_SHOPIFY, DEFAULT_FINANCE_STORE_CODE, normalizeFinanceStoreCode };

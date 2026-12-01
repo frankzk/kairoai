@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
   const yo = identidadActual();
   if (!yo) return NextResponse.json({ error: "Sesión requerida" }, { status: 401 });
   const store = getRequiredStoreFromSearchParams(req.nextUrl.searchParams);
-  if (!store) return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400 });
+  if (!store) return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400 });
   // Una asesora sin permiso de supervision queda SIEMPRE a su nombre
   // (lib/identidad.ts): el navegador no puede llamar a nombre de otra.
   const vendedoraId = vendedoraEfectiva(req.nextUrl.searchParams.get("vendedora_id"));

@@ -57,7 +57,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         error:
-          "Marketing está disponible para Mireva Costa Rica y Mireva Honduras: store=mireva-cr o store=mireva-hn.",
+          "Marketing está disponible para Mireva Costa Rica, Mireva Honduras y Mireva El Salvador: store=mireva-cr, store=mireva-hn o store=mireva-sv.",
       },
       { status: 400 },
     );

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listStuckShopifyOrderIds, upsertPersistedShopifyOrders } from "@/lib/finance";
-import { FINANCE_STORES, getStoreConfig } from "@/lib/stores";
+import { FINANCE_STORES_CON_SHOPIFY, getStoreConfig } from "@/lib/stores";
 import {
   PAGE_DELAY_MS,
   buildByIdsUrl,
@@ -42,8 +42,8 @@ async function handleGet(req: NextRequest) {
     Number.isFinite(minAgeParam) && minAgeParam >= 0 ? minAgeParam : DEFAULT_MIN_AGE_DAYS;
 
   const targetStores = storeFilter
-    ? FINANCE_STORES.filter((store) => store.code === storeFilter)
-    : FINANCE_STORES;
+    ? FINANCE_STORES_CON_SHOPIFY.filter((store) => store.code === storeFilter)
+    : FINANCE_STORES_CON_SHOPIFY;
 
   const results: Array<{
     store: string;

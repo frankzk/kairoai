@@ -21,7 +21,7 @@ export async function PATCH(req: NextRequest, ctx: { params: { id: string } }) {
   const payload = (await req.json().catch(() => null)) as PatchBody | null;
   const store = getRequiredStoreFromBody(payload);
   if (!store) {
-    return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400 });
+    return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400 });
   }
   const id = Number(ctx.params.id);
   if (!Number.isFinite(id)) {
@@ -66,7 +66,7 @@ export async function PATCH(req: NextRequest, ctx: { params: { id: string } }) {
 export async function DELETE(req: NextRequest, ctx: { params: { id: string } }) {
   const store = getRequiredStoreFromSearchParams(req.nextUrl.searchParams);
   if (!store) {
-    return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400 });
+    return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400 });
   }
   const id = Number(ctx.params.id);
   if (!Number.isFinite(id)) {

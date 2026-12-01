@@ -6,7 +6,7 @@ import { AlertTriangle, PackageX, RefreshCw, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { getCurrencySymbol, getFinanceStore, type FinanceStoreCode } from "@/lib/store-config";
+import { decimalesDeMoneda, getCurrencySymbol, getFinanceStore, type FinanceStoreCode } from "@/lib/store-config";
 
 type AuditKind = "desfase" | "estancado";
 type AuditSeverity = "alta" | "media";
@@ -58,7 +58,11 @@ const COURIER_LABEL: Record<string, string> = {
 
 // En la moneda de la tienda: Honduras salia en colones.
 function money(value: number, storeCode: FinanceStoreCode): string {
-  return `${getCurrencySymbol(storeCode)}${Math.round(value).toLocaleString(getFinanceStore(storeCode).locale)}`;
+  const decimales = decimalesDeMoneda(getFinanceStore(storeCode).currency);
+  return `${getCurrencySymbol(storeCode)}${(Number(value) || 0).toLocaleString(getFinanceStore(storeCode).locale, {
+    minimumFractionDigits: decimales,
+    maximumFractionDigits: decimales,
+  })}`;
 }
 
 function whenCR(iso: string | null): string {

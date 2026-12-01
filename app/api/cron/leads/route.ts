@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { listConfiguredIcomflyStoreContexts } from "@/lib/icomfly";
 import { runLeadsSync } from "@/lib/leads-sync";
 import { runShopifyDraftCartSync } from "@/lib/shopify-draft-carts";
-import { FINANCE_STORES, getStoreConfig } from "@/lib/stores";
+import { FINANCE_STORES_CON_SHOPIFY, getStoreConfig } from "@/lib/stores";
 import { withCronRun } from "@/lib/cron-runs";
 
 export const runtime = "nodejs";
@@ -33,7 +33,8 @@ async function handle() {
     // Cada tienda falla de forma aislada para no bloquear las demas ni la
     // ingesta de conversaciones.
     const draftResults = await Promise.all(
-      FINANCE_STORES.map((store) =>
+      // Solo las tiendas con Shopify (El Salvador no tiene).
+      FINANCE_STORES_CON_SHOPIFY.map((store) =>
         runShopifyDraftCartSync(getStoreConfig(store.code)).catch((err) => ({
           store: store.code,
           error: err instanceof Error ? err.message : String(err),

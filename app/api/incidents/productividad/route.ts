@@ -15,7 +15,7 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const store = getRequiredStoreFromSearchParams(sp);
   if (!store) {
-    return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400 });
+    return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400 });
   }
   const fromDate = sp.get("from");
   const toDate = sp.get("to");

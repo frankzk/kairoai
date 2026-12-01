@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FINANCE_STORES, getStoreConfig } from "@/lib/stores";
+import { FINANCE_STORES_CON_SHOPIFY, getStoreConfig } from "@/lib/stores";
 import { runShopifyRefresh, windowStart } from "@/lib/shopify-refresh-run";
 import { refreshFinanceDatasetCache } from "@/app/api/finance/_shared/orders-dataset";
 import { withCronRun } from "@/lib/cron-runs";
@@ -36,8 +36,8 @@ async function handleGet(req: NextRequest) {
   const updatedAtMin = windowStart({ days }, startedAt);
 
   const targetStores = storeFilter
-    ? FINANCE_STORES.filter((store) => store.code === storeFilter)
-    : FINANCE_STORES;
+    ? FINANCE_STORES_CON_SHOPIFY.filter((store) => store.code === storeFilter)
+    : FINANCE_STORES_CON_SHOPIFY;
 
   const results: Array<{ store: string; synced: number; next_url?: string | null; error?: string }> = [];
 

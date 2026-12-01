@@ -27,7 +27,7 @@ export interface SesionClaims {
   n: string;
   /** Permisos al momento de entrar (el middleware los refresca desde la base). */
   p: Permiso[];
-  /** Codigos de tienda permitidos ("mireva-cr", "mireva-hn"). */
+  /** Codigos de tienda permitidos ("mireva-cr", "mireva-hn", "mireva-sv"). */
   s: string[];
   /** id en payroll_staff si es asesora, o null. */
   st: number | null;

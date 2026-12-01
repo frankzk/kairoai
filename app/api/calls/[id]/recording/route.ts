@@ -53,7 +53,9 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
     const tienda = FINANCE_STORES.find((s) => s.id === fila.store_id)?.code ?? null;
     const permitida = tienda
       ? yo.tiendas.includes(tienda)
-      : FINANCE_STORES.every((s) => yo.tiendas.includes(s.code));
+      : // Una tienda que se enciende por env (El Salvador) no cuenta: el admin
+        // no la tiene mientras esté apagada.
+        FINANCE_STORES.filter((s) => !s.requiereActivacion).every((s) => yo.tiendas.includes(s.code));
     if (!permitida) {
       return sinCache(NextResponse.json({ error: "No tienes acceso a esa tienda." }, { status: 403 }));
     }

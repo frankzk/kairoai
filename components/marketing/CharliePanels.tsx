@@ -32,6 +32,8 @@ export function CharlieCurrency({
   // its own row); there is no official source to fall back to.
   const store = marketingStoreInfo(useMarketingStore());
   const local = store.currency !== "CRC";
+  // El Salvador vende en USD: no hay tasa que fijar.
+  const enUsd = store.currency === "USD";
   const [manual, setManual] = useState(Boolean(settings?.config.crc_per_usd));
   const [rate, setRate] = useState(
     String(
@@ -49,15 +51,17 @@ export function CharlieCurrency({
       <summary className={s.link}>Moneda y referencia de conversión</summary>
       <div className="mt-4 space-y-3">
         <p className={s.muted}>
-          {loading
-            ? "Consultando referencia USD…"
-            : local
-              ? settings?.fx.local
-                ? `Todos los reportes en USD. Tasa del equipo: ${count(settings.fx.local.rate)} ${store.currency} por USD, ${settings.fx.local.date}. Períodos históricos reexpresados a esta tasa, no a tasas históricas.`
-                : `Sin tipo de cambio ${store.currency}: los importes en ${store.currency} permanecen sin convertir hasta que se fije la tasa del equipo.`
-            : settings?.fx.rate
-              ? `Todos los reportes en USD. Referencia ${settings.fx.source === "hacienda" ? "Hacienda, venta" : "manual"}: ${count(settings.fx.rate)} CRC por USD, ${settings.fx.date}.${settings.fx.pen ? ` TikTok (PEN): ${settings.fx.pen.rate} soles por USD, venta SBS del BCRP, ${settings.fx.pen.date}.` : " TikTok (PEN): sin tipo de cambio verificado, queda sin convertir."} Períodos históricos reexpresados a esta tasa, no a tasas históricas.`
-              : "La referencia USD no está disponible. Los importes originalmente en CRC permanecen pendientes de conversión."}{" "}
+          {enUsd
+            ? `Todos los reportes en USD. Los precios de ${store.country} ya están en dólares: no hace falta tipo de cambio.`
+            : loading
+              ? "Consultando referencia USD…"
+              : local
+                ? settings?.fx.local
+                  ? `Todos los reportes en USD. Tasa del equipo: ${count(settings.fx.local.rate)} ${store.currency} por USD, ${settings.fx.local.date}. Períodos históricos reexpresados a esta tasa, no a tasas históricas.`
+                  : `Sin tipo de cambio ${store.currency}: los importes en ${store.currency} permanecen sin convertir hasta que se fije la tasa del equipo.`
+                : settings?.fx.rate
+                  ? `Todos los reportes en USD. Referencia ${settings.fx.source === "hacienda" ? "Hacienda, venta" : "manual"}: ${count(settings.fx.rate)} CRC por USD, ${settings.fx.date}.${settings.fx.pen ? ` TikTok (PEN): ${settings.fx.pen.rate} soles por USD, venta SBS del BCRP, ${settings.fx.pen.date}.` : " TikTok (PEN): sin tipo de cambio verificado, queda sin convertir."} Períodos históricos reexpresados a esta tasa, no a tasas históricas.`
+                  : "La referencia USD no está disponible. Los importes originalmente en CRC permanecen pendientes de conversión."}{" "}
           {settings?.fx.source === "hacienda" && (
             <a
               className={s.link}
@@ -69,84 +73,86 @@ export function CharlieCurrency({
             </a>
           )}
         </p>
-        <form
-          onSubmit={async (event) => {
-            event.preventDefault();
-            setSaved(false);
-            setSaved(
-              await save("fx", {
-                kind: "config",
-                crc_per_usd: manual ? Number(rate) : null,
-                rate_date: manual ? date : null,
-                hero_product_keys: settings?.config.hero_product_keys ?? [],
-              }),
-            );
-          }}
-        >
-          <div className={s.toolbar}>
-            <label className={s.field}>
-              Referencia
-              <select
-                className={s.control}
-                value={manual ? "manual" : "official"}
-                disabled={!canEdit || Boolean(saving)}
-                onChange={(event) => setManual(event.target.value === "manual")}
+        {!enUsd && (
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault();
+              setSaved(false);
+              setSaved(
+                await save("fx", {
+                  kind: "config",
+                  crc_per_usd: manual ? Number(rate) : null,
+                  rate_date: manual ? date : null,
+                  hero_product_keys: settings?.config.hero_product_keys ?? [],
+                }),
+              );
+            }}
+          >
+            <div className={s.toolbar}>
+              <label className={s.field}>
+                Referencia
+                <select
+                  className={s.control}
+                  value={manual ? "manual" : "official"}
+                  disabled={!canEdit || Boolean(saving)}
+                  onChange={(event) => setManual(event.target.value === "manual")}
+                >
+                  <option value="official">
+                    {local ? "Sin tipo de cambio" : "Hacienda, automática"}
+                  </option>
+                  <option value="manual">
+                    {local ? "Tasa del equipo" : "Manual de planificación"}
+                  </option>
+                </select>
+              </label>
+              {manual && (
+                <>
+                  <label className={s.field}>
+                    {local ? store.currency : "CRC"} por USD
+                    <input
+                      className={s.control}
+                      type="number"
+                      min="0.0001"
+                      max="100000"
+                      step="0.0001"
+                      required
+                      value={rate}
+                      onChange={(event) => setRate(event.target.value)}
+                    />
+                  </label>
+                  <label className={s.field}>
+                    Fecha de referencia
+                    <input
+                      className={s.control}
+                      type="date"
+                      max={marketingDate()}
+                      required
+                      value={date}
+                      onChange={(event) => setDate(event.target.value)}
+                    />
+                  </label>
+                </>
+              )}
+              <button
+                className={s.button}
+                disabled={!canEdit || loading || Boolean(saving)}
+                type="submit"
               >
-                <option value="official">
-                  {local ? "Sin tipo de cambio" : "Hacienda, automática"}
-                </option>
-                <option value="manual">
-                  {local ? "Tasa del equipo" : "Manual de planificación"}
-                </option>
-              </select>
-            </label>
-            {manual && (
-              <>
-                <label className={s.field}>
-                  {local ? store.currency : "CRC"} por USD
-                  <input
-                    className={s.control}
-                    type="number"
-                    min="0.0001"
-                    max="100000"
-                    step="0.0001"
-                    required
-                    value={rate}
-                    onChange={(event) => setRate(event.target.value)}
-                  />
-                </label>
-                <label className={s.field}>
-                  Fecha de referencia
-                  <input
-                    className={s.control}
-                    type="date"
-                    max={marketingDate()}
-                    required
-                    value={date}
-                    onChange={(event) => setDate(event.target.value)}
-                  />
-                </label>
-              </>
+                {saving === "fx" ? "Guardando…" : "Guardar referencia"}
+              </button>
+            </div>
+            {error && (
+              <p role="alert" className={`${s.warn} mt-3 text-xs`}>
+                {error}
+              </p>
             )}
-            <button
-              className={s.button}
-              disabled={!canEdit || loading || Boolean(saving)}
-              type="submit"
-            >
-              {saving === "fx" ? "Guardando…" : "Guardar referencia"}
-            </button>
-          </div>
-          {error && (
-            <p role="alert" className={`${s.warn} mt-3 text-xs`}>
-              {error}
-            </p>
-          )}
-          {saved && (
-            <p role="status" className={`${s.good} mt-3 text-xs`}>
-              Referencia guardada.
-            </p>
-          )}
-        </form>
+            {saved && (
+              <p role="status" className={`${s.good} mt-3 text-xs`}>
+                Referencia guardada.
+              </p>
+            )}
+          </form>
+        )}
       </div>
     </details>
   );
@@ -249,6 +255,8 @@ export function CharlieExecutive({
   error: string;
   reportLoading: boolean;
 }) {
+  // El Salvador vende en USD: no le falta ninguna referencia de conversión.
+  const enUsd = marketingStoreInfo(useMarketingStore()).currency === "USD";
   const decisionTitle =
     model.decision === "blocked"
       ? "Freno por desempeño"
@@ -358,7 +366,7 @@ export function CharlieExecutive({
                 Se necesitan al menos 20 pedidos para una señal con mayor base.
               </li>
             )}
-            {!model.settings?.fx.rate && (
+            {!enUsd && !model.settings?.fx.rate && (
               <li>No hay una referencia de conversión USD verificada.</li>
             )}
             <li>

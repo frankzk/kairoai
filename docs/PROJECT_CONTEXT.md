@@ -140,6 +140,7 @@ Multi-store rule:
 - Current configured stores:
   - `mireva-cr` (`store_id = 1`, currency `CRC`, logistics provider `Moovin`)
   - `mireva-hn` (`store_id = 2`, currency `HNL`, logistics provider `Forza`)
+  - `mireva-sv` (`store_id = 6`, currency `USD`, logistics provider `Forza`, orders uploaded to Drop / app.soydrop.com, which Kairo does not integrate). No Shopify (`sinShopify`) and no ShipHero. It is off (`requiereActivacion`) until `ICOMFLY_SV_STORE_ID` (3988) and its own iComfly key (`ICOMFLY_SV_TOKEN` or `ICOMFLY_SV_EMAIL` + `ICOMFLY_SV_PASSWORD`; never the shared `ICOMFLY_TOKEN`) are set: crons skip it (`tiendasActivas`, `listConfiguredIcomflyStoreContexts`) and the selector only offers it to people who have it assigned. Needs migration `20261201120000_tienda_mireva_sv.sql`.
 - The `/admin/finance` header includes a store selector. Every finance API request must carry the selected `store` value.
 - Store isolation is enforced at the API boundary: finance and Shopify data endpoints require an explicit valid `store` (`mireva-cr` or `mireva-hn`) and return `400` instead of defaulting to Costa Rica.
 - Finance writes, uploads, deletes, syncs, and reads must always pass `store_id` to Supabase. Boxful logistics/liquidation imports must set `store_id` on both the import record and every row.

@@ -3,10 +3,11 @@
 // de cada tienda (token, cuentas) vive en lib/marketing-meta-config.ts (solo
 // servidor).
 //
-// Mireva Costa Rica y Mireva Honduras comparten la hora (UTC−6, sin horario de
-// verano): el calendario de Marketing (lib/marketing-dates.ts) sirve para las
-// dos. Lo que cambia es la moneda de la tienda, el prefijo telefónico y qué
-// fuentes tiene conectadas (TikTok e inventario de ShipHero solo en Costa Rica).
+// Mireva Costa Rica, Honduras y El Salvador comparten la hora (UTC−6, sin
+// horario de verano): el calendario de Marketing (lib/marketing-dates.ts) sirve
+// para las tres. Lo que cambia es la moneda de la tienda, el prefijo telefónico
+// y qué fuentes tiene conectadas (TikTok e inventario de ShipHero solo en Costa
+// Rica). El Salvador vende en dólares: sus montos ya son USD, sin tipo de cambio.
 import {
   DEFAULT_FINANCE_STORE_CODE,
   getFinanceStore,
@@ -34,10 +35,11 @@ export interface MarketingStoreInfo {
 const INFO: Record<FinanceStoreCode, Omit<MarketingStoreInfo, "code" | "id" | "label" | "currency" | "timezone">> = {
   "mireva-cr": { country: "Costa Rica", phonePrefix: "506", tiktok: true, shiphero: true },
   "mireva-hn": { country: "Honduras", phonePrefix: "504", tiktok: false, shiphero: false },
+  "mireva-sv": { country: "El Salvador", phonePrefix: "503", tiktok: false, shiphero: false },
 };
 
 /** Tiendas con Marketing, en el orden del selector. */
-export const MARKETING_STORE_CODES: readonly FinanceStoreCode[] = ["mireva-cr", "mireva-hn"];
+export const MARKETING_STORE_CODES: readonly FinanceStoreCode[] = ["mireva-cr", "mireva-hn", "mireva-sv"];
 
 export const DEFAULT_MARKETING_STORE: FinanceStoreCode = DEFAULT_FINANCE_STORE_CODE;
 
@@ -57,6 +59,13 @@ export function marketingStoreInfo(code?: string | null): MarketingStoreInfo {
     ...INFO[store.code],
   };
 }
+
+/**
+ * Lo que se muestra donde iría el inventario de ShipHero en una tienda que no
+ * lo tiene: "Sin inventario de ShipHero para El Salvador."
+ */
+export const sinShipHeroMensaje = (code?: string | null) =>
+  `Sin inventario de ShipHero para ${marketingStoreInfo(code).country}.`;
 
 /** "Hora de Costa Rica" / "Hora de Honduras". */
 export const marketingHourLabel = (code?: string | null) =>

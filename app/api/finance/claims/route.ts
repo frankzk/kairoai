@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
 
 function missingStoreResponse() {
   return NextResponse.json(
-    { error: "store requerido: usa mireva-cr o mireva-hn" },
+    { error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" },
     { status: 400 }
   );
 }

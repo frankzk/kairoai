@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { claimsAdminLegado, esClaveAdminLegado, firmarSesion, opcionesCookie } from "@/lib/auth";
 import { inicioDe } from "@/lib/permisos";
+import { tiendaActiva } from "@/lib/icomfly";
+import { FINANCE_STORES } from "@/lib/store-config";
 import { CODIGOS_TIENDA, claimsDeUsuario, ingresar, normalizarUsuario, registrarEvento } from "@/lib/usuarios";
 
 export const runtime = "nodejs";
@@ -25,7 +27,14 @@ export async function POST(req: NextRequest) {
       if (!esClaveAdminLegado(password)) {
         return NextResponse.json({ error: "Usuario o contraseña incorrectos." }, { status: 401 });
       }
-      claims = claimsAdminLegado(CODIGOS_TIENDA);
+      // Todas las tiendas, menos una nueva (El Salvador) mientras su iComfly no
+      // este configurado: no aparece en el selector ni responde a medias.
+      claims = claimsAdminLegado(
+        CODIGOS_TIENDA.filter((code) => {
+          const mireva = FINANCE_STORES.find((s) => s.code === code);
+          return !mireva || tiendaActiva(mireva);
+        })
+      );
       await registrarEvento(null, "admin", "ingreso_admin");
     } else {
       const r = await ingresar(usuario, password);

@@ -16,7 +16,7 @@ export const maxDuration = 20;
 export async function GET(req: NextRequest) {
   const store = getRequiredStoreFromSearchParams(req.nextUrl.searchParams);
   if (!store) {
-    return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400 });
+    return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400 });
   }
   try {
     const replies = await listQuickReplies(store.id);
@@ -39,7 +39,7 @@ export async function POST(req: NextRequest) {
   const payload = (await req.json().catch(() => null)) as PostBody | null;
   const store = getRequiredStoreFromBody(payload);
   if (!store) {
-    return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400 });
+    return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400 });
   }
   const title = String(payload?.title ?? "").trim();
   const body = String(payload?.body ?? "").trim();

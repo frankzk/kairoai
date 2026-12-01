@@ -82,7 +82,7 @@ describe("Gestión Kenku Argentina",()=>{
   });
   it("exposes Argentina in access administration without running legacy couriers for it",()=>{
     expect(ACCESS_STORES.filter(s=>s.code==="kenku-ar")).toHaveLength(1);
-    expect(FINANCE_STORES.map(s=>s.code)).toEqual(["mireva-cr","mireva-hn"]);
+    expect(FINANCE_STORES.map(s=>s.code)).toEqual(["mireva-cr","mireva-hn","mireva-sv"]);
   });
   it("uses Buenos Aires days",()=>{
     expect(argentinaDateRange("today","","",new Date("2026-10-26T01:30:00Z"))).toEqual({from:"2026-10-25T03:00:00.000Z",to:"2026-10-26T03:00:00.000Z"});

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { withCronRun } from "@/lib/cron-runs";
 import { runLeadAssignment } from "@/lib/leads-assignment-server";
-import { FINANCE_STORES } from "@/lib/stores";
+import { tiendasActivas } from "@/lib/icomfly";
 
 export const runtime = "nodejs";
 // Nunca pre-ejecutar en el build: un cron solo corre cuando lo llaman.
@@ -13,7 +13,7 @@ export const maxDuration = 60;
 // la migración) no hace nada y responde ok. Reglas en lib/leads-assignment.ts.
 async function handle() {
   const results = await Promise.all(
-    FINANCE_STORES.map((store) =>
+    tiendasActivas().map((store) =>
       runLeadAssignment({ id: store.id, code: store.code }).catch((err) => ({
         store: store.code,
         error: err instanceof Error ? err.message : String(err),

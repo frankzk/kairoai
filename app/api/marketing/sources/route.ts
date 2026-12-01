@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
   const store = marketingStoreFromParams(req.nextUrl.searchParams);
   if (!store) {
     return NextResponse.json(
-      { error: "store=mireva-cr o mireva-hn requerido y autorizado." },
+      { error: "store=mireva-cr, mireva-hn o mireva-sv requerido y autorizado." },
       { status: 400 },
     );
   }

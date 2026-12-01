@@ -35,7 +35,7 @@ interface LeadFila extends SegmentInput {
 export async function GET(req: NextRequest) {
   const store = getRequiredStoreFromSearchParams(req.nextUrl.searchParams);
   if (!store) {
-    return NextResponse.json({ error: "store requerido: usa mireva-cr o mireva-hn" }, { status: 400 });
+    return NextResponse.json({ error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" }, { status: 400 });
   }
   const startedAt = Date.now();
   const desde = new Date(startedAt - DIAS * 86400_000).toISOString();

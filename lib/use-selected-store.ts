@@ -27,14 +27,17 @@ function isValidStoreCode(value: string | null): value is FinanceStoreCode {
  */
 export function tiendasPermitidasCliente(): FinanceStorePublic[] {
   const yo = leerYo();
-  if (!yo) return FINANCE_STORES;
+  // Sin tiendas asignadas: todas menos las que se encienden por env (El
+  // Salvador), que solo ve quien la tiene asignada.
+  const todas = FINANCE_STORES.filter((s) => !s.requiereActivacion);
+  if (!yo) return todas;
   const propias = FINANCE_STORES.filter((s) => yo.tiendas.includes(s.code));
-  return propias.length ? propias : FINANCE_STORES;
+  return propias.length ? propias : todas;
 }
 
 /** Version hook (sin desajuste de hidratacion: arranca con todas). */
 export function useTiendasPermitidas(): FinanceStorePublic[] {
-  const [tiendas, setTiendas] = useState<FinanceStorePublic[]>(FINANCE_STORES);
+  const [tiendas, setTiendas] = useState<FinanceStorePublic[]>(() => FINANCE_STORES.filter((s) => !s.requiereActivacion));
   useEffect(() => setTiendas(tiendasPermitidasCliente()), []);
   return tiendas;
 }

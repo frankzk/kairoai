@@ -22,9 +22,13 @@ export async function GET(req: NextRequest) {
   const store = getRequiredStoreFromSearchParams(req.nextUrl.searchParams);
   if (!store) {
     return NextResponse.json(
-      { error: "store requerido: usa mireva-cr o mireva-hn" },
+      { error: "store requerido: usa mireva-cr, mireva-hn o mireva-sv" },
       { status: 400 }
     );
+  }
+  // El Salvador no tiene Shopify: nada que leer (no es un error).
+  if (store.sinShopify) {
+    return NextResponse.json({ orders: [], total: 0, partial: false, store: store.code, sin_shopify: true });
   }
   const { shop, token, missing } = getShopifyCredentials(store);
   if (!shop || !token) {

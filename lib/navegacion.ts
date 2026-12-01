@@ -105,8 +105,14 @@ export function tiendasDe(yo: Persona): TiendaNav[] {
     yo.id !== 0 &&
     !propias.length &&
     KENKU_MANAGEMENT_STORES.some((s) => yo.tiendas.includes(s.code));
+  // Sin tiendas asignadas se ofrecen todas menos las que se encienden por env
+  // (El Salvador): esas solo a quien las tenga asignadas.
   const mireva = (
-    propias.length ? propias : soloKenku ? [] : FINANCE_STORES
+    propias.length
+      ? propias
+      : soloKenku
+        ? []
+        : FINANCE_STORES.filter((s) => !s.requiereActivacion)
   ).map<TiendaNav>(
     (s) => ({
       code: s.code,

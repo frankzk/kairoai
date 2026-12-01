@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
 
   if (targets.length === 0) {
     return NextResponse.json(
-      { error: "store invalido: usa mireva-cr o mireva-hn (u omitilo para revisar todas)" },
+      { error: "store invalido: usa mireva-cr, mireva-hn o mireva-sv (u omitilo para revisar todas)" },
       { status: 400 }
     );
   }
