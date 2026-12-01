@@ -28,6 +28,7 @@ import CreateOrderPanel from "@/components/CreateOrderPanel";
 import ProductivityPanel from "@/components/ProductivityPanel";
 import LeadsPresenceReporter from "@/components/LeadsPresenceReporter";
 import CustomerPanel from "@/components/CustomerPanel";
+import type { ClienteHistorial } from "@/lib/cliente-historial";
 import LeadChatPanel from "@/components/LeadChatPanel";
 import LeadHoldModal from "@/components/LeadHoldModal";
 import CallButton from "@/components/CallButton";
@@ -1993,6 +1994,10 @@ function LeadDrawer({
   // 28/10/2026). null: el panel esta cerrado.
   const [pedidoEn, setPedidoEn] = useState<"shopify" | "icomfly" | null>(null);
   const [historyKey, setHistoryKey] = useState(0);
+  // Historial de entrega del cliente (regla de Gestion). Lo trae el panel del
+  // cliente con sus pedidos, en la misma llamada; "Crear pedido" lo usa para
+  // avisar si el cliente devuelve seguido.
+  const [historialEntregas, setHistorialEntregas] = useState<ClienteHistorial | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
 
@@ -2179,6 +2184,7 @@ function LeadDrawer({
                 onRefresh();
                 setHistoryKey((k) => k + 1);
               }}
+              onHistorial={setHistorialEntregas}
             />
             {pedidoEn && (
               <div className="absolute inset-0 z-10 overflow-y-auto bg-card">
@@ -2188,6 +2194,7 @@ function LeadDrawer({
                   lead={{ id: lead.id, name: lead.name, phone: lead.phone }}
                   store={leadStore}
                   destino={pedidoEn}
+                  historialEntregas={historialEntregas}
                   onCreated={() => {
                     onRefresh();
                     setHistoryKey((k) => k + 1);

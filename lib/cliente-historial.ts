@@ -69,6 +69,17 @@ export function riesgoCliente(entregados: number, devueltos: number): ClienteRie
   return devueltos > entregados ? "riesgo" : "atencion";
 }
 
+/**
+ * Aviso para quien va a crear un pedido a un cliente que devuelve seguido
+ * (riesgo "riesgo"). Avisa, no bloquea: la decision es de supervision. null si
+ * no hay nada que avisar.
+ */
+export function avisoRiesgoEntrega(h: Pick<ClienteHistorial, "riesgo" | "entregados" | "devueltos"> | null | undefined): string | null {
+  if (!h || h.riesgo !== "riesgo") return null;
+  const resueltos = h.entregados + h.devueltos;
+  return `Este cliente devolvió ${h.devueltos} de ${resueltos} ${resueltos === 1 ? "pedido" : "pedidos"}. Confirma con supervisión antes de crear el pedido.`;
+}
+
 const pct = (a: number, b: number) => (b > 0 ? Math.round((a / b) * 1000) / 10 : null);
 
 /** Resume el historial de un cliente con sus pedidos (ya sin el de la fila). */

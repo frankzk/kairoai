@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Check, Copy, Loader2, MapPin, Package, ShoppingCart } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,9 @@ import { getVendedoraId } from "@/lib/vendedora";
 import { simboloDeMoneda } from "@/lib/store-config";
 import LeadHistory from "@/components/LeadHistory";
 import GestionBar from "@/components/GestionBar";
+import { ClienteHistorialChip } from "@/components/ClienteHistorialChip";
+import { RiesgoEntregaAviso } from "@/components/RiesgoEntregaAviso";
+import type { ClienteHistorial } from "@/lib/cliente-historial";
 import {
   groupOrdersByState,
   type CustomerOrder,
@@ -101,14 +104,26 @@ export default function CustomerPanel({
   store,
   historyKey,
   onGestionDone,
+  onHistorial,
 }: {
   leadId: number;
   store: string;
   historyKey: number;
   onGestionDone: () => void;
+  /**
+   * Historial de entrega del cliente (regla de Gestion), cuando llega. Lo usa
+   * "Crear pedido" para avisar antes de crear: viaja en la MISMA llamada que
+   * los pedidos, asi la ficha no pide nada de mas.
+   */
+  onHistorial?: (historial: ClienteHistorial | null) => void;
 }) {
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
   const [summary, setSummary] = useState<CustomerSummary | null>(null);
+  const [historial, setHistorial] = useState<ClienteHistorial | null>(null);
+  // En un ref: la carga avisa al terminar, y un callback nuevo del padre no es
+  // motivo para volver a pedir los pedidos.
+  const onHistorialRef = useRef(onHistorial);
+  onHistorialRef.current = onHistorial;
   const [lastAddress, setLastAddress] = useState("");
   const [loading, setLoading] = useState(true);
   const [carts, setCarts] = useState<CartRow[]>([]);
@@ -154,9 +169,13 @@ export default function CustomerPanel({
       setOrders(data.orders ?? []);
       setSummary(data.summary ?? null);
       setLastAddress(data.last_address ?? "");
+      setHistorial(data.historial ?? null);
+      onHistorialRef.current?.(data.historial ?? null);
     } catch {
       setOrders([]);
       setSummary(null);
+      setHistorial(null);
+      onHistorialRef.current?.(null);
     } finally {
       setLoading(false);
     }
@@ -187,7 +206,9 @@ export default function CustomerPanel({
   }, [leadId, store]);
 
   const groups = groupOrdersByState(orders);
-  const isRepeatReturner = (summary?.returned ?? 0) >= 2;
+  // Con el historial de entrega (regla de Gestion) el aviso sale de su riesgo;
+  // sin el, queda el aviso de siempre (2 o mas devueltos en la lista).
+  const isRepeatReturner = !historial && (summary?.returned ?? 0) >= 2;
 
   return (
     <div className="h-full space-y-4 overflow-y-auto p-4">
@@ -198,9 +219,9 @@ export default function CustomerPanel({
         </h3>
         {loading ? (
           <p className="text-xs text-muted-foreground">Cargando…</p>
-        ) : !summary || summary.orders === 0 ? (
+        ) : (!summary || summary.orders === 0) && !historial?.total ? (
           <p className="text-xs text-muted-foreground">Sin pedidos previos. Es un cliente nuevo.</p>
-        ) : (
+        ) : !summary || summary.orders === 0 ? null : (
           <>
             <div className="grid grid-cols-4 gap-2">
               <div className="rounded-md border border-border bg-background px-2 py-1.5">
@@ -235,6 +256,20 @@ export default function CustomerPanel({
               </p>
             )}
           </>
+        )}
+        {/* Tasa de entrega del cliente con la regla de Gestion › Pedidos (el
+            mismo chip): entregados, devueltos, en camino y por transportadora. */}
+        {!loading && historial && historial.total > 0 && (
+          <div className="mt-2">
+            <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
+              <span className="text-muted-foreground">Entregas:</span>
+              <ClienteHistorialChip historial={historial} delCliente className="mt-0 inline-block" />
+              {historial.tasa != null && (
+                <span className="tabular-nums text-muted-foreground">· tasa {historial.tasa.toLocaleString("es")} %</span>
+              )}
+            </div>
+            <RiesgoEntregaAviso historial={historial} className="mt-1.5" />
+          </div>
         )}
       </section>
 

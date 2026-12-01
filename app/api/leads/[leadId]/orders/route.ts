@@ -9,6 +9,11 @@ export const maxDuration = 20;
 // Historial del cliente del lead. La consulta vive en lib/customer-orders-db
 // porque el drawer de gestion de pedidos hace la misma pregunta; aca solo se
 // resuelve el telefono a partir del lead.
+//
+// Trae tambien su historial de entrega (`historial`: entregados, devueltos,
+// tasa y riesgo) con la regla del chip de Gestion, para que la asesora vea
+// antes de crear el pedido si el cliente suele recibir. Es UNA llamada al
+// abrir la ficha, no una por tarjeta del tablero.
 export async function GET(req: NextRequest, ctx: { params: { leadId: string } }) {
   const store = getRequiredStoreFromSearchParams(req.nextUrl.searchParams);
   if (!store) {
@@ -39,6 +44,7 @@ export async function GET(req: NextRequest, ctx: { params: { leadId: string } })
       phone: String((lead as { phone: string }).phone),
       currency: store.currency,
       logisticsProvider: store.logisticsProvider,
+      historialEntregas: true,
     });
     return NextResponse.json(result);
   } catch (err) {

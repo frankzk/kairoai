@@ -15,6 +15,7 @@ import {
   extractWynGuides,
   isWynGuide,
   isWynIncidentGroup,
+  normalizeWynGuide,
   wynEventGroup,
 } from "./wyn";
 
@@ -2337,4 +2338,124 @@ export async function listFuentesPedidosIcomfly(
     if (page.length < pageSize) break;
   }
   return { porIcomflyId, porShopify };
+}
+
+// ---------------------------------------------------------------------------
+// Lecturas puntuales para el historial de entrega de UN cliente (Leads).
+//
+// El dataset de Gestion lee las tablas enteras (lib/../orders-dataset.ts); el
+// drawer de un lead necesita lo mismo pero solo para los pocos pedidos de un
+// telefono. Cada consulta va por su llave/indice:
+//   icomfly_orders     PK (store_id, icomfly_order_id)
+//   logistics_rows     logistics_rows_store_order_name_idx (store_id, order_name)
+//   moovin_tracking    PK (id_package)
+//   forza_tracking     PK (store_id, guide_number)
+//   courier_shipments  UNIQUE (store_id, courier_code, guide_number)
+// Sin paginar: son a lo sumo unas decenas de llaves.
+// ---------------------------------------------------------------------------
+
+const MAX_LLAVES_PUNTUALES = 200;
+
+function llavesUnicas(values: string[]): string[] {
+  return Array.from(new Set(values.map((v) => String(v ?? "").trim()).filter(Boolean))).slice(0, MAX_LLAVES_PUNTUALES);
+}
+
+/** Registros de icomfly_orders de estos pedidos (estado, guia, motivo de anulacion). */
+export async function listIcomflyOrdersByIds(storeId: number, ids: string[]): Promise<IcomflyOrderRecord[]> {
+  const llaves = llavesUnicas(ids);
+  if (!llaves.length) return [];
+  const { data, error } = await getDB()
+    .from("icomfly_orders")
+    .select("*")
+    .eq("store_id", storeId)
+    .in("icomfly_order_id", llaves);
+  if (error) throw new Error(`listIcomflyOrdersByIds: ${error.message}`);
+  return (data ?? []) as IcomflyOrderRecord[];
+}
+
+/** Filas logisticas (Boxful) de estos pedidos, por su nombre de pedido. */
+export async function listLogisticsRowsByOrderNames(storeId: number, names: string[]): Promise<LogisticsRow[]> {
+  const llaves = llavesUnicas(names.flatMap((n) => [n, String(n ?? "").replace(/^#/, "")]));
+  if (!llaves.length) return [];
+  const { data, error } = await getDB()
+    .from("logistics_rows")
+    .select(LOGISTICS_ROW_COLUMNS_BASE)
+    .eq("store_id", storeId)
+    .in("order_name", llaves);
+  if (error) throw new Error(`listLogisticsRowsByOrderNames: ${error.message}`);
+  return (data ?? []) as unknown as LogisticsRow[];
+}
+
+export interface TrackingDeGuias {
+  moovin: MoovinTrackingRow[];
+  forza: ForzaTrackingRow[];
+  wyn: WynTrackingRow[];
+  /** c807 Xpress / Cargo Expreso. */
+  envio: ShipmentTrackingRow[];
+}
+
+/**
+ * Variantes con las que una guia puede estar guardada en cada tabla de rastreo:
+ * tal cual, en mayusculas, con y sin el "FD" de Forza, y normalizada para WYN,
+ * c807 y Cargo Expreso (las mismas normalizaciones que usa el dataset).
+ */
+export function variantesDeGuia(guide: string): string[] {
+  const g = String(guide ?? "").trim();
+  if (!g) return [];
+  const upper = g.toUpperCase();
+  const sinFd = upper.replace(/^FD/, "");
+  return llavesUnicas([g, upper, sinFd, `FD${sinFd}`, normalizeWynGuide(g), normalizeC807Guide(g), normalizeCargoExpresoGuide(g)]);
+}
+
+/**
+ * Rastreo de UNAS guias en las cuatro tablas, para armar las filas de Gestion
+ * de un solo cliente. Best-effort por tabla: si una falla, esa transportadora
+ * queda sin rastreo y el estado cae a lo que diga iComfly, como en el dataset.
+ */
+export async function listTrackingForGuides(storeId: number, guides: string[]): Promise<TrackingDeGuias> {
+  const llaves = llavesUnicas(guides.flatMap(variantesDeGuia));
+  const vacio: TrackingDeGuias = { moovin: [], forza: [], wyn: [], envio: [] };
+  if (!llaves.length) return vacio;
+  const avisar = (tabla: string) => (err: unknown) => {
+    console.warn(`[listTrackingForGuides] ${tabla}:`, err instanceof Error ? err.message : err);
+    return [] as never[];
+  };
+  const [moovin, forza, shipments] = await Promise.all([
+    getDB()
+      .from("moovin_tracking")
+      .select("*")
+      .in("id_package", llaves)
+      .then(({ data, error }) => {
+        if (error) throw new Error(error.message);
+        return (data ?? []) as MoovinTrackingRow[];
+      })
+      .then(undefined, avisar("moovin_tracking")),
+    getDB()
+      .from("forza_tracking")
+      .select("*")
+      .eq("store_id", storeId)
+      .in("guide_number", llaves)
+      .then(({ data, error }) => {
+        if (error) throw new Error(error.message);
+        return (data ?? []) as ForzaTrackingRow[];
+      })
+      .then(undefined, avisar("forza_tracking")),
+    getDB()
+      .from("courier_shipments")
+      .select(`courier_code,${COURIER_SHIPMENT_COLUMNS}`)
+      .eq("store_id", storeId)
+      .in("courier_code", ["wyn", "c807", "cargoexpreso"])
+      .in("guide_number", llaves)
+      .then(({ data, error }) => {
+        if (error) throw new Error(error.message);
+        return (data ?? []) as Array<CourierShipmentTrackingRow & { courier_code: string }>;
+      })
+      .then(undefined, avisar("courier_shipments")),
+  ]);
+  return {
+    moovin,
+    forza,
+    wyn: shipments.filter((r) => r.courier_code === "wyn").map(toWynTrackingRow),
+    envio: shipments.filter((r) => r.courier_code !== "wyn").map(toShipmentTrackingRow),
+  };
 }
