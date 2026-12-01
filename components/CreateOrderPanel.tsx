@@ -12,6 +12,9 @@ import { Badge } from "@/components/ui/badge";
 import type { ShopifyProductOption } from "@/app/api/shopify/products/route";
 import { getCurrencySymbol, getStoreRegions } from "@/lib/store-config";
 import { getVendedoraId, setVendedoraId as persistVendedoraId, vendedoraBloqueada } from "@/lib/vendedora";
+import { ClienteHistorialChip } from "@/components/ClienteHistorialChip";
+import { RiesgoEntregaAviso } from "@/components/RiesgoEntregaAviso";
+import type { ClienteHistorial } from "@/lib/cliente-historial";
 
 const norm = (s: string) =>
   s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
@@ -48,12 +51,18 @@ export default function CreateOrderPanel({
   lead,
   store,
   destino = "icomfly",
+  historialEntregas = null,
   onCreated,
 }: {
   lead: LeadLike;
   store: string;
   /** Donde se crea el pedido: Shopify (hasta el 28/10/2026) o iComfly. */
   destino?: "shopify" | "icomfly";
+  /**
+   * Historial de entrega del cliente (regla de Gestion), ya cargado por la
+   * ficha. Si devuelve seguido se avisa antes de crear; no se bloquea.
+   */
+  historialEntregas?: ClienteHistorial | null;
   onCreated: (orderName: string) => void;
 }) {
   const plataforma = destino === "icomfly" ? "iComfly" : "Shopify";
@@ -298,13 +307,16 @@ export default function CreateOrderPanel({
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-2 border-b border-border px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
         <p className="font-medium">{destino === "icomfly" ? "Crear pedido en iComfly" : "Crear pedido"}</p>
         {existingCustomer && (
           <Badge variant="success" className="gap-1">
             <CheckCircle2 className="h-3 w-3" /> Cliente en Shopify
             {existingCustomer.orders_count != null ? ` · ${existingCustomer.orders_count} pedidos` : ""}
           </Badge>
+        )}
+        {historialEntregas && historialEntregas.total > 0 && (
+          <ClienteHistorialChip historial={historialEntregas} delCliente className="mt-0" />
         )}
       </div>
 
@@ -464,6 +476,9 @@ export default function CreateOrderPanel({
       </div>
 
       <div className="border-t border-border p-4">
+        {/* Justo antes de crear: si el cliente devuelve seguido, se avisa. No
+            bloquea; la decision es de supervision. */}
+        <RiesgoEntregaAviso historial={historialEntregas} className="mb-3" />
         <div className="mb-3 flex items-center justify-between text-sm">
           <span className="text-muted-foreground">
             Total{validLines.length > 1 ? ` · ${validLines.length} productos` : ""}

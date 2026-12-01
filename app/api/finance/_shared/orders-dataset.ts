@@ -20,17 +20,13 @@ import {
   listWynTracking,
   listShipmentTracking,
 } from "@/lib/finance";
-import { resolveDispatchState } from "@/lib/dispatch";
+import { aplicarIcomflyAFilas } from "@/lib/icomfly-filas";
 import {
   completarShopifyConIcomfly,
   corteIcomflyDe,
-  nombrePedidoIcomfly,
   pedidosDeIcomfly,
   skusPorProducto,
 } from "@/lib/icomfly-pedidos";
-import { anulacionExcluida } from "@/lib/anulacion-motivos";
-import { normalizeMatchKey } from "@/lib/order-matching";
-import type { IcomflyOrderRecord } from "@/lib/finance-types";
 import {
   buildForzaTrackingMap,
   buildWynTrackingMap,
@@ -415,44 +411,10 @@ async function buildDataset(store: FinanceStorePublic): Promise<OrdersDataset> {
 
   // Hito de despacho por fila (iComfly + recoleccion de Moovin), precalculado
   // aqui para que orders/ lo funda en el "Estado de seguimiento" y que conteos/
-  // filtro/paginacion sean consistentes. iComfly va keyed por #MCRC
-  // (shopify_display_number); fuera de esa tienda el mapa no matchea -> null.
-  // Los pedidos que solo estan en iComfly van tambien por el nombre que les
-  // dio pedidosDeIcomfly ("IC-W15" los de la web, "IC-<numero>" los demas).
-  const nombreSoloIcomfly = new Map(soloIcomfly.map((o) => [o.icomfly?.id ?? "", o.name]));
-  const dispatchByKey = new Map<string, IcomflyOrderRecord>();
-  for (const o of icomflyOrders) {
-    const nombres = [
-      o.shopify_display_number || "",
-      nombreSoloIcomfly.get(String(o.icomfly_order_id)) ?? "",
-      nombrePedidoIcomfly(o.order_number, o.icomfly_order_id),
-    ];
-    for (const nombre of nombres) {
-      const key = normalizeMatchKey(nombre);
-      if (key && !dispatchByKey.has(key)) dispatchByKey.set(key, o);
-    }
-  }
-  for (const row of rows) {
-    const rec = dispatchByKey.get(normalizeMatchKey(row.shopify_order_name || row.order_name || ""));
-    row.dispatch_view = resolveDispatchState(
-      rec,
-      row.guide_number ? moovinByPackage.get(row.guide_number) : undefined,
-      row.guide_number
-    );
-    if (rec) {
-      row.dispatch_requested_by = rec.requested_by_name || "";
-      row.dispatch_confirmed_by = rec.confirmed_by_name || "";
-      // Estado de hoy en iComfly: decide si el pedido esta confirmado para la
-      // tasa de confirmacion (lib/icomfly-estado-venta.ts).
-      if (rec.status) row.icomfly_estado = rec.status;
-      if (rec.icomfly_order_id) row.icomfly_id = String(rec.icomfly_order_id);
-      // Por que se anulo en iComfly: decide si cuenta para las tasas.
-      if (rec.cancellation_reason) {
-        row.anulacion_motivo = rec.cancellation_reason;
-        row.anulacion_excluida = anulacionExcluida(rec.cancellation_reason);
-      }
-    }
-  }
+  // filtro/paginacion sean consistentes. Tambien el estado de hoy en iComfly y
+  // el motivo de anulacion (lib/icomfly-filas.ts; el historial de un cliente en
+  // Leads usa la misma funcion).
+  aplicarIcomflyAFilas(rows, icomflyOrders, soloIcomfly, moovinByPackage);
 
   // Alertas del tab Liquidaciones (mismas operaciones que los useMemo de page.tsx):
   //  - "por reclamar": entregados sin liquidar, sobre las filas de liquidacion
