@@ -9,6 +9,7 @@
 import { describe, expect, it } from "vitest";
 import {
   credencialMcp,
+  conexionEsDeLaTienda,
   errorDeTiendaMcp,
   llamarHerramientaIcomfly,
   mensajeJsonRpc,
@@ -112,8 +113,23 @@ describe("la clave es de la tienda correcta", () => {
       metodos.push(JSON.parse(String(init.body)).method);
       return new Response(initialize);
     }) as unknown as typeof fetch;
-    expect(await tiendaDeLaConexion("mireva-hn", { env: ENV, fetchImpl })).toEqual({ id: 90, nombre: "Mireva Honduras" });
+    expect(await tiendaDeLaConexion("mireva-hn", { env: ENV, fetchImpl })).toEqual({ id: 90, idPublico: null, nombre: "Mireva Honduras" });
     expect(metodos).toEqual(["initialize"]);
+  });
+
+  it("desde el 30/11/2026 iComfly manda el id público (st_…): sigue verificando la tienda", async () => {
+    const publico = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { serverInfo: { store: { id: "st_f5e6a98ce3df0f3852a1dbb2", name: "Mireva Costa Rica" } } } });
+    const fetchImpl = (async () => new Response(publico)) as unknown as typeof fetch;
+    const conexion = await tiendaDeLaConexion("mireva-hn", { env: ENV, fetchImpl });
+    expect(conexion).toEqual({ id: null, idPublico: "st_f5e6a98ce3df0f3852a1dbb2", nombre: "Mireva Costa Rica" });
+    // Upsell y descuento: la de Costa Rica sí, la de Honduras no.
+    expect(conexionEsDeLaTienda(conexion, 71)).toBe(true);
+    expect(conexionEsDeLaTienda(conexion, 90)).toBe(false);
+    expect(conexionEsDeLaTienda({ id: null, nombre: "" }, 71)).toBe(false);
+    expect(conexionEsDeLaTienda({ id: 71, nombre: "" }, 71)).toBe(true);
+    // Crear pedido desde Leads: el id público de otra tienda conocida bloquea.
+    expect(errorDeTiendaMcp("mireva-cr", conexion, 71)).toBeNull();
+    expect(errorDeTiendaMcp("mireva-hn", conexion, 90)).toContain("tienda st_f5e6a98ce3df0f3852a1dbb2, se esperaba la 90");
   });
 
   it("con las claves cruzadas no se crea el pedido, y se dice qué revisar", () => {
