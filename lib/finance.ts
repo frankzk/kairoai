@@ -9,6 +9,9 @@ import { normalizeForzaGuide } from "./forza";
 import { planForzaSync, type ForzaOrderGuide, type ForzaTrackedGuide } from "./forza-sync-plan";
 import { isDeliveryRecheckDue, planMoovinSync } from "./moovin-sync-plan";
 import { normalizeMatchKey } from "./order-matching";
+import { tieneDrop } from "./drop";
+import { listDropOrdersByGuides } from "./drop-db";
+import type { DropOrderRow } from "./drop-pedidos";
 import { fuenteDePedido, type Fuente } from "./pedido-fuente";
 import {
   deriveWynGroup,
@@ -2392,6 +2395,8 @@ export interface TrackingDeGuias {
   wyn: WynTrackingRow[];
   /** c807 Xpress / Cargo Expreso. */
   envio: ShipmentTrackingRow[];
+  /** Pedidos de Drop de esas guías (El Salvador). */
+  drop?: DropOrderRow[];
 }
 
 /**
@@ -2420,7 +2425,8 @@ export async function listTrackingForGuides(storeId: number, guides: string[]): 
     console.warn(`[listTrackingForGuides] ${tabla}:`, err instanceof Error ? err.message : err);
     return [] as never[];
   };
-  const [moovin, forza, shipments] = await Promise.all([
+  const conDrop = tieneDrop(FINANCE_STORES.find((st) => st.id === storeId)?.code);
+  const [moovin, forza, shipments, drop] = await Promise.all([
     getDB()
       .from("moovin_tracking")
       .select("*")
@@ -2451,11 +2457,14 @@ export async function listTrackingForGuides(storeId: number, guides: string[]): 
         return (data ?? []) as Array<CourierShipmentTrackingRow & { courier_code: string }>;
       })
       .then(undefined, avisar("courier_shipments")),
+    // Drop (El Salvador): fail-soft, sin la tabla devuelve ninguno.
+    conDrop ? listDropOrdersByGuides(storeId, guides) : Promise.resolve([] as DropOrderRow[]),
   ]);
   return {
     moovin,
     forza,
     wyn: shipments.filter((r) => r.courier_code === "wyn").map(toWynTrackingRow),
     envio: shipments.filter((r) => r.courier_code !== "wyn").map(toShipmentTrackingRow),
+    ...(drop.length ? { drop } : {}),
   };
 }

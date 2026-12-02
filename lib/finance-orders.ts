@@ -26,6 +26,7 @@ import { isWynGuide, isWynIncidentCode, normalizeWynGuide } from "@/lib/wyn";
 import { isC807Guide, normalizeC807Guide } from "@/lib/c807";
 import { isCargoExpresoGuide, normalizeCargoExpresoGuide } from "@/lib/cargo-expreso";
 import { estadoFinalIcomfly } from "@/lib/icomfly-pedidos";
+import { dropGroupToStatus, type DropResumen } from "@/lib/drop-pedidos";
 import { wynTransitPhase } from "./wyn-phase";
 import {
   buildShopifyMatchIndex,
@@ -105,6 +106,13 @@ export interface TrackableOrderRow {
   /** c807 Xpress / Cargo Expreso (courier_shipments): grupo y fallos de entrega. */
   envio_group?: string;
   envio_incidents?: number;
+  /**
+   * Drop (El Salvador, lib/drop-pedidos.ts): grupo del estado del pedido en
+   * Drop y lo que se muestra (estado, guía, enlace, costos). Manda solo cuando
+   * Forza no cerró el pedido (02/12/2026).
+   */
+  drop_group?: string;
+  drop?: DropResumen;
   order_name: string;
   customer_name: string;
   last_name?: string;
@@ -896,7 +904,7 @@ export function getSettlementTracesForLogisticsRow(
 // ---------------------------------------------------------------------------
 
 export function getEffectiveTrackingStatus(
-  row: Pick<TrackableOrderRow, "source" | "boxful_status" | "internal_status" | "shopify_cancelled_at" | "shopify_financial_status" | "moovin_group" | "moovin_incidents" | "forza_group" | "forza_incidents" | "wyn_group" | "wyn_incidents" | "envio_group" | "envio_incidents" | "guide_number">,
+  row: Pick<TrackableOrderRow, "source" | "boxful_status" | "internal_status" | "shopify_cancelled_at" | "shopify_financial_status" | "moovin_group" | "moovin_incidents" | "forza_group" | "forza_incidents" | "wyn_group" | "wyn_incidents" | "envio_group" | "envio_incidents" | "drop_group" | "guide_number">,
   traces: SettlementTrace[]
 ): string {
   // Una liquidacion cerrada es un hecho TERMINAL: si hay una traza de liquidacion
@@ -911,7 +919,8 @@ export function getEffectiveTrackingStatus(
     wynGroupToStatus(row.wyn_group) ||
     moovinGroupToStatus(row.moovin_group) ||
     forzaGroupToStatus(row.forza_group) ||
-    forzaGroupToStatus(row.envio_group);
+    forzaGroupToStatus(row.envio_group) ||
+    dropGroupToStatus(row.drop_group);
   if (settledFinalStatus && rawCourierStatus && !isFinalTrackingStatus(rawCourierStatus)) {
     return settledFinalStatus;
   }
@@ -939,8 +948,15 @@ export function getEffectiveTrackingStatus(
     return moovinStatus;
   }
 
+  // Drop (El Salvador, 02/12/2026): sube el pedido a Forza. Su cierre
+  // (entregado, devuelto, cancelado) cuenta si Forza no cerro; con los dos en
+  // curso manda Forza, que cuenta los intentos fallidos.
+  const dropStatus = dropGroupToStatus(row.drop_group);
+  const dropCerro = dropStatus === "annulled" || isFinalTrackingStatus(dropStatus);
+
   const forzaStatus = forzaGroupToStatus(row.forza_group);
   if (forzaStatus) {
+    if (dropCerro && !isFinalTrackingStatus(forzaStatus)) return dropStatus;
     if ((row.forza_incidents ?? 0) >= 1 && !isFinalTrackingStatus(forzaStatus)) {
       return forzaStatus === "en_route" ? "en_route_retry" : "incident";
     }
@@ -956,6 +972,10 @@ export function getEffectiveTrackingStatus(
     }
     return envioStatus;
   }
+
+  // Sin rastreo de Forza todavia (guia sin leer, o aun sin guia): el estado
+  // de Drop.
+  if (dropStatus) return dropStatus;
 
   if (isFinalTrackingStatus(row.internal_status)) return row.internal_status;
 

@@ -51,6 +51,8 @@ import GrabacionLlamada from "@/components/GrabacionLlamada";
 import { fechaComentarioIso, type ComentarioIcomfly, type NotasIcomfly } from "@/lib/icomfly-comentarios";
 import type { IcomflyAdOrigin } from "@/lib/icomfly-ad-origin";
 import { decimalesDeMoneda, getFinanceStore } from "@/lib/store-config";
+import type { DropResumen } from "@/lib/drop-pedidos";
+import { DropFicha } from "@/components/DropPedido";
 import {
   ORDER_EVENT_CANALES,
   ORDER_EVENT_OUTCOME_LABEL,
@@ -86,6 +88,8 @@ export interface OrderDrawerTarget {
   pedido_confirmacion?: PedidoConfirmacion | null;
   /** Lo que la tabla ya calculo: se muestra al instante, antes de cargar la bitacora. */
   confirmacion?: EstadoConfirmacion | null;
+  /** El pedido en Drop (El Salvador): estado, guia, costos y rastreo. */
+  drop?: DropResumen | null;
 }
 
 interface DetailResponse {
@@ -596,6 +600,8 @@ export default function OrderDrawer({
                   <span className="text-muted-foreground">Producto:</span> {target.items_summary}
                 </div>
               )}
+
+              {target.drop && <DropFicha drop={target.drop} simbolo={currencySymbol} />}
 
               {/* Días de entrega de WYN de la zona del cliente (solo Costa Rica). */}
               <EntregaWyn store={storeCode} orderName={target.order_name} />

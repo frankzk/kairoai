@@ -9,6 +9,8 @@ import {
 import LeadChatPanel from "@/components/LeadChatPanel";
 import CallButton from "@/components/CallButton";
 import EntregaWyn from "@/components/EntregaWyn";
+import { DropFicha } from "@/components/DropPedido";
+import type { DropResumen } from "@/lib/drop-pedidos";
 import TelefonoWeb from "@/components/TelefonoWeb";
 import { onResultadoLlamada, type SugerenciaLlamada } from "@/lib/telefonia-cliente";
 import type { LlamadaHistorial } from "@/lib/llamadas-historial";
@@ -670,6 +672,8 @@ export default function IncidenciasPage() {
   const [trackingEvents, setTrackingEvents] = useState<TrackingEvent[]>([]);
   const [llamadas, setLlamadas] = useState<LlamadaHistorial[]>([]);
   const [orderProducts, setOrderProducts] = useState("");
+  // El pedido en Drop (El Salvador): estado, guía y rastreo.
+  const [drop, setDrop] = useState<DropResumen | null>(null);
   const [chatLead, setChatLead] = useState<ChatLeadSummary | null | undefined>(undefined);
   const [reprogFecha, setReprogFecha] = useState("");
   const [detailLoading, setDetailLoading] = useState(false);
@@ -716,6 +720,7 @@ export default function IncidenciasPage() {
     setTrackingEvents([]);
     setLlamadas([]);
     setOrderProducts("");
+    setDrop(null);
     setChatLead(undefined);
     setReprogFecha(incident.reprogramada_para ?? "");
     void loadDetail(incident.id);
@@ -752,6 +757,7 @@ export default function IncidenciasPage() {
       setTrackingEvents(json.tracking_events ?? []);
       setLlamadas(json.llamadas ?? []);
       setOrderProducts(json.order_products ?? "");
+      setDrop(json.drop ?? null);
       setChatLead(json.chat_lead ?? null);
       setReprogFecha(json.incident.reprogramada_para ?? "");
     } catch {
@@ -1220,6 +1226,7 @@ export default function IncidenciasPage() {
           trackingEvents={trackingEvents}
           llamadas={llamadas}
           orderProducts={orderProducts}
+          drop={drop}
           chatLead={chatLead}
           busy={busy}
           detailLoading={detailLoading}
@@ -1242,10 +1249,12 @@ export default function IncidenciasPage() {
 }
 
 function DetailModal({
-  storeCode, incident, events, trackingEvents, llamadas, orderProducts, chatLead, busy, detailLoading, detailError, onRetry, reprogFecha, setReprogFecha, onClose, onPatch, onAction, onAddNote, onEditNote,
+  storeCode, incident, events, trackingEvents, llamadas, orderProducts, drop, chatLead, busy, detailLoading, detailError, onRetry, reprogFecha, setReprogFecha, onClose, onPatch, onAction, onAddNote, onEditNote,
 }: {
   storeCode: FinanceStoreCode;
   incident: Incident; events: IncidentEvent[]; trackingEvents: TrackingEvent[]; orderProducts: string; busy: boolean;
+  /** El pedido en Drop (El Salvador), si lo hay. */
+  drop: DropResumen | null;
   /** Llamadas a este cliente (Zadarma y Telnyx). */
   llamadas: LlamadaHistorial[];
   chatLead: ChatLeadSummary | null | undefined;
@@ -1385,6 +1394,7 @@ function DetailModal({
           {orderProducts && (
             <div className="text-sm"><span className="text-muted-foreground">Producto:</span> {orderProducts}</div>
           )}
+          {drop && <DropFicha drop={drop} simbolo={getCurrencySymbol(storeCode)} />}
           {/* Días de WYN para reprogramar (solo Costa Rica y envíos por WYN). */}
           {incident.order_name && (!incident.courier || /wyn|mail ?boxes/i.test(incident.courier)) && (
             <EntregaWyn store={storeCode} orderName={incident.order_name} />

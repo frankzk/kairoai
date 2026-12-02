@@ -73,6 +73,7 @@ import {
   type ShopifyNoteAliasRow,
 } from "@/lib/finance-orders";
 import { mergeDispatchIntoTracking } from "@/lib/dispatch";
+import { dropGroupToStatus, type DropResumen } from "@/lib/drop-pedidos";
 import { reconcileMoovin, type MoovinDiscrepancy } from "@/lib/moovin-reconcile";
 import type {
   BoxfulFileControl,
@@ -111,6 +112,7 @@ import {
   type FinanceStorePublic,
 } from "@/lib/store-config";
 import OrderDrawer, { type OrderDrawerTarget } from "@/components/OrderDrawer";
+import { DropLinea } from "@/components/DropPedido";
 import TelefonoWeb from "@/components/TelefonoWeb";
 import { useSelectedStore } from "@/lib/use-selected-store";
 import { leerYo, tienePermiso } from "@/lib/sesion-cliente";
@@ -218,6 +220,9 @@ interface TrackableOrderRow {
   wyn_incidents?: number;
   envio_group?: string;
   envio_incidents?: number;
+  /** Drop (El Salvador): estado del pedido en Drop (lib/drop-pedidos.ts). */
+  drop_group?: string;
+  drop?: DropResumen;
   order_name: string;
   customer_name: string;
   last_name?: string;
@@ -3384,6 +3389,7 @@ function OrdersTable({
       items_summary: (row.package_items ?? []).map((item) => item.title).join(", "),
       pedido_confirmacion: row.confirmacion ? pedidoDeFila(row) : null,
       confirmacion: row.confirmacion ?? null,
+      drop: row.drop ?? null,
     });
 
   return (
@@ -3465,6 +3471,7 @@ function OrdersTable({
                 ) : (
                   <span className="text-muted-foreground">Sin guía</span>
                 )}
+                {row.drop && <DropLinea drop={row.drop} guia={row.guide_number} />}
               </div>
               {itemsText && (
                 <p className="mt-1 truncate text-[11px] text-muted-foreground" title={itemsText}>
@@ -3572,6 +3579,13 @@ function OrdersTable({
                         <ForzaTrackingButton guide={row.guide_number} cached={forza} />
                       )}
                       <DiasSinMovimiento row={row} status={trackingStatus} />
+                      {row.drop && <DropLinea drop={row.drop} guia={row.guide_number} />}
+                    </div>
+                  ) : row.drop ? (
+                    // El Salvador: subido a Drop, todavia sin guia de Forza.
+                    <div className="flex flex-col items-start gap-0.5">
+                      <span className="text-muted-foreground">Sin guía</span>
+                      <DropLinea drop={row.drop} guia={row.guide_number} />
                     </div>
                   ) : (
                     <span className="text-muted-foreground">Sin guía</span>
@@ -10831,7 +10845,7 @@ function matchesOrderSearch(row: TrackableOrderRow, query: string): boolean {
 // ahora vive en /api/finance/orders; la tabla pagina server-side.
 
 function getEffectiveTrackingStatus(
-  row: Pick<TrackableOrderRow, "source" | "boxful_status" | "internal_status" | "shopify_cancelled_at" | "shopify_financial_status" | "wyn_group" | "wyn_incidents" | "moovin_group" | "moovin_incidents" | "forza_group" | "forza_incidents" | "envio_group" | "envio_incidents" | "guide_number">,
+  row: Pick<TrackableOrderRow, "source" | "boxful_status" | "internal_status" | "shopify_cancelled_at" | "shopify_financial_status" | "wyn_group" | "wyn_incidents" | "moovin_group" | "moovin_incidents" | "forza_group" | "forza_incidents" | "envio_group" | "envio_incidents" | "drop_group" | "guide_number">,
   traces: SettlementTrace[]
 ): string {
   // Una liquidacion cerrada es un hecho TERMINAL: si hay una traza con estado
@@ -10845,7 +10859,8 @@ function getEffectiveTrackingStatus(
     wynGroupToStatus(row.wyn_group) ||
     moovinGroupToStatus(row.moovin_group) ||
     forzaGroupToStatus(row.forza_group) ||
-    forzaGroupToStatus(row.envio_group);
+    forzaGroupToStatus(row.envio_group) ||
+    dropGroupToStatus(row.drop_group);
   if (settledFinalStatus && rawCourierStatus && !isFinalTrackingStatus(rawCourierStatus)) {
     return settledFinalStatus;
   }
@@ -10873,8 +10888,13 @@ function getEffectiveTrackingStatus(
     return moovinStatus;
   }
 
+  // Drop (El Salvador): mismo orden que lib/finance-orders.ts.
+  const dropStatus = dropGroupToStatus(row.drop_group);
+  const dropCerro = dropStatus === "annulled" || isFinalTrackingStatus(dropStatus);
+
   const forzaStatus = forzaGroupToStatus(row.forza_group);
   if (forzaStatus) {
+    if (dropCerro && !isFinalTrackingStatus(forzaStatus)) return dropStatus;
     if ((row.forza_incidents ?? 0) >= 1 && !isFinalTrackingStatus(forzaStatus)) {
       return forzaStatus === "en_route" ? "en_route_retry" : "incident";
     }
@@ -10890,6 +10910,9 @@ function getEffectiveTrackingStatus(
     }
     return envioStatus;
   }
+
+  // Sin rastreo de Forza todavia: el estado de Drop.
+  if (dropStatus) return dropStatus;
 
   if (isFinalTrackingStatus(row.internal_status)) return row.internal_status;
 

@@ -24,6 +24,7 @@ import { getRequiredStoreFromSearchParams } from "@/lib/stores";
 import type { Incident, IncidentCategory, IncidentSource, IncidentStatus, TrackingEvent } from "@/lib/incidents-types";
 import { INCIDENT_CATEGORIES, INCIDENT_SOURCES, INCIDENT_STATUSES } from "@/lib/incidents-types";
 import { llamadasDelTelefono } from "@/lib/llamadas-historial";
+import { dropDeNovedad } from "@/lib/drop-db";
 
 export const runtime = "nodejs";
 
@@ -90,7 +91,7 @@ export async function GET(req: NextRequest) {
       const id = Number(idParam);
       const incident = await getIncident(id, store.id);
       if (!incident) return NextResponse.json({ error: "Novedad no encontrada" }, { status: 404 });
-      const [events, tracking_events, order_products, chat_lead, llamadas] = await Promise.all([
+      const [events, tracking_events, order_products, chat_lead, llamadas, drop] = await Promise.all([
         listIncidentEvents(id),
         trackingEventsFor(incident),
         getIncidentOrderProducts(
@@ -111,6 +112,8 @@ export async function GET(req: NextRequest) {
           phone: incident.customer_phone,
           orderName: incident.order_name,
         }).catch(() => []),
+        // El pedido en Drop (El Salvador): estado, guía y enlace. Complementario.
+        dropDeNovedad(store, { guide: incident.guide_number, orderName: incident.order_name }).catch(() => null),
       ]);
       return NextResponse.json({
         incident,
@@ -119,6 +122,7 @@ export async function GET(req: NextRequest) {
         order_products,
         chat_lead,
         llamadas,
+        drop,
       });
     }
 

@@ -14,6 +14,9 @@ export interface ItemInventario {
   pendientes: number | null;
   /** Unidades en camino (ordenes de compra abiertas); null = sin dato. */
   enCamino: number | null;
+  /** Drop (El Salvador): costo por unidad y precio de venta del dropshipper. */
+  costo?: number | null;
+  precio?: number | null;
 }
 
 export type EstadoStock = "agotado" | "pocas" | "con_stock";

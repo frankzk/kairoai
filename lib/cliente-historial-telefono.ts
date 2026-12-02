@@ -7,7 +7,7 @@
 // telefono, con las mismas funciones del dataset:
 //
 //   persistedOrderToSummary + completarShopifyConIcomfly + pedidosDeIcomfly
-//   -> buildVisibleOrderRows -> aplicarIcomflyAFilas
+//   -> buildVisibleOrderRows -> aplicarIcomflyAFilas -> aplicarDropAFilas
 //   -> getEffectiveTrackingStatus + mergeDispatchIntoTracking   (resolveRows)
 //   -> historialPorFila (telefono normalizado de la tienda)       (el chip)
 //
@@ -43,6 +43,7 @@ import type {
   WynTrackingRow,
 } from "./finance-types";
 import { aplicarIcomflyAFilas } from "./icomfly-filas";
+import { aplicarDropAFilas, buildDropIndex, type DropOrderRow } from "./drop-pedidos";
 import { completarShopifyConIcomfly, corteIcomflyDe, pedidosDeIcomfly, type PedidoIcomflyCrudo } from "./icomfly-pedidos";
 import { normalizeMatchKey } from "./order-matching";
 import { normalizePhone, phoneConfigForStore } from "./phone-cr";
@@ -65,6 +66,8 @@ export interface DatosHistorialTelefono {
     forza: ForzaTrackingRow[];
     wyn: WynTrackingRow[];
     envio: ShipmentTrackingRow[];
+    /** Pedidos de Drop de sus guías (El Salvador). */
+    drop?: DropOrderRow[];
   };
 }
 
@@ -105,6 +108,8 @@ export function historialDeTelefono(datos: DatosHistorialTelefono): HistorialTel
     new Map(datos.tracking.envio.map((row) => [row.guide_number, row]))
   );
   aplicarIcomflyAFilas(rows, datos.icomflyOrders, soloIcomfly, moovinByPackage);
+  // Drop (El Salvador), como en el dataset de Gestion.
+  aplicarDropAFilas(rows, buildDropIndex(datos.tracking.drop ?? []));
 
   // El estado de seguimiento de cada fila, como resolveRows de Gestion (sin
   // liquidaciones: ver arriba).
