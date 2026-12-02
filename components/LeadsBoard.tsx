@@ -433,6 +433,11 @@ export default function LeadsBoard() {
   // `id` distingue la carga actual, para ignorar la respuesta de una peticion
   // vieja si mientras tanto se cambio de tienda o se refresco.
   const archivePedido = useRef({ id: 0, pedido: false });
+  // Carga vigente del tablero (02/12/2026): al abrir, la tienda arranca en la
+  // por defecto (Costa Rica) y enseguida cambia a la guardada. Si la respuesta
+  // de Costa Rica, más pesada, llegaba después que la de la tienda elegida, la
+  // pisaba y El Salvador u Honduras mostraban los leads de Costa Rica.
+  const cargaVigente = useRef(0);
 
   /**
    * El reloj con el que se decide que es "hoy" y que esta "vencido".
@@ -469,11 +474,14 @@ export default function LeadsBoard() {
     // venga en camino de la tienda vieja se descarta al llegar.
     archivePedido.current = { id: archivePedido.current.id + 1, pedido: false };
     setArchiveLoading(false);
+    const carga = ++cargaVigente.current;
+    const vigente = () => carga === cargaVigente.current;
     setLoading(true);
     setError(null);
     try {
       const res = await fetch(`/api/leads?store=${store}${includeOld ? "&all=1" : ""}`);
       const data = await res.json();
+      if (!vigente()) return;
       if (!res.ok) throw new Error(data.error || "Error al cargar leads");
       setLeads(data.leads ?? []);
       setBoardHolds(holdsMap(data.holds));
@@ -498,12 +506,13 @@ export default function LeadsBoard() {
       setError(data.counts_error ? `Contadores no disponibles: ${data.counts_error}` : null);
       setArchive(null);
     } catch (err) {
+      if (!vigente()) return;
       setError(err instanceof Error ? err.message : "Error al cargar leads");
       setLeads([]);
       setCounts(null);
       setArchive(null);
     } finally {
-      setLoading(false);
+      if (vigente()) setLoading(false);
     }
   }, [store, includeOld]);
 
