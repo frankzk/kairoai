@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Activity, AlertTriangle, Ban, CalendarClock, Check, ChevronDown, ChevronsUpDown, ChevronUp, Copy,
   Download, HelpCircle, History, MapPin, MessageSquare, PackageX, Pencil, Phone, PhoneOff, Plus, RefreshCw, Search, Timer, Undo2, UserCheck, X,
@@ -683,13 +683,19 @@ export default function IncidenciasPage() {
   // Carga el set completo de la tienda una sola vez (no por filtro): todo el
   // filtrado y el conteo se hacen en el cliente, asi los numeros son faceted y
   // el filtrado es instantaneo. exec/timestamps siguen viniendo del servidor.
+  // Carga vigente (02/12/2026): al abrir, la tienda arranca en Costa Rica y
+  // enseguida pasa a la guardada; la respuesta de Costa Rica, si llegaba
+  // después, pisaba la de la tienda elegida.
+  const cargaVigente = useRef(0);
   const fetchData = useCallback(async () => {
+    const carga = ++cargaVigente.current;
     setLoading(true);
     const qs = new URLSearchParams();
     qs.set("store", selectedStoreCode);
     try {
       const res = await fetch(`/api/incidents?${qs.toString()}`, { cache: "no-store" });
       const json = await res.json();
+      if (carga !== cargaVigente.current) return;
       setIncidents(json.incidents ?? []);
       setVisibleCount(120);
       setLastRun(json.last_run ?? null);
@@ -698,7 +704,7 @@ export default function IncidenciasPage() {
     } catch {
       /* noop */
     } finally {
-      setLoading(false);
+      if (carga === cargaVigente.current) setLoading(false);
     }
   }, [selectedStoreCode]);
 
