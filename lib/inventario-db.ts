@@ -11,6 +11,8 @@ export interface InventarioRespuesta {
   mensaje: string;
   actualizado: string | null;
   items: ItemInventario[];
+  /** De dónde sale el stock: ShipHero (Costa Rica, por defecto) o Drop (El Salvador). */
+  fuente?: "shiphero" | "drop";
 }
 
 const num = (v: unknown) => (v == null || v === "" ? null : Number(v));

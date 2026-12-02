@@ -4,8 +4,10 @@
 // unidades hay de cada producto, sin preguntarle a la líder de tienda.
 // Mejoras Kairo N.º 1 (18/11/2026). El cron lo renueva cada 15 min y
 // "Actualizar ahora" lo lee de ShipHero en el momento.
+// El Salvador (02/12/2026) no tiene ShipHero: su stock es el catálogo de Drop
+// (/api/drop/stock), con el costo y el precio del dropshipper.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Boxes, RefreshCw, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,9 +20,9 @@ import {
   type ItemInventario,
 } from "@/lib/inventario";
 import type { InventarioRespuesta } from "@/lib/inventario-db";
+import { TIENDAS_INVENTARIO, TIENDA_INVENTARIO } from "@/lib/navegacion";
+import { useSelectedStore } from "@/lib/use-selected-store";
 import { cn } from "@/lib/utils";
-
-const STORE = "mireva-cr";
 
 const FILTROS: Array<{ key: FiltroInventario; label: string }> = [
   { key: "todos", label: "Todos" },
@@ -36,6 +38,8 @@ const TONO: Record<EstadoStock, { texto: string; punto: string; label: string }>
 };
 
 const n = (v: number) => v.toLocaleString("es-CR", { maximumFractionDigits: 2 });
+const usd = (v: number | null | undefined) =>
+  v == null ? "—" : `$${v.toLocaleString("es-SV", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 function haceCuanto(iso: string | null, ahora: number): string {
   if (!iso) return "sin lecturas";
@@ -60,6 +64,12 @@ function Disponible({ item }: { item: ItemInventario }) {
 }
 
 export default function InventarioPage() {
+  // Costa Rica lee ShipHero; El Salvador, Drop. Otra tienda elegida (Honduras)
+  // ve Costa Rica, como el menú (lib/navegacion.ts, tiendaActual).
+  const [elegida] = useSelectedStore();
+  const store = TIENDAS_INVENTARIO.includes(elegida) ? elegida : TIENDA_INVENTARIO;
+  const esDrop = store === "mireva-sv";
+  const url = esDrop ? `/api/drop/stock?store=${store}` : `/api/inventario?store=${store}`;
   const [datos, setDatos] = useState<InventarioRespuesta | null>(null);
   const [error, setError] = useState("");
   const [cargando, setCargando] = useState(true);
@@ -69,21 +79,35 @@ export default function InventarioPage() {
   const [filtro, setFiltro] = useState<FiltroInventario>("todos");
   const [ahora, setAhora] = useState(() => Date.now());
 
+  // La respuesta de la tienda anterior (la elegida se lee después de montar)
+  // no pisa la de la tienda actual.
+  const urlActual = useRef(url);
+  urlActual.current = url;
+
   const cargar = useCallback(async () => {
     setCargando(true);
     try {
-      const res = await fetch(`/api/inventario?store=${STORE}`, { cache: "no-store" });
+      const res = await fetch(url, { cache: "no-store" });
       const json = (await res.json().catch(() => null)) as (InventarioRespuesta & { error?: string }) | null;
+      if (urlActual.current !== url) return;
       if (!res.ok || !json) throw new Error(json?.error || "No se pudo leer el inventario.");
       setDatos(json);
       setError("");
     } catch (e) {
+      if (urlActual.current !== url) return;
       setError(e instanceof Error ? e.message : "No se pudo leer el inventario.");
     } finally {
       setCargando(false);
       setAhora(Date.now());
     }
-  }, []);
+  }, [url]);
+
+  // Al cambiar de tienda no queda a la vista el stock de la otra.
+  useEffect(() => {
+    setDatos(null);
+    setError("");
+    setAviso("");
+  }, [url]);
 
   useEffect(() => {
     void cargar();
@@ -100,16 +124,19 @@ export default function InventarioPage() {
     setLeyendo(true);
     setAviso("");
     try {
-      const res = await fetch(`/api/inventario?store=${STORE}`, { method: "POST" });
+      // Drop: se vuelve a leer el catálogo (la copia del servidor dura 5 min).
+      const res = esDrop
+        ? await fetch(`${url}&fresh=1`, { cache: "no-store" })
+        : await fetch(url, { method: "POST" });
       const json = (await res.json().catch(() => null)) as (InventarioRespuesta & { error?: string }) | null;
       if (!res.ok || !json || json.error) {
-        setAviso(json?.error || "No se pudo leer ShipHero.");
+        setAviso(json?.error || `No se pudo leer ${esDrop ? "Drop" : "ShipHero"}.`);
         return;
       }
       setDatos(json);
       setError("");
     } catch {
-      setAviso("No se pudo leer ShipHero.");
+      setAviso(`No se pudo leer ${esDrop ? "Drop" : "ShipHero"}.`);
     } finally {
       setLeyendo(false);
       setAhora(Date.now());
@@ -129,7 +156,7 @@ export default function InventarioPage() {
           <div className="min-w-0">
             <h1 className="text-xl font-semibold tracking-tight text-foreground">Inventario</h1>
             <p className="text-[13px] text-muted-foreground">
-              <span className="hidden sm:inline">Bodega de Boxful (ShipHero) · </span>
+              <span className="hidden sm:inline">{esDrop ? "Catálogo de Drop · " : "Bodega de Boxful (ShipHero) · "}</span>
               {datos?.estado === "ok" ? <>Actualizado {haceCuanto(datos.actualizado, ahora)}</> : "Stock disponible por producto"}
             </p>
           </div>
@@ -139,10 +166,10 @@ export default function InventarioPage() {
             onClick={() => void actualizarAhora()}
             disabled={leyendo || datos?.estado !== "ok"}
             className="shrink-0 gap-1.5"
-            title="Lee el stock de ShipHero en este momento (una vez cada 10 min)"
+            title={esDrop ? "Lee el stock de Drop en este momento" : "Lee el stock de ShipHero en este momento (una vez cada 10 min)"}
           >
             <RefreshCw className={cn("h-3.5 w-3.5", leyendo && "animate-spin motion-reduce:animate-none")} aria-hidden="true" />
-            {leyendo ? "Leyendo ShipHero…" : "Actualizar ahora"}
+            {leyendo ? (esDrop ? "Leyendo Drop…" : "Leyendo ShipHero…") : "Actualizar ahora"}
           </Button>
         </div>
       </header>
@@ -217,13 +244,22 @@ export default function InventarioPage() {
 
             <div className="overflow-x-auto rounded-lg border border-border bg-card">
               <table className="w-full text-[13px]">
-                <caption className="sr-only">Stock por producto en la bodega de Boxful</caption>
+                <caption className="sr-only">{esDrop ? "Stock por producto en Drop" : "Stock por producto en la bodega de Boxful"}</caption>
                 <thead className="text-left text-xs text-muted-foreground">
                   <tr className="border-b border-border [&>th]:px-3 [&>th]:py-2.5 [&>th]:font-medium">
                     <th scope="col">Producto</th>
                     <th scope="col" className="text-right">Disponible</th>
-                    <th scope="col" className="hidden text-right sm:table-cell" title="Unidades físicas en la bodega">En bodega</th>
-                    <th scope="col" className="hidden text-right sm:table-cell" title="Apartadas para pedidos que aún no salen">Reservado</th>
+                    {esDrop ? (
+                      <>
+                        <th scope="col" className="hidden text-right sm:table-cell" title="Costo por unidad para Mireva en Drop">Costo</th>
+                        <th scope="col" className="hidden text-right sm:table-cell" title="Precio de venta en Drop">Precio</th>
+                      </>
+                    ) : (
+                      <>
+                        <th scope="col" className="hidden text-right sm:table-cell" title="Unidades físicas en la bodega">En bodega</th>
+                        <th scope="col" className="hidden text-right sm:table-cell" title="Apartadas para pedidos que aún no salen">Reservado</th>
+                      </>
+                    )}
                     {conEnCamino && <th scope="col" className="hidden text-right md:table-cell" title="Órdenes de compra abiertas">En camino</th>}
                     {conPendientes && <th scope="col" className="hidden text-right md:table-cell" title="Pedidos esperando que llegue stock">Pedidos esperando</th>}
                   </tr>
@@ -236,8 +272,17 @@ export default function InventarioPage() {
                         {i.nombre !== i.sku && <span className="block text-xs font-normal tabular-nums text-muted-foreground">{i.sku}</span>}
                       </th>
                       <td className="text-right"><Disponible item={i} /></td>
-                      <td className="hidden text-right tabular-nums text-muted-foreground sm:table-cell">{n(i.enBodega)}</td>
-                      <td className="hidden text-right tabular-nums text-muted-foreground sm:table-cell">{n(i.reservado)}</td>
+                      {esDrop ? (
+                        <>
+                          <td className="hidden text-right tabular-nums text-muted-foreground sm:table-cell">{usd(i.costo)}</td>
+                          <td className="hidden text-right tabular-nums text-muted-foreground sm:table-cell">{usd(i.precio)}</td>
+                        </>
+                      ) : (
+                        <>
+                          <td className="hidden text-right tabular-nums text-muted-foreground sm:table-cell">{n(i.enBodega)}</td>
+                          <td className="hidden text-right tabular-nums text-muted-foreground sm:table-cell">{n(i.reservado)}</td>
+                        </>
+                      )}
                       {conEnCamino && <td className="hidden text-right tabular-nums text-muted-foreground md:table-cell">{i.enCamino ? n(i.enCamino) : "—"}</td>}
                       {conPendientes && (
                         <td className={cn("hidden text-right tabular-nums md:table-cell", i.pendientes ? "text-rose-600 dark:text-rose-300" : "text-muted-foreground")}>
@@ -249,7 +294,9 @@ export default function InventarioPage() {
                   {visibles.length === 0 && (
                     <tr>
                       <td colSpan={6} className="px-3 py-8 text-center text-muted-foreground">
-                        {items.length === 0 ? "ShipHero no devolvió productos." : "Ningún producto coincide con la búsqueda."}
+                        {items.length === 0
+                          ? `${esDrop ? "Drop" : "ShipHero"} no devolvió productos.`
+                          : "Ningún producto coincide con la búsqueda."}
                       </td>
                     </tr>
                   )}
@@ -257,8 +304,9 @@ export default function InventarioPage() {
               </table>
             </div>
             <p className="text-xs text-muted-foreground">
-              «Disponible» es lo que se puede vender ya: lo que hay en bodega menos lo reservado para pedidos que todavía no salen. Se renueva
-              solo cada 15 minutos.
+              {esDrop
+                ? "«Disponible» es el stock que Drop informa para cada producto activo de su catálogo. Se renueva al abrir la pantalla (Drop se consulta como mucho cada 5 minutos)."
+                : "«Disponible» es lo que se puede vender ya: lo que hay en bodega menos lo reservado para pedidos que todavía no salen. Se renueva solo cada 15 minutos."}
             </p>
           </>
         )}

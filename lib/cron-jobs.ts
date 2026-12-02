@@ -30,7 +30,8 @@ export interface CronJob {
 //   :40 cargo-expreso · :50 c807
 // Livianos con minuto propio: :13/:28/:43/:58 shiphero-inventario (~11 s) ·
 //   :04/:19/:34/:49 call-recordings · :01/:11/:21/:31/:41/:51 icomfly-whatsapp-ads (≤ 60 consultas
-//   a iComfly por tienda, consultas a la base por clave o índice).
+//   a iComfly por tienda, consultas a la base por clave o índice) ·
+//   :14/:29/:44/:59 drop (≤ 10 páginas de Drop por tienda, upsert por clave).
 // Al agregar uno pesado, busca un minuto libre.
 export const CRON_JOBS: CronJob[] = [
   { name: "woo-status", label: "Estados de Kenku Italia", everyMinutes: 5, scheduler: "external" },
@@ -49,6 +50,10 @@ export const CRON_JOBS: CronJob[] = [
   // Anuncio de Meta que inició el chat de cada pedido de WhatsApp (27/11/2026,
   // lib/icomfly-whatsapp-ad-db.ts). Sin su migración responde ok sin hacer nada.
   { name: "icomfly-whatsapp-ads", label: "Anuncios de WhatsApp de Icomfly", everyMinutes: 10 },
+  // Pedidos de Drop de El Salvador (02/12/2026, lib/drop-db.ts): estado, guía
+  // y costos. Sin las variables DROP_SV_* o sin su migración responde ok sin
+  // llamar a Drop.
+  { name: "drop", label: "Pedidos de Drop (El Salvador)", everyMinutes: 15 },
   // Shopify: apagados el 25/11/2026. Las 5 tiendas responden "Unavailable
   // Shop" desde el 04/11 y el respaldo ya estaba completo; seguian corriendo
   // (el respaldo cada 5 min) sin traer nada. Las rutas siguen para correrlas a

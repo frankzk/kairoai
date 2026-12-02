@@ -75,17 +75,23 @@ const GRUPOS: Array<Pick<GrupoNav, "key" | "label">> = [
 /** Orden dentro de Operación: el resumen primero. */
 const ORDEN = ["/", "/admin/leads", "/admin/incidencias", "/admin/finance", "/admin/inventario"];
 
-/** Inventario (ShipHero/Boxful) es solo de Mireva Costa Rica. */
+/** Inventario de ShipHero/Boxful: solo Mireva Costa Rica. */
 export const TIENDA_INVENTARIO = "mireva-cr";
 
 /**
- * Pantallas que solo existen para algunas tiendas: Marketing para Mireva Costa
- * Rica y Mireva Honduras (lib/marketing-stores.ts), el inventario de
- * ShipHero/Boxful solo para Costa Rica.
+ * Tiendas con pantalla Inventario: Costa Rica (ShipHero) y El Salvador, cuyo
+ * stock es el catálogo de Drop (02/12/2026, /api/drop/stock). Honduras no
+ * tiene inventario conectado.
+ */
+export const TIENDAS_INVENTARIO: readonly string[] = [TIENDA_INVENTARIO, "mireva-sv"];
+
+/**
+ * Pantallas que solo existen para algunas tiendas: Marketing para las Mireva
+ * (lib/marketing-stores.ts), Inventario para Costa Rica y El Salvador.
  */
 const SOLO_TIENDAS: Record<string, readonly string[]> = {
   "/admin/marketing": MARKETING_STORE_CODES,
-  "/admin/inventario": [TIENDA_INVENTARIO],
+  "/admin/inventario": TIENDAS_INVENTARIO,
 };
 
 /** La pantalla existe para esa tienda (las que no están en SOLO_TIENDAS, para todas). */

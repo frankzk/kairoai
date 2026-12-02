@@ -72,6 +72,10 @@
     {
       "path": "/api/cron/icomfly-whatsapp-ads",
       "schedule": "1,11,21,31,41,51 * * * *"
+    },
+    {
+      "path": "/api/cron/drop",
+      "schedule": "14,29,44,59 * * * *"
     }
   ],
   "functions": {
@@ -163,6 +167,9 @@
       "maxDuration": 60
     },
     "app/api/cron/icomfly-whatsapp-ads/route.ts": {
+      "maxDuration": 60
+    },
+    "app/api/cron/drop/route.ts": {
       "maxDuration": 60
     }
   }

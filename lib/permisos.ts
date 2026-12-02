@@ -195,6 +195,10 @@ export const REGLAS: Regla[] = [
   { ruta: "/api/users", exige: P("usuarios") },
   { ruta: "/api/health/crons", exige: SES },
   { ruta: "/api/inventario", exige: P(...INVENTARIO) },
+  // Stock de Drop (El Salvador, sin ShipHero): lo mismo que el inventario.
+  { ruta: "/api/drop/stock", exige: P(...INVENTARIO) },
+  // Diagnóstico de la conexión con Drop: quien administra conexiones.
+  { ruta: "/api/drop/diagnostico", exige: P("config", "usuarios") },
   // Rutas y días de entrega de WYN: los leen pedidos, Novedades y Crear pedido;
   // cargar un Excel nuevo es de configuración.
   { ruta: "/api/wyn", exige: P(...CHAT, "finanzas", "config") },

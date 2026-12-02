@@ -12,6 +12,19 @@ Reglas:
 
 Estado actual:
 
+Pedidos de Drop (El Salvador): `20261202120000_drop_orders.sql`.
+Aplicada el 02/12/2026. Sin ella el cron `drop` responde ok con `pendiente` sin
+llamar a Drop, Gestión/Novedades se ven como antes y el Inventario de El
+Salvador igual funciona (lee el catálogo directo de Drop, no usa tablas). Crea
+`drop_orders` (un registro por pedido de Drop: número `DRP-…`,
+`external_order_id` que mandó iComfly, estado y texto de Drop, guía
+`shipment_number`, enlace de rastreo, transportadora, COD, costo de envío,
+comisión COD, fechas de Drop, `raw` y `synced_at`; PK `(store_id, drop_id)`,
+índices `(store_id, external_order_id)` y `(store_id, shipment_number)`) y
+`drop_sync_state` (por tienda: hasta dónde leyó el cron y la ventana a medio
+leer). Las dos con FK a `stores(id)` y RLS sin políticas: solo service role.
+Re-ejecutable.
+
 Mireva El Salvador: `20261201120000_tienda_mireva_sv.sql`.
 Aplicada el 01/12/2026. Va ANTES de configurar las variables de El Salvador en Vercel
 (`ICOMFLY_SV_STORE_ID` + su clave): casi todas las tablas referencian

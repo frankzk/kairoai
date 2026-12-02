@@ -21,6 +21,9 @@ import {
   listShipmentTracking,
 } from "@/lib/finance";
 import { aplicarIcomflyAFilas } from "@/lib/icomfly-filas";
+import { tieneDrop } from "@/lib/drop";
+import { listDropOrders } from "@/lib/drop-db";
+import { aplicarDropAFilas, buildDropIndex } from "@/lib/drop-pedidos";
 import {
   completarShopifyConIcomfly,
   corteIcomflyDe,
@@ -355,7 +358,7 @@ async function buildDataset(store: FinanceStorePublic): Promise<OrdersDataset> {
       console.warn(`[orders-dataset] rastreo ${code}:`, err);
       return [];
     });
-  const [persisted, logisticsRows, moovin, forza, wyn, c807, cargo, settlementRows, imports, icomflyOrders, crudosIcomfly] = await Promise.all([
+  const [persisted, logisticsRows, moovin, forza, wyn, c807, cargo, settlementRows, imports, icomflyOrders, crudosIcomfly, dropOrders] = await Promise.all([
     listPersistedShopifyOrders(MAX_PEDIDOS_DATASET, 0, store.id),
     listLogisticsRows(undefined, store.id),
     listMoovinTracking(),
@@ -372,6 +375,9 @@ async function buildDataset(store: FinanceStorePublic): Promise<OrdersDataset> {
       console.warn("[orders-dataset] pedidos de iComfly:", err);
       return [];
     }),
+    // Pedidos de Drop (El Salvador, lib/drop-db.ts). Fail-soft: sin la tabla
+    // o con error, ninguno, y Gestion se arma como antes.
+    tieneDrop(store.code) ? listDropOrders(store.id) : Promise.resolve([]),
   ]);
 
   // La guia, la anulacion y las pruebas de un pedido de Shopify trabajado en
@@ -415,6 +421,9 @@ async function buildDataset(store: FinanceStorePublic): Promise<OrdersDataset> {
   // el motivo de anulacion (lib/icomfly-filas.ts; el historial de un cliente en
   // Leads usa la misma funcion).
   aplicarIcomflyAFilas(rows, icomflyOrders, soloIcomfly, moovinByPackage);
+  // Estado, guia y costos de Drop (El Salvador): despues de iComfly, que deja
+  // el id del pedido con que se cruza (lib/drop-pedidos.ts).
+  aplicarDropAFilas(rows, buildDropIndex(dropOrders));
 
   // Alertas del tab Liquidaciones (mismas operaciones que los useMemo de page.tsx):
   //  - "por reclamar": entregados sin liquidar, sobre las filas de liquidacion
