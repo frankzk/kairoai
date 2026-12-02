@@ -10,7 +10,8 @@ vi.mock("@/lib/icomfly-confirmation", () => ({
   verifyCreatedIcomflyOrder: async (_store: string, _id: string, expected: ExpectedIcomflyOrder) =>
     state.catalogMatches && Number(state.order.total) === expected.total ? { orderNumber: state.order.order_number } : null,
 }));
-vi.mock("@/lib/icomfly-mcp", () => ({
+vi.mock("@/lib/icomfly-mcp", async importOriginal => ({
+  conexionEsDeLaTienda: (await importOriginal<typeof import("../lib/icomfly-mcp")>()).conexionEsDeLaTienda,
   tiendaDeLaConexion: async () => ({ id: state.store }),
   llamarHerramientaIcomfly: async (_store: string, name: string, args: Record<string, unknown>) => {
     if (name === "detalle_pedido") return { pedido: { ...state.order } };

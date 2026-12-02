@@ -13,7 +13,7 @@ vi.mock("@/lib/identidad", () => ({
 }));
 vi.mock("@/lib/db", () => ({ getDB: () => ({ from: mocks.db }) }));
 vi.mock("@/lib/icomfly", () => ({ getIcomflyCatalogProduct: mocks.catalog, createManualIcomflyOrder: mocks.create, getIcomflyExternalStoreId: () => 71, getIcomflyOrder: mocks.remoteRead, normalizeIcomflyOrder: vi.fn() }));
-vi.mock("@/lib/icomfly-mcp", () => ({ tiendaDeLaConexion: mocks.connection, llamarHerramientaIcomfly: vi.fn() }));
+vi.mock("@/lib/icomfly-mcp", async importOriginal => ({ conexionEsDeLaTienda: (await importOriginal<typeof import("../lib/icomfly-mcp")>()).conexionEsDeLaTienda, tiendaDeLaConexion: mocks.connection, llamarHerramientaIcomfly: vi.fn() }));
 vi.mock("@/lib/order-upsell-db", () => ({ findOrderUpsell: mocks.find, reserveOrderUpsell: mocks.reserve, lockOrderUpsell: mocks.lock, unlockOrderUpsell: mocks.unlock, resolveUpsellOriginal: mocks.resolve, patchOrderUpsell: vi.fn(), archiveCancelledOrderUpsell: mocks.archive }));
 vi.mock("@/lib/order-upsell", async importOriginal => ({ ...await importOriginal<typeof import("../lib/order-upsell")>(), runUpsellReplacement: mocks.run }));
 vi.mock("@/app/api/finance/_shared/orders-dataset", () => ({ refreshFinanceDatasetCache: mocks.refresh }));

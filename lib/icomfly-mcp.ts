@@ -12,6 +12,7 @@
 // respuesta; el webhook de entrada de iComfly solo contesta {"ok":true} y no
 // reconocia los campos del pedido.
 
+import { esDeLaTiendaIcomfly, esDeOtraTiendaIcomfly, esIdPublicoTienda } from "./icomfly-tienda";
 import { getFinanceStore, type FinanceStoreCode } from "@/lib/store-config";
 
 const MCP_ENV_BY_CODE: Record<FinanceStoreCode, { url: string; token: string }> = {
@@ -117,7 +118,22 @@ export async function llamarHerramientaIcomfly(
 
 export interface TiendaConexion {
   id: number | null;
+  /**
+   * Id público ("st_…") cuando iComfly ya no manda el número (desde el
+   * 30/11/2026 el conector responde así; ver lib/icomfly-tienda.ts).
+   */
+  idPublico?: string | null;
   nombre: string;
+}
+
+/**
+ * ¿La conexión es de la tienda con ese número de iComfly? Acepta el número o
+ * su id público conocido (lib/icomfly-tienda.ts). Sin dato de la tienda: no.
+ */
+export function conexionEsDeLaTienda(conexion: TiendaConexion, esperada: number | null): boolean {
+  if (esperada == null) return false;
+  if (conexion.id != null) return conexion.id === esperada;
+  return conexion.idPublico ? esDeLaTiendaIcomfly(conexion.idPublico, esperada) : false;
 }
 
 /** La tienda que ve la clave, segun iComfly (initialize -> serverInfo.store). No escribe nada. */
@@ -134,7 +150,8 @@ export async function tiendaDeLaConexion(
   const info = ((mensaje.result as { serverInfo?: { store?: { id?: unknown; name?: unknown } } } | undefined)?.serverInfo
     ?.store ?? {}) as { id?: unknown; name?: unknown };
   const id = Number(info.id);
-  return { id: Number.isFinite(id) && id > 0 ? id : null, nombre: String(info.name ?? "") };
+  const idPublico = esIdPublicoTienda(info.id) ? info.id.trim() : null;
+  return { id: Number.isFinite(id) && id > 0 ? id : null, idPublico, nombre: String(info.name ?? "") };
 }
 
 /**
@@ -147,11 +164,15 @@ export function errorDeTiendaMcp(
   conexion: TiendaConexion,
   esperada: number | null
 ): string | null {
-  if (esperada == null || conexion.id == null || conexion.id === esperada) return null;
+  if (esperada == null) return null;
+  // Con id público: solo es error si se sabe que es de OTRA tienda.
+  if (conexion.id == null) {
+    if (!conexion.idPublico || !esDeOtraTiendaIcomfly(conexion.idPublico, esperada)) return null;
+  } else if (conexion.id === esperada) return null;
   const nombres = MCP_ENV_BY_CODE[storeCode];
   return (
     `La clave de iComfly de ${getFinanceStore(storeCode).label} es de ${conexion.nombre || "otra tienda"} ` +
-    `(tienda ${conexion.id}, se esperaba la ${esperada}): revisa ${nombres.url} y ${nombres.token}. No se creó el pedido.`
+    `(tienda ${conexion.id ?? conexion.idPublico}, se esperaba la ${esperada}): revisa ${nombres.url} y ${nombres.token}. No se creó el pedido.`
   );
 }
 

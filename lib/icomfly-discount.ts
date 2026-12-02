@@ -1,6 +1,6 @@
 import { verifyCreatedIcomflyOrder } from "@/lib/icomfly-confirmation";
 import { getIcomflyExternalStoreId } from "@/lib/icomfly";
-import { llamarHerramientaIcomfly, tiendaDeLaConexion } from "@/lib/icomfly-mcp";
+import { conexionEsDeLaTienda, llamarHerramientaIcomfly, tiendaDeLaConexion } from "@/lib/icomfly-mcp";
 import type { ExpectedIcomflyOrder } from "@/lib/icomfly-manual-order";
 import type { FinanceStoreCode } from "@/lib/store-config";
 
@@ -20,7 +20,7 @@ export async function ensureManualOrderDiscount(store: FinanceStoreCode, id: str
   // Confirm store, reference and complete catalog lines with an independent read.
   const connection = await tiendaDeLaConexion(store);
   const externalStore = getIcomflyExternalStoreId(store);
-  if (externalStore == null || connection.id == null || connection.id !== externalStore) throw new Error("No se pudo verificar la tienda del descuento.");
+  if (!conexionEsDeLaTienda(connection, externalStore)) throw new Error("No se pudo verificar la tienda del descuento.");
   const found = await verifyCreatedIcomflyOrder(store, id, expected) ??
     await verifyCreatedIcomflyOrder(store, id, { ...expected, total: adjustment.subtotal });
   if (!found || found.orderNumber !== adjustment.order_number) throw new Error("El pedido no coincide con el intento original.");

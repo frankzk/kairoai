@@ -5,7 +5,7 @@ import { identidadActual, vendedoraEfectiva } from "@/lib/identidad";
 import { canManageOrderUpsell, MENSAJE_UPSELL_SIN_PERMISO } from "@/lib/order-upsell-access";
 import { getDB } from "@/lib/db";
 import { createManualIcomflyOrder, getIcomflyCatalogProduct, getIcomflyExternalStoreId, getIcomflyOrder, normalizeIcomflyOrder } from "@/lib/icomfly";
-import { llamarHerramientaIcomfly, tiendaDeLaConexion } from "@/lib/icomfly-mcp";
+import { conexionEsDeLaTienda, llamarHerramientaIcomfly, tiendaDeLaConexion } from "@/lib/icomfly-mcp";
 import { buildIcomflyOrderRow } from "@/lib/dispatch";
 import { nombrePedidoIcomfly } from "@/lib/icomfly-pedidos";
 import { assertReplaceable, buildUpsellReplacement, hasLogistics, matchesReplacement, originalLines, runUpsellReplacement, sourceFingerprint, type UpsellSelection } from "@/lib/order-upsell";
@@ -90,7 +90,7 @@ export async function POST(req: NextRequest) {
     // Refresh after acquiring the lock; a competing request may have finished a stage.
     receipt = (await findOrderUpsell(store.id, name))!;
     const connection = await tiendaDeLaConexion(store.code);
-    if (connection.id !== getIcomflyExternalStoreId(store.code)) throw new Error("No se pudo verificar que el conector corresponda a esta tienda.");
+    if (!conexionEsDeLaTienda(connection, getIcomflyExternalStoreId(store.code))) throw new Error("No se pudo verificar que el conector corresponda a esta tienda.");
     const r = receipt, lock = token;
     if (body.action === "restart_cancelled") {
       if (!r.replacement_id || r.cancel_started_at || r.completed_at) throw new Error("Este intento requiere revisión antes de iniciar otro upsell.");
