@@ -13,7 +13,7 @@ Reglas:
 Estado actual:
 
 Claves del conector MCP: `20261204120000_kairo_mcp_keys.sql`.
-PENDIENTE de aplicar. Sin ella, Usuarios y accesos › Claves para asistentes dice
+Aplicada el 04/12/2026. Sin ella, Usuarios y accesos › Claves para asistentes dice
 "pendiente" y no deja crear claves; el conector MCP sigue funcionando solo con la
 variable `KAIRO_MCP_TOKEN`, si existe. Crea `kairo_mcp_keys` (una fila por clave:
 nombre, `key_prefix` para reconocerla, `key_hash` sha256 único, `tiendas`, quién y
