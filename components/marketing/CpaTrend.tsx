@@ -35,6 +35,8 @@ import s from "./cpa-trend.module.css";
 const usd = (value: number | null | undefined) => money(value ?? null, "USD");
 /** El CPA real tiene su color en todo el módulo (el segundo de la serie). */
 const CPA_COLOR = SERIES_COLORS[1];
+/** «CPA con todos los pedidos» (anulados incluidos): tercer color de la serie y línea a trazos. */
+const CPA_ALL_COLOR = SERIES_COLORS[2];
 const SHOWN = 6;
 
 const dayNotes = (d: CpaTrendDay): string[] => {
@@ -50,6 +52,12 @@ const dayNotes = (d: CpaTrendDay): string[] => {
 
 const dayRows = (d: CpaTrendDay): TooltipRow[] => [
   { key: "cpa", color: CPA_COLOR, value: d.cpa == null ? "Sin dato" : usd(d.cpa), label: "CPA real" },
+  {
+    key: "cpaAll",
+    color: CPA_ALL_COLOR,
+    value: d.cpaAll == null ? "Sin dato" : usd(d.cpaAll),
+    label: "CPA con todos los pedidos",
+  },
   { key: "real", value: count(d.real), label: `pedidos reales (${count(d.created)} creados)` },
   { key: "meta", color: ENTITY_COLORS.meta, value: d.meta == null ? "Sin dato" : usd(d.meta), label: "gasto en Meta" },
   ...(d.tiktok === 0
@@ -84,7 +92,7 @@ export function CpaTrendThumb({
   return (
     <div className={s.thumb}>
       <div className={s.thumbHead}>
-        <p className={rs.sparkLabel}>Por día · últimos {count(days.length)} días</p>
+        <p className={rs.sparkLabel}>CPA real por día · {count(days.length)} días</p>
         <button type="button" className={s.open} onClick={() => setOpen(true)}>
           <LineIcon aria-hidden="true" />
           Ver tendencia
@@ -104,7 +112,7 @@ export function CpaTrendThumb({
             value: d.cpa as number,
             title: shortDate(d.date),
             open: d.open,
-            rows: dayRows(d).slice(0, 2),
+            rows: dayRows(d).filter((row) => row.key === "cpa" || row.key === "cpaAll" || row.key === "real"),
             notes: d.open ? ["Día abierto: aún puede subir."] : undefined,
           }))}
         />
@@ -189,6 +197,7 @@ function CpaTrendDialog({
     label: shortDate(d.date),
     title: shortDate(d.date),
     cpa: d.today ? null : d.cpa,
+    cpaAlt: d.today ? null : d.cpaAll,
     open: d.open,
     weak: !d.enough,
     spend: [
@@ -219,7 +228,7 @@ function CpaTrendDialog({
         <header className={a.dialogHead}>
           <h3 id={titleId}>
             <LineIcon aria-hidden="true" />
-            Tendencia del CPA real
+            Tendencia del CPA
           </h3>
           <button type="button" className={a.dialogClose} onClick={onClose} aria-label="Cerrar">
             <X aria-hidden="true" />
@@ -230,6 +239,7 @@ function CpaTrendDialog({
           <section className={s.reading} aria-label="Qué está pasando">
             <p className={s.readingTitle}>{text.title}</p>
             <p className={s.readingDetail}>{text.detail}</p>
+            {text.all && <p className={s.readingDetail}>{text.all}</p>}
             <div className={s.chips}>
               {reading.streakOver >= 2 ? (
                 <span className={rs.status} data-tone="bad">
@@ -247,8 +257,14 @@ function CpaTrendDialog({
                   Último día completo sobre la meta por {usd((lastUsable.cpa as number) - t.cpaUsd)}
                 </span>
               ) : null}
+              {lastUsable && (
+                <span className={s.rule}>
+                  Último día completo ({shortDate(lastUsable.date)}): CPA real {usd(lastUsable.cpa)} · con todos los
+                  pedidos {usd(lastUsable.cpaAll)}
+                </span>
+              )}
               <span className={s.rule}>
-                Meta {usd(t.cpaUsd)} · se evalúa desde {count(t.evalMinRealOrders)} pedidos reales o{" "}
+                Meta {usd(t.cpaUsd)} (CPA real) · se evalúa desde {count(t.evalMinRealOrders)} pedidos reales o{" "}
                 {usd(t.evalSpendMultiple * t.cpaUsd)} de gasto
               </span>
             </div>
@@ -257,25 +273,29 @@ function CpaTrendDialog({
           <section aria-labelledby={`${titleId}-dia`}>
             <div className={s.sectionHead}>
               <h4 id={`${titleId}-dia`}>Por día</h4>
-              <p>Últimos {count(days.length)} días · USD · gasto ÷ pedidos reales creados ese día</p>
+              <p>Últimos {count(days.length)} días · USD · gasto del día ÷ pedidos creados ese día</p>
             </div>
             <CpaSpendChart
               days={chartDays}
               ariaLabel="CPA real y gasto por día"
               reference={{ value: t.cpaUsd, label: `Meta ${usd(t.cpaUsd)}` }}
+              cpaTitle="CPA por día"
+              altColor={CPA_ALL_COLOR}
               cpaFormat={(value) => usd(value)}
               spendFormat={(value) => usd(value).replace(/[,.]00$/, "")}
             />
             <ChartLegend
               items={[
-                { key: "cpa", name: "CPA real del día", color: CPA_COLOR, mark: "line" },
+                { key: "cpa", name: "CPA real (sin anulados)", color: CPA_COLOR, mark: "line" },
+                { key: "cpaAll", name: "CPA con todos los pedidos", color: CPA_ALL_COLOR, mark: "dash" },
                 { key: "meta-rule", name: `Meta ${usd(t.cpaUsd)}`, color: "", mark: "rule" },
                 { key: "meta", name: "Gasto en Meta", color: ENTITY_COLORS.meta },
                 ...(hasTiktok ? [{ key: "tiktok", name: "Gasto en TikTok", color: ENTITY_COLORS.tiktok }] : []),
               ]}
             />
             <p className={s.caption}>
-              La escala del CPA no parte de cero: está ajustada para ver el cambio. Punto hueco: día abierto,
+              La distancia entre las dos líneas son los anulados de ese día. La escala del CPA no parte de cero:
+              está ajustada para ver el cambio. Punto hueco: día abierto,
               todavía pueden anularse pedidos. Círculo punteado: día sin datos suficientes. La línea se corta donde
               falta el gasto o no hay datos suficientes. Hoy no se dibuja: sigue en curso.
             </p>
@@ -289,6 +309,7 @@ function CpaTrendDialog({
                       <th scope="col">Pedidos reales</th>
                       <th scope="col">Gasto</th>
                       <th scope="col">CPA real</th>
+                      <th scope="col">CPA con todos</th>
                       <th scope="col">Nota</th>
                     </tr>
                   </thead>
@@ -296,9 +317,12 @@ function CpaTrendDialog({
                     {[...days].reverse().map((d) => (
                       <tr key={d.date}>
                         <th scope="row">{shortDate(d.date)}</th>
-                        <td>{count(d.real)}</td>
+                        <td>
+                          {count(d.real)} de {count(d.created)}
+                        </td>
                         <td>{d.spendUsd == null ? "Sin dato" : usd(d.spendUsd)}</td>
                         <td>{d.cpa == null ? "Sin dato" : usd(d.cpa)}</td>
+                        <td>{d.cpaAll == null ? "Sin dato" : usd(d.cpaAll)}</td>
                         <td>{dayNotes(d).join(" ") || "—"}</td>
                       </tr>
                     ))}
@@ -334,8 +358,11 @@ function CpaTrendDialog({
                       <div className={s.productName}>
                         <strong>{row.name}</strong>
                         <small>
-                          {count(row.realOrders)} pedidos reales · gasto {usd(row.spendUsd)} · CPA real{" "}
-                          {row.cpaReal == null ? "sin pedidos" : `${row.approximate ? "≈ " : ""}${usd(row.cpaReal)}`}
+                          {count(row.realOrders)} pedidos reales de {count(row.created)} creados · gasto{" "}
+                          {usd(row.spendUsd)} · CPA real{" "}
+                          {row.cpaReal == null ? "sin pedidos" : `${row.approximate ? "≈ " : ""}${usd(row.cpaReal)}`} ·
+                          con todos los pedidos{" "}
+                          {row.cpaAll == null ? "sin pedidos" : `${row.approximate ? "≈ " : ""}${usd(row.cpaAll)}`}
                         </small>
                       </div>
                       <div className={s.excess}>

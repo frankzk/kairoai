@@ -644,8 +644,8 @@ export type LegendItem = {
   key: string;
   name: ReactNode;
   color?: string;
-  /** Mismo dibujo que la marca: rectángulo (barras), línea, o regla (referencia). */
-  mark?: "rect" | "line" | "rule";
+  /** Mismo dibujo que la marca: rectángulo (barras), línea, línea a trazos, o regla (referencia). */
+  mark?: "rect" | "line" | "dash" | "rule";
   hidden?: boolean;
 };
 
@@ -671,11 +671,19 @@ export function ChartLegend({
             className={
               mark === "line"
                 ? c.swatchLine
-                : mark === "rule"
+                : mark === "dash"
+                  ? c.swatchDash
+                  : mark === "rule"
                   ? c.swatchRule
                   : c.swatchRect
             }
-            style={mark === "rule" ? undefined : { background: item.color }}
+            style={
+              mark === "rule"
+                ? undefined
+                : mark === "dash"
+                  ? { borderTopColor: item.color }
+                  : { background: item.color }
+            }
             aria-hidden="true"
           />
         );
@@ -896,6 +904,8 @@ export type CpaSpendDay = {
   title: string;
   /** CPA del día; null = sin dato (falta gasto o pedidos). */
   cpa: number | null;
+  /** Segunda medida del mismo eje (CPA con todos los pedidos); null = sin dato. */
+  cpaAlt?: number | null;
   /** Día abierto: punto hueco (todavía puede cambiar). */
   open?: boolean;
   /** Sin datos suficientes: punto gris, fuera de la línea. */
@@ -922,6 +932,7 @@ export function CpaSpendChart({
   cpaTitle = "CPA real por día",
   spendTitle = "Gasto por día",
   color = SERIES_COLORS[1],
+  altColor = SERIES_COLORS[2],
 }: {
   days: CpaSpendDay[];
   ariaLabel: string;
@@ -931,6 +942,8 @@ export function CpaSpendChart({
   cpaTitle?: string;
   spendTitle?: string;
   color?: string;
+  /** Color de la segunda línea (`cpaAlt`), que además va a trazos. */
+  altColor?: string;
 }) {
   const [ref, width] = useWidth(720);
   const n = days.length;
@@ -939,7 +952,8 @@ export function CpaSpendChart({
   // más la meta: una línea marca posición, no largo, y desde cero la franja
   // donde se mueve el CPA quedaría aplastada. Las marcas van en números redondos.
   const solid = days.filter((d) => d.cpa != null && !d.weak).map((d) => d.cpa as number);
-  const inRange = reference ? [...solid, reference.value] : solid;
+  const alt = days.filter((d) => d.cpaAlt != null && !d.weak).map((d) => d.cpaAlt as number);
+  const inRange = [...solid, ...alt, ...(reference ? [reference.value] : [])];
   const cpaHi = inRange.length ? Math.max(...inRange) : 1;
   const cpaLo = inRange.length ? Math.min(...inRange) : 0;
   const step = [0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100].find((v) => (cpaHi - cpaLo) / v <= 4) ?? 250;
@@ -975,6 +989,11 @@ export function CpaSpendChart({
   });
   if (run.length) runs.push(run);
   const lastSolid = runs.length ? runs[runs.length - 1].at(-1)! : -1;
+  // La segunda línea usa los mismos días (se corta donde se corta la principal).
+  const altRuns = runs.map((indexes) => indexes.filter((i) => days[i].cpaAlt != null));
+  const lastAlt = lastSolid >= 0 && days[lastSolid].cpaAlt != null ? lastSolid : -1;
+  // Las dos cifras del final no se pisan: la de arriba sube, la de abajo baja.
+  const altBelow = lastAlt >= 0 && (days[lastAlt].cpaAlt as number) <= (days[lastSolid].cpa as number);
   // La etiqueta de la meta va del lado libre de la regla.
   const refBelow =
     reference != null && lastSolid >= 0 && (days[lastSolid].cpa as number) > reference.value;
@@ -1038,6 +1057,31 @@ export function CpaSpendChart({
             </text>
           </g>
         )}
+        {altRuns.map(
+          (indexes) =>
+            indexes.length > 1 && (
+              <polyline
+                key={`alt-${indexes[0]}`}
+                points={indexes.map((i) => `${cx(i)},${yCpa(days[i].cpaAlt as number)}`).join(" ")}
+                fill="none"
+                stroke={altColor}
+                strokeWidth={2}
+                strokeDasharray="5 4"
+                strokeLinejoin="round"
+                strokeLinecap="round"
+              />
+            ),
+        )}
+        {active != null && days[active].cpaAlt != null && !days[active].weak && (
+          <circle
+            cx={cx(active)}
+            cy={yCpa(days[active].cpaAlt as number)}
+            r={4}
+            fill={altColor}
+            stroke="var(--mk-surface)"
+            strokeWidth={2}
+          />
+        )}
         {runs.map(
           (indexes) =>
             indexes.length > 1 && (
@@ -1071,10 +1115,20 @@ export function CpaSpendChart({
           <text
             className={c.label}
             x={cx(lastSolid)}
-            y={yCpa(days[lastSolid].cpa as number) - 10}
+            y={yCpa(days[lastSolid].cpa as number) + (lastAlt >= 0 && !altBelow ? 18 : -10)}
             textAnchor={lastSolid > n - 3 ? "end" : "middle"}
           >
             {cpaFormat(days[lastSolid].cpa as number)}
+          </text>
+        )}
+        {lastAlt >= 0 && active == null && (
+          <text
+            className={c.label}
+            x={cx(lastAlt)}
+            y={yCpa(days[lastAlt].cpaAlt as number) + (altBelow ? 18 : -10)}
+            textAnchor={lastAlt > n - 3 ? "end" : "middle"}
+          >
+            {cpaFormat(days[lastAlt].cpaAlt as number)}
           </text>
         )}
         <text className={c.panelTitle} x={0} y={b0 - 14}>

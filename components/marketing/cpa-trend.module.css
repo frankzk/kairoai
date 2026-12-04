@@ -211,6 +211,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.productName small {
+  text-wrap: pretty;
+}
 .productName small,
 .excessValue small {
   color: var(--mk-muted);

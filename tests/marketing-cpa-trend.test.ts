@@ -69,6 +69,9 @@ describe("tendencia del CPA real por día", () => {
     expect(trend.map((d) => d.date)).toEqual(["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]);
     expect(trend[0]).toMatchObject({ spendUsd: 850, cpa: 8.5, today: false, open: false, enough: true, missing: [] });
     expect(trend[1].cpa).toBe(10);
+    // «CPA con todos los pedidos»: el mismo gasto ÷ los creados (anulados incluidos).
+    expect(trend[0].cpaAll).toBeCloseTo(850 / 120);
+    expect(trend[1].cpaAll).toBeCloseTo(900 / 110);
   });
 
   it("marca hoy, los días abiertos y los días sin datos suficientes", () => {
@@ -96,6 +99,7 @@ describe("tendencia del CPA real por día", () => {
 
 const dia = (date: string, real: number, spendUsd: number, extra: Partial<CpaTrendDay> = {}): CpaTrendDay => ({
   date, created: real, real, meta: spendUsd, tiktok: 0, spendUsd, cpa: real > 0 ? spendUsd / real : null,
+  cpaAll: real > 0 ? spendUsd / real : null,
   today: false, open: false, enough: true, missing: [], ...extra,
 });
 
@@ -104,6 +108,7 @@ describe("lectura: ¿sube por escalar o sin gastar más?", () => {
     const r = readCpaTrend([dia("d1", 100, 800), dia("d2", 100, 900), dia("d3", 100, 950)]);
     expect(r).toMatchObject({ kind: "pocos_dias", available: 3 });
     expect(trendReadingText(r).title).toBe("Todavía sin días suficientes para leer la tendencia");
+    expect(trendReadingText(r).all).toBeNull();
   });
 
   it("no cuenta hoy, ni días sin gasto completo, ni días sin muestra", () => {
@@ -121,6 +126,9 @@ describe("lectura: ¿sube por escalar o sin gastar más?", () => {
     expect(r).toMatchObject({ kind: "sube_con_gasto", window: 3, recentCpa: 10, previousCpa: 8, streakOver: 3 });
     expect(r.cpaChange).toBeCloseTo(0.25);
     expect(r.spendChange).toBeCloseTo(0.5);
+    // La misma comparación con todos los pedidos (aquí creados = reales).
+    expect(r).toMatchObject({ recentCpaAll: 10, previousCpaAll: 8 });
+    expect(trendReadingText(r).all).toMatch(/^CPA con todos los pedidos \(anulados incluidos\): subió 25\s?%\. /);
     expect(trendReadingText(r).title).toMatch(/^El CPA real subió 25\s?% mientras escalabas$/);
   });
 
@@ -147,7 +155,7 @@ describe("lectura: ¿sube por escalar o sin gastar más?", () => {
 });
 
 describe("dónde se va el gasto sobre la meta", () => {
-  const p = (key: string, realOrders: number, spendUsd: number | null) => ({ key, name: key, realOrders, spendUsd, approximate: false });
+  const p = (key: string, realOrders: number, spendUsd: number | null) => ({ key, name: key, realOrders, created: Math.round(realOrders * 1.25), spendUsd, approximate: false });
 
   it("ordena por gasto sobre la meta y dice cuántos concentran el 64 %", () => {
     const r = buildOverspend([
@@ -164,7 +172,9 @@ describe("dónde se va el gasto sobre la meta", () => {
     expect(r.totalExcessUsd).toBe(590);
     expect(r.cut).toBe(1); // 400 ÷ 590 = 68 %
     expect(r.cutShare).toBeCloseTo(400 / 590);
-    expect(r.over[2]).toMatchObject({ key: "f", cpaReal: null, excessUsd: 60 });
+    expect(r.over[2]).toMatchObject({ key: "f", cpaReal: null, cpaAll: null, excessUsd: 60 });
+    // «Con todos los pedidos»: el mismo gasto ÷ los creados (100 reales de 125 creados).
+    expect(r.over[0]).toMatchObject({ created: 125, cpaReal: 12.5, cpaAll: 10 });
     expect(r.within).toBe(1);
     expect(r.unassigned).toBe(1);
     expect(r.pending).toEqual([{ key: "e", name: "e", realOrders: 3, spendUsd: 12, missingOrders: 7, missingSpendUsd: 13.5 }]);

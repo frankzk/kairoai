@@ -84,6 +84,8 @@ export interface CpaTrendDay {
   spendUsd: number | null;
   /** Gasto del día ÷ pedidos reales creados ese día. null sin gasto completo o sin pedidos. */
   cpa: number | null;
+  /** Gasto del día ÷ todos los pedidos creados ese día, anulados incluidos (el «CPA con todos los pedidos» del Resumen). */
+  cpaAll: number | null;
   /** Hoy: el día sigue en curso. */
   today: boolean;
   /** Hoy y los últimos días: todavía pueden anularse pedidos y el CPA puede subir. */
@@ -141,6 +143,7 @@ export function buildCpaTrend(input: {
         tiktok,
         spendUsd,
         cpa: spendUsd != null && day.real > 0 ? spendUsd / day.real : null,
+        cpaAll: spendUsd != null && day.created > 0 ? spendUsd / day.created : null,
         today: day.date === input.today,
         open: day.date >= openFrom,
         enough: enoughToJudge(day.real, spendUsd, t),
@@ -171,6 +174,10 @@ export interface CpaTrendReading {
   previousCpa: number | null;
   /** Cambio del CPA real, reciente contra anterior (0,12 = +12 %). */
   cpaChange: number | null;
+  /** Lo mismo con todos los pedidos creados (anulados incluidos). */
+  recentCpaAll: number | null;
+  previousCpaAll: number | null;
+  cpaAllChange: number | null;
   /** Cambio del gasto diario promedio. */
   spendChange: number | null;
   /** Días comparables seguidos, desde el último, por encima de la meta. */
@@ -198,6 +205,9 @@ export function readCpaTrend(
     recentCpa: null,
     previousCpa: null,
     cpaChange: null,
+    recentCpaAll: null,
+    previousCpaAll: null,
+    cpaAllChange: null,
     spendChange: null,
     streakOver,
   };
@@ -208,7 +218,8 @@ export function readCpaTrend(
   const pooled = (rows: CpaTrendDay[]) => {
     const spend = rows.reduce((n, d) => n + (d.spendUsd as number), 0);
     const real = rows.reduce((n, d) => n + d.real, 0);
-    return { spend, cpa: real > 0 ? spend / real : null };
+    const created = rows.reduce((n, d) => n + d.created, 0);
+    return { spend, cpa: real > 0 ? spend / real : null, cpaAll: created > 0 ? spend / created : null };
   };
   const a = pooled(recent),
     b = pooled(previous);
@@ -226,14 +237,42 @@ export function readCpaTrend(
         : spentMore
           ? "baja_con_gasto"
           : "baja";
-  return { ...base, kind, window, recentCpa: a.cpa, previousCpa: b.cpa, cpaChange, spendChange };
+  return {
+    ...base,
+    kind,
+    window,
+    recentCpa: a.cpa,
+    previousCpa: b.cpa,
+    cpaChange,
+    recentCpaAll: a.cpaAll,
+    previousCpaAll: b.cpaAll,
+    cpaAllChange: a.cpaAll != null && b.cpaAll != null && b.cpaAll > 0 ? a.cpaAll / b.cpaAll - 1 : null,
+    spendChange,
+  };
 }
 
 /** La lectura en una oración y qué mirar después. Sin jerga. */
 export function trendReadingText(
   reading: CpaTrendReading,
   t: MarketingTargets = MARKETING_TARGETS,
-): { title: string; detail: string } {
+): { title: string; detail: string; all: string | null } {
+  return { ...realReadingText(reading, t), all: allOrdersText(reading, t) };
+}
+
+/** La misma comparación con todos los pedidos creados (anulados incluidos). */
+function allOrdersText(reading: CpaTrendReading, t: MarketingTargets): string | null {
+  if (reading.recentCpaAll == null || reading.previousCpaAll == null || reading.cpaAllChange == null) return null;
+  const dias = `${reading.window} ${reading.window === 1 ? "día" : "días"}`;
+  const cambio =
+    Math.abs(reading.cpaAllChange) < t.trendCpaStable
+      ? "se mantiene"
+      : reading.cpaAllChange > 0
+        ? `subió ${pct(reading.cpaAllChange)}`
+        : `bajó ${pct(reading.cpaAllChange)}`;
+  return `CPA con todos los pedidos (anulados incluidos): ${cambio}. ${usd(reading.recentCpaAll)} en los últimos ${dias}, ${usd(reading.previousCpaAll)} en los ${dias} anteriores.`;
+}
+
+function realReadingText(reading: CpaTrendReading, t: MarketingTargets): { title: string; detail: string } {
   if (reading.kind === "pocos_dias")
     return {
       title: "Todavía sin días suficientes para leer la tendencia",
@@ -278,9 +317,13 @@ export interface OverspendRow {
   key: string;
   name: string;
   realOrders: number;
+  /** Todos los pedidos creados del producto, anulados incluidos. */
+  created: number;
   spendUsd: number;
   /** null = gasto sin pedidos reales. */
   cpaReal: number | null;
+  /** Gasto ÷ todos los pedidos creados; null sin pedidos. */
+  cpaAll: number | null;
   /** Gasto por encima de lo que costarían esos pedidos a la meta. */
   excessUsd: number;
   /** Parte del gasto sobre la meta de todos los productos (0–1). */
@@ -319,7 +362,7 @@ export interface OverspendReport {
  * lista: va a "todavía sin datos suficientes".
  */
 export function buildOverspend(
-  products: Array<Pick<ProductHighlight, "key" | "name" | "realOrders" | "spendUsd" | "approximate">>,
+  products: Array<Pick<ProductHighlight, "key" | "name" | "realOrders" | "created" | "spendUsd" | "approximate">>,
   t: MarketingTargets = MARKETING_TARGETS,
 ): OverspendReport {
   const over: OverspendRow[] = [];
@@ -353,8 +396,10 @@ export function buildOverspend(
       key: p.key,
       name: p.name,
       realOrders: p.realOrders,
+      created: Math.max(p.created, p.realOrders),
       spendUsd: p.spendUsd,
       cpaReal: p.realOrders > 0 ? p.spendUsd / p.realOrders : null,
+      cpaAll: Math.max(p.created, p.realOrders) > 0 ? p.spendUsd / Math.max(p.created, p.realOrders) : null,
       excessUsd,
       share: 0,
       approximate: p.approximate,

@@ -861,7 +861,7 @@ function ProductList({
       <li className={rs.productHead} aria-hidden="true">
         <span>Producto</span>
         <span>Pedidos reales</span>
-        <span>CPA real</span>
+        <span>CPA real · con todos</span>
         <span>Stock</span>
         <span />
       </li>
@@ -895,6 +895,12 @@ function ProductList({
             >
               <small className={rs.cellLabel}>CPA real</small>
               {cpaText}
+              {!loading && p.spendUsd != null && p.created > 0 && (
+                <small className={rs.cellSub}>
+                  con todos {p.approximate ? "≈ " : ""}
+                  {usd(p.spendUsd / p.created)}
+                </small>
+              )}
             </span>
             <span
               className={rs.cell}
