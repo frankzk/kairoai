@@ -60,16 +60,30 @@ export function mcpClaims(stores: readonly string[], nowS = Math.floor(Date.now(
   };
 }
 
+const origenDe = (value: string | undefined): string | null => {
+  const raw = (value ?? "").trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : null;
+  } catch {
+    return null;
+  }
+};
+
 /**
  * Dónde está Kairo para leerse a sí mismo. Sale SOLO de la configuración del
  * despliegue, nunca de la petición: la sesión de servicio no puede acabar en
  * otro servidor por un encabezado Host manipulado.
+ *
+ * En producción, la dirección pública configurada (NEXT_PUBLIC_APP_URL, la
+ * misma a la que llegan los webhooks) o el dominio de producción de Vercel. En
+ * una vista previa, la del propio despliegue. En local, este mismo proceso.
  */
 export function mcpBaseUrl(env: Record<string, string | undefined>): string {
-  const host =
-    env.VERCEL_ENV === "production" && env.VERCEL_PROJECT_PRODUCTION_URL
-      ? env.VERCEL_PROJECT_PRODUCTION_URL
-      : env.VERCEL_URL;
-  if (host) return `https://${host.replace(/^https?:\/\//, "").replace(/\/+$/, "")}`;
-  return `http://127.0.0.1:${env.PORT || "3000"}`;
+  if (env.VERCEL_ENV === "production") {
+    const publica = origenDe(env.NEXT_PUBLIC_APP_URL) ?? origenDe(env.VERCEL_PROJECT_PRODUCTION_URL);
+    if (publica) return publica;
+  }
+  return origenDe(env.VERCEL_URL) ?? `http://127.0.0.1:${env.PORT || "3000"}`;
 }

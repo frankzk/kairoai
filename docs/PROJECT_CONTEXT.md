@@ -1654,7 +1654,8 @@ JSON-RPC 2.0 y respuesta JSON, sin sesiones ni streaming (`GET` responde 405).
   una sesión de servicio firmada (id `-1`, permiso `marketing`, 5 minutos) que
   nunca sale del servidor. El middleware le deja pasar solo `GET` a esas seis
   rutas; cualquier otra ruta o método responde 403. La dirección a la que se lee
-  sale de `VERCEL_PROJECT_PRODUCTION_URL` / `VERCEL_URL`, nunca de la petición.
+  sale de la configuración (`NEXT_PUBLIC_APP_URL` o `VERCEL_PROJECT_PRODUCTION_URL`
+  en producción, `VERCEL_URL` en una vista previa), nunca de la petición.
   Lo leído se guarda 2 minutos por instancia.
 - **Reglas:** el conector no escribe en Kairo, Meta ni iComfly. Una herramienta
   nueva debe ser de lectura y devolver solo agregados; si necesita otra ruta, se

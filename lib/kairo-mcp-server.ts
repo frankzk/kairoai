@@ -41,6 +41,7 @@ export function marketingReader(
   const base = opts.base ?? mcpBaseUrl(process.env);
   const fetchImpl = opts.fetchImpl ?? fetch;
   const now = opts.now ?? Date.now;
+  const bypass = (process.env.VERCEL_AUTOMATION_BYPASS_SECRET ?? "").trim();
   return (path) => {
     const url = new URL(path, base);
     if (url.origin !== new URL(base).origin || !mcpPuedeLeer(url.pathname, "GET"))
@@ -54,7 +55,12 @@ export function marketingReader(
       const cookie = await sesionDeServicio(stores, Math.floor(now() / 1000));
       const res = await fetchImpl(url, {
         method: "GET",
-        headers: { cookie: `${SESSION_COOKIE}=${cookie}`, accept: "application/json" },
+        headers: {
+          cookie: `${SESSION_COOKIE}=${cookie}`,
+          accept: "application/json",
+          // Vista previa con Vercel Authentication: sin esto, Vercel corta la lectura antes de llegar a Kairo.
+          ...(bypass ? { "x-vercel-protection-bypass": bypass } : {}),
+        },
         cache: "no-store",
         redirect: "error",
         signal: AbortSignal.timeout(READ_TIMEOUT_MS),

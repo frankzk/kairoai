@@ -347,14 +347,21 @@ describe("acceso de la sesión de servicio", () => {
   });
 
   it("se lee a sí mismo por la dirección del despliegue, nunca por la de la petición", () => {
-    expect(mcpBaseUrl({ VERCEL_ENV: "production", VERCEL_PROJECT_PRODUCTION_URL: "kairo.example", VERCEL_URL: "x.vercel.app" })).toBe(
+    const vercel = { VERCEL_PROJECT_PRODUCTION_URL: "kairo.example", VERCEL_URL: "x.vercel.app" };
+    // Producción: la dirección pública configurada; sin ella, el dominio de producción.
+    expect(mcpBaseUrl({ ...vercel, VERCEL_ENV: "production", NEXT_PUBLIC_APP_URL: "https://app.kairo.example/" })).toBe(
+      "https://app.kairo.example",
+    );
+    expect(mcpBaseUrl({ ...vercel, VERCEL_ENV: "production" })).toBe("https://kairo.example");
+    expect(mcpBaseUrl({ ...vercel, VERCEL_ENV: "production", NEXT_PUBLIC_APP_URL: "no es una url" })).toBe(
       "https://kairo.example",
     );
-    expect(mcpBaseUrl({ VERCEL_ENV: "preview", VERCEL_PROJECT_PRODUCTION_URL: "kairo.example", VERCEL_URL: "x.vercel.app" })).toBe(
+    // Vista previa: el propio despliegue, aunque la dirección pública apunte a producción.
+    expect(mcpBaseUrl({ ...vercel, VERCEL_ENV: "preview", NEXT_PUBLIC_APP_URL: "https://app.kairo.example" })).toBe(
       "https://x.vercel.app",
     );
     expect(mcpBaseUrl({})).toBe("http://127.0.0.1:3000");
-    expect(mcpBaseUrl({ PORT: "4000" })).toBe("http://127.0.0.1:4000");
+    expect(mcpBaseUrl({ PORT: "4000", NEXT_PUBLIC_APP_URL: "https://app.kairo.example" })).toBe("http://127.0.0.1:4000");
   });
 });
 
