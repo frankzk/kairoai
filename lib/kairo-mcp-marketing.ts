@@ -1,0 +1,529 @@
+// Herramientas del conector MCP de Kairo: Marketing, solo lectura (04/12/2026).
+//
+// Cada herramienta lee las MISMAS rutas que la pantalla de Marketing
+// (/api/marketing/summary, sources, control, settings, changes,
+// charlie-settings) y arma las cifras con las mismas funciones puras, así el
+// asistente ve los números que ve el dueño. `MarketingReader` es quien trae
+// cada ruta (en producción, con una sesión de servicio de solo Marketing; en
+// las pruebas, datos fijos).
+//
+// Nada de aquí escribe. Solo agregados: ningún nombre, teléfono ni pedido.
+import type { MarketingSummary } from "./marketing";
+import { buildActionQueue } from "./marketing-action-queue";
+import { buildCampaignActionRows, type CampaignActionRow, type Window } from "./marketing-actions";
+import type { UsdRate } from "./marketing-charlie-types";
+import {
+  buildCpaTrend,
+  buildOverspend,
+  readCpaTrend,
+  trendReadingText,
+} from "./marketing-cpa-trend";
+import { marketingDate, marketingPeriod, periodQuery, shiftDate, type MarketingPeriod } from "./marketing-dates";
+import { buildCampaignDecisions, decisionChanges, DECISION_RULES } from "./marketing-decisions";
+import { buildMarketingIntelligence } from "./marketing-intelligence";
+import { periodGoals } from "./marketing-period-goals";
+import { cpaByBasis, cpaOrderBases, realCpa } from "./marketing-real-cpa";
+import type { MarketingControl } from "./marketing-real-orders";
+import { buildProductHighlights, dailyRealSeries } from "./marketing-resumen";
+import type { MarketingSettings } from "./marketing-settings-types";
+import type { ManualCampaignChange, MarketingSources } from "./marketing-source-types";
+import { summaryClockZones } from "./marketing-stores";
+import { MARKETING_TARGETS as t } from "./marketing-targets";
+import { reportChannel } from "./marketing-team-report";
+import { asUsd } from "./marketing-usd-rate";
+import { McpToolError, type McpTool } from "./kairo-mcp";
+
+/** Trae el JSON de una ruta interna de Marketing (solo GET). */
+export type MarketingReader = (path: string) => Promise<unknown>;
+
+export interface McpStore {
+  code: string;
+  label: string;
+  country: string;
+  currency: string;
+  timezone: string;
+}
+
+export interface McpContext {
+  stores: McpStore[];
+  read: MarketingReader;
+  now?: Date;
+}
+
+const r2 = (value: number | null | undefined) =>
+  value == null || !Number.isFinite(value) ? null : Math.round(value * 100) / 100;
+const r1 = (value: number | null | undefined) =>
+  value == null || !Number.isFinite(value) ? null : Math.round(value * 10) / 10;
+const pct = (value: number | null | undefined) =>
+  value == null || !Number.isFinite(value) ? null : Math.round(value * 1000) / 10;
+
+const FECHA = /^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
+function storeOf(args: Record<string, unknown>, ctx: McpContext): McpStore {
+  const pedida = typeof args.tienda === "string" ? args.tienda.trim().toLowerCase() : "";
+  if (!pedida && ctx.stores.length === 1) return ctx.stores[0];
+  const store = ctx.stores.find((s) => s.code === pedida);
+  if (!store)
+    throw new McpToolError(
+      `Indica la tienda: ${ctx.stores.map((s) => `"${s.code}" (${s.label})`).join(", ")}.`,
+    );
+  return store;
+}
+
+/** Período pedido; por defecto, el mes en curso hasta hoy. Máximo 93 días, sin fechas futuras. */
+function periodOf(args: Record<string, unknown>, today: string): MarketingPeriod {
+  const desde = typeof args.desde === "string" && args.desde ? args.desde : `${today.slice(0, 8)}01`;
+  const hasta = typeof args.hasta === "string" && args.hasta ? args.hasta : today;
+  if (!FECHA.test(desde) || !FECHA.test(hasta))
+    throw new McpToolError("Las fechas van como AAAA-MM-DD (por ejemplo, 2026-12-01).");
+  if (hasta > today) throw new McpToolError(`«hasta» no puede ser futuro (hoy es ${today}).`);
+  const period = desde <= hasta ? marketingPeriod(desde, hasta) : null;
+  if (!period) throw new McpToolError("El rango debe tener entre 1 y 93 días, con «desde» antes de «hasta».");
+  return period;
+}
+
+const windowPeriod = (today: string) => marketingPeriod(shiftDate(today, -13), today)!;
+
+async function fx(ctx: McpContext, store: McpStore): Promise<UsdRate | null> {
+  const settings = (await ctx.read(`/api/marketing/charlie-settings?store=${store.code}`).catch(() => null)) as {
+    fx?: UsdRate | null;
+  } | null;
+  return settings?.fx ?? null;
+}
+const summaryOf = (ctx: McpContext, store: McpStore, period: MarketingPeriod) =>
+  ctx.read(`/api/marketing/summary?${periodQuery(period, store.code)}`) as Promise<MarketingSummary>;
+const sourcesOf = (ctx: McpContext, store: McpStore, period: MarketingPeriod, scope: "basic" | "actions") =>
+  ctx.read(`/api/marketing/sources?${periodQuery(period, store.code)}&scope=${scope}`) as Promise<MarketingSources>;
+const controlOf = (ctx: McpContext, store: McpStore, period: MarketingPeriod) =>
+  ctx.read(`/api/marketing/control?${periodQuery(period, store.code)}`) as Promise<MarketingControl>;
+const settingsOf = (ctx: McpContext, store: McpStore) =>
+  ctx.read(`/api/marketing/settings?store=${store.code}`).catch(() => null) as Promise<MarketingSettings | null>;
+
+const sourceState = (sources: MarketingSources, platform: "meta" | "tiktok") => {
+  const source = sources[platform];
+  if (source.status === "ready" && source.notConnected) return "no_conectado";
+  return source.status === "ready" ? "ok" : source.status === "pending" ? "pendiente" : "sin_datos";
+};
+
+/** ¿Gasto y pedidos medidos con el mismo calendario? Si no, las cifras son orientativas (≈). */
+function alignedOf(data: MarketingSummary, sources: MarketingSources): boolean {
+  const zones = summaryClockZones(data);
+  return (
+    !sources.meta.data?.unavailable?.length &&
+    (["meta", "tiktok"] as const).every(
+      (p) => sources[p].status === "ready" && (sources[p].data?.accounts ?? []).every((a) => zones.has(a.timezone)),
+    )
+  );
+}
+
+const DEFINICIONES = {
+  pedidos_creados: "Pedidos creados en el período (día de Costa Rica), sin los «Testeos».",
+  pedidos_reales: "Creados menos anulados, con el estado de hoy. Los últimos 2 días todavía pueden bajar.",
+  gasto: "Gasto en pauta de Meta + TikTok, en USD. TikTok llega con un día de atraso.",
+  cpa_real: "Gasto ÷ pedidos reales. Es combinado: todo el gasto contra todos los pedidos reales de la tienda.",
+  cpa_con_todos_los_pedidos: "Gasto ÷ pedidos creados, anulados incluidos. Siempre es el más bajo.",
+  cpa_por_entregado: "Gasto ÷ pedidos entregados a hoy. Baja a medida que se entregan los abiertos.",
+  por_campana: "Los pedidos con UTM van a su campaña; el resto se reparte por producto según el gasto del día. Por eso es una estimación (aproximado = true).",
+  no_es: "No es el CPA del píxel de Meta: no usa las compras que reporta la plataforma.",
+};
+
+const windowOut = (w: Window) => ({
+  gasto_usd: r2(w.spendUsd),
+  pedidos_reales: r1(w.real),
+  pedidos_creados: r1(w.created),
+  cpa_real: r2(w.cpaReal),
+  cpa_con_todos_los_pedidos: r2(w.cpaAll),
+  compras_pixel: w.pixel,
+  cpa_pixel: r2(w.cpaPixel),
+  parcial: w.partial,
+});
+
+const TIENDA = {
+  type: "string",
+  description: "Código de la tienda (ver kairo_tiendas), por ejemplo \"mireva-cr\".",
+};
+const PERIODO = {
+  desde: { type: "string", description: "Primer día, AAAA-MM-DD. Por defecto, el día 1 del mes en curso." },
+  hasta: { type: "string", description: "Último día, AAAA-MM-DD. Por defecto, hoy. Máximo 93 días." },
+};
+
+export const MARKETING_TOOLS: McpTool<McpContext>[] = [
+  {
+    name: "kairo_tiendas",
+    title: "Tiendas, metas y definiciones",
+    description:
+      "Lista las tiendas disponibles en este conector, las metas de Marketing (CPA, pedidos y gasto por día) y cómo se calcula cada cifra. Úsala primero.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    run: async (_args, ctx) => ({
+      hoy: marketingDate(ctx.now),
+      zona_horaria_de_los_pedidos: "America/Costa_Rica",
+      tiendas: ctx.stores.map((s) => ({
+        tienda: s.code,
+        nombre: s.label,
+        pais: s.country,
+        moneda_de_venta: s.currency,
+      })),
+      metas: {
+        cpa_real_usd: t.cpaUsd,
+        pedidos_reales_por_dia: t.dailyOrders,
+        gasto_por_dia_usd: t.dailySpendUsd,
+        nota: "Las metas son las de Mireva Costa Rica; se usan igual en las demás tiendas.",
+      },
+      reglas_de_decision: {
+        escalar: `CPA real de 3 días ≤ USD ${DECISION_RULES.targetCpaUsd} con ${DECISION_RULES.scaleMinRealOrders} o más pedidos reales`,
+        bajar: `CPA real de 3 días sobre USD ${DECISION_RULES.targetCpaUsd} y hasta USD ${DECISION_RULES.lowerMaxCpaUsd}`,
+        apagar: `CPA real de 3 días sobre USD ${DECISION_RULES.lowerMaxCpaUsd}, o USD ${DECISION_RULES.killNoOrdersSpendUsd} o más de gasto sin pedidos reales`,
+        muestra_minima: `Un día o un producto se evalúa con ${t.evalMinRealOrders} o más pedidos reales, o con USD ${t.evalSpendMultiple * t.cpaUsd} de gasto`,
+      },
+      definiciones: DEFINICIONES,
+    }),
+  },
+  {
+    name: "marketing_resumen",
+    title: "Resumen del período",
+    description:
+      "Pedidos creados, reales, anulados y entregados; gasto en Meta y TikTok; CPA real, CPA con todos los pedidos y CPA por entregado; avance contra las metas y pedidos por día. Es la tarjeta «¿Llegamos a la meta?» de Kairo.",
+    inputSchema: {
+      type: "object",
+      properties: { tienda: TIENDA, ...PERIODO },
+      additionalProperties: false,
+    },
+    run: async (args, ctx) => {
+      const today = marketingDate(ctx.now);
+      const store = storeOf(args, ctx);
+      const period = periodOf(args, today);
+      const [data, sources, rate] = await Promise.all([
+        summaryOf(ctx, store, period),
+        sourcesOf(ctx, store, period, "basic"),
+        fx(ctx, store),
+      ]);
+      const meta = reportChannel(sources, "meta", rate),
+        tiktok = reportChannel(sources, "tiktok", rate);
+      const spend = meta.spend != null && tiktok.spend != null ? meta.spend + tiktok.spend : null;
+      const cpa = realCpa(spend, data.totals.generated, data.totals.annulled);
+      const bases = cpaOrderBases(data.totals);
+      const otros = cpaByBasis(spend, bases);
+      const goals = periodGoals({ period: data.period, today, realOrders: cpa.real, spendUsd: spend, cpaReal: cpa.cpaReal });
+      const aligned = alignedOf(data, sources);
+      const pixel = meta.purchases ?? meta.conversions;
+      return {
+        tienda: store.code,
+        periodo: { desde: period.from, hasta: period.to, dias: period.days, incluye_hoy: goals.includesToday },
+        pedidos: {
+          creados: bases.created,
+          reales: bases.real,
+          anulados: bases.created - bases.real,
+          entregados: bases.delivered,
+          aun_sin_cerrar: bases.open,
+        },
+        gasto_usd: { meta: r2(meta.spend), tiktok: r2(tiktok.spend), total: r2(spend) },
+        cpa_usd: {
+          real: r2(cpa.cpaReal),
+          con_todos_los_pedidos: r2(otros.all),
+          por_entregado: r2(otros.delivered),
+          pixel_de_meta: r2(meta.spend != null && pixel ? meta.spend / pixel : null),
+        },
+        metas: {
+          cpa_real_usd: t.cpaUsd,
+          cpa_sobre_la_meta: goals.cpa.over,
+          pedidos_reales_meta: goals.orders.goal,
+          pedidos_reales_avance_pct: pct(goals.orders.progress),
+          gasto_meta_usd: goals.spend.goal,
+          gasto_avance_pct: pct(goals.spend.progress),
+        },
+        aproximado: !aligned,
+        nota_aproximado: aligned
+          ? null
+          : "Alguna cuenta publicitaria usa otra zona horaria o Meta no devolvió una cuenta: el CPA es orientativo.",
+        fuentes: { meta: sourceState(sources, "meta"), tiktok: sourceState(sources, "tiktok") },
+        por_dia: dailyRealSeries(data.daily, today).map((d) => ({
+          fecha: d.date,
+          creados: d.created,
+          reales: d.real,
+          en_curso: d.inProgress,
+        })),
+      };
+    },
+  },
+  {
+    name: "marketing_tendencia_cpa",
+    title: "Tendencia del CPA por día (14 días)",
+    description:
+      "CPA real y CPA con todos los pedidos de cada uno de los últimos 14 días, con el gasto del día en Meta y TikTok, y una lectura: si el CPA sube o baja y si viene con más gasto (escalar) o sin gastar más.",
+    inputSchema: { type: "object", properties: { tienda: TIENDA }, additionalProperties: false },
+    run: async (args, ctx) => {
+      const today = marketingDate(ctx.now);
+      const store = storeOf(args, ctx);
+      const window = windowPeriod(today);
+      const [control, sources, rate] = await Promise.all([
+        controlOf(ctx, store, window),
+        sourcesOf(ctx, store, window, "actions"),
+        fx(ctx, store),
+      ]);
+      const days = buildCpaTrend({ days: control.days, sources, fx: rate, today });
+      const reading = readCpaTrend(days);
+      const text = trendReadingText(reading);
+      return {
+        tienda: store.code,
+        meta_cpa_real_usd: t.cpaUsd,
+        lectura: {
+          titulo: text.title,
+          detalle: text.detail,
+          con_todos_los_pedidos: text.all,
+          dias_seguidos_sobre_la_meta: reading.streakOver,
+          cambio_cpa_real_pct: pct(reading.cpaChange),
+          cambio_cpa_con_todos_pct: pct(reading.cpaAllChange),
+          cambio_gasto_diario_pct: pct(reading.spendChange),
+        },
+        por_dia: days.map((d) => ({
+          fecha: d.date,
+          pedidos_creados: d.created,
+          pedidos_reales: d.real,
+          gasto_meta_usd: r2(d.meta),
+          gasto_tiktok_usd: r2(d.tiktok),
+          gasto_total_usd: r2(d.spendUsd),
+          cpa_real: r2(d.cpa),
+          cpa_con_todos_los_pedidos: r2(d.cpaAll),
+          hoy_en_curso: d.today,
+          dia_abierto: d.open,
+          datos_suficientes: d.enough,
+          falta_gasto_de: d.missing,
+        })),
+        notas: [
+          "dia_abierto = todavía pueden anularse pedidos: el CPA real de ese día puede subir.",
+          "datos_suficientes = false: no evalúes ese día (pocos pedidos y poco gasto).",
+          "Sin el gasto de una plataforma no hay CPA ese día (null), para no mostrar uno más bajo de lo real.",
+        ],
+      };
+    },
+  },
+  {
+    name: "marketing_productos",
+    title: "CPA y stock por producto",
+    description:
+      "Por producto del período: pedidos reales y creados, gasto de sus campañas, CPA real, CPA con todos los pedidos, cobertura de stock y si conviene empujar o frenar. Incluye qué productos concentran el gasto por encima de la meta y cuáles todavía no tienen datos suficientes.",
+    inputSchema: {
+      type: "object",
+      properties: { tienda: TIENDA, ...PERIODO },
+      additionalProperties: false,
+    },
+    run: async (args, ctx) => {
+      const today = marketingDate(ctx.now);
+      const store = storeOf(args, ctx);
+      const period = periodOf(args, today);
+      const [data, sources, settings, rate] = await Promise.all([
+        summaryOf(ctx, store, period),
+        sourcesOf(ctx, store, period, "basic"),
+        settingsOf(ctx, store),
+        fx(ctx, store),
+      ]);
+      const model = buildMarketingIntelligence(data, sources, settings);
+      const products = buildProductHighlights({
+        summary: data,
+        campaigns: model.campaigns,
+        stock: sources.shiphero.status === "ready" ? (sources.shiphero.data?.stock ?? null) : null,
+        fx: rate,
+        settingsReady: Boolean(settings),
+        aligned: alignedOf(data, sources),
+        limit: 500,
+      });
+      const overspend = buildOverspend(products);
+      return {
+        tienda: store.code,
+        periodo: { desde: period.from, hasta: period.to, dias: period.days },
+        meta_cpa_real_usd: t.cpaUsd,
+        campanas_sin_producto_asignado: model.unmapped,
+        productos: products.map((p) => ({
+          producto: p.name,
+          pedidos_reales: p.realOrders,
+          pedidos_creados: p.created,
+          gasto_usd: r2(p.spendUsd),
+          cpa_real: p.cpaReal != null && Number.isFinite(p.cpaReal) ? r2(p.cpaReal) : null,
+          cpa_con_todos_los_pedidos: r2(p.spendUsd != null && p.created > 0 ? p.spendUsd / p.created : null),
+          nota_cpa:
+            p.cpaReal != null && !Number.isFinite(p.cpaReal) ? "Gasto sin pedidos reales" : p.cpaNote,
+          aproximado: p.approximate,
+          etiqueta: p.tag,
+          motivo: p.reason,
+          stock: { unidades: p.coverage.available, dias_de_cobertura: r1(p.coverage.days), estado: p.coverage.label },
+        })),
+        gasto_sobre_la_meta: {
+          total_usd: overspend.totalExcessUsd,
+          explicacion: "gasto − meta × pedidos reales, solo productos con datos suficientes",
+          concentracion: overspend.over.length
+            ? `${overspend.cut} producto(s) concentran el ${pct(overspend.cutShare)} % del gasto sobre la meta`
+            : "Ningún producto con datos suficientes gasta por encima de la meta",
+          productos: overspend.over.map((row) => ({
+            producto: row.name,
+            exceso_usd: row.excessUsd,
+            parte_pct: pct(row.share),
+            cpa_real: r2(row.cpaReal),
+            cpa_con_todos_los_pedidos: r2(row.cpaAll),
+          })),
+          dentro_de_la_meta: overspend.within,
+          sin_datos_suficientes: overspend.pending.map((p) => ({
+            producto: p.name,
+            pedidos_reales: p.realOrders,
+            gasto_usd: p.spendUsd,
+            le_faltan_pedidos: p.missingOrders,
+            o_le_falta_gasto_usd: p.missingSpendUsd,
+          })),
+          sin_campana_asignada: overspend.unassigned,
+        },
+      };
+    },
+  },
+  {
+    name: "marketing_campanas",
+    title: "Campañas: gasto, CPA y qué hacer",
+    description:
+      "Cada campaña de Meta y TikTok con su producto, presupuesto diario y, para hoy, ayer, 3 días y 7 días: gasto, pedidos reales y creados estimados, CPA real, CPA con todos los pedidos y CPA del píxel. Incluye la decisión de Kairo con las reglas de 3 días (escalar, bajar, apagar, en aprendizaje, mantener) y su porqué.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tienda: TIENDA,
+        solo_con_gasto: {
+          type: "boolean",
+          description: "true (por defecto): solo campañas con gasto en los últimos 7 días.",
+        },
+        plataforma: { type: "string", enum: ["meta", "tiktok"], description: "Solo una plataforma. Por defecto, las dos." },
+        limite: {
+          type: "integer",
+          minimum: 1,
+          maximum: 300,
+          description: "Cuántas campañas devolver, ordenadas por gasto de 3 días. Por defecto 80.",
+        },
+      },
+      additionalProperties: false,
+    },
+    run: async (args, ctx) => {
+      const today = marketingDate(ctx.now);
+      const store = storeOf(args, ctx);
+      const window = windowPeriod(today);
+      const [data, sources, control, settings, changes, rate] = await Promise.all([
+        summaryOf(ctx, store, window),
+        sourcesOf(ctx, store, window, "actions"),
+        controlOf(ctx, store, window),
+        settingsOf(ctx, store),
+        ctx.read(`/api/marketing/changes?store=${store.code}&days=30`).catch(() => null) as Promise<{
+          changes?: ManualCampaignChange[];
+        } | null>,
+        fx(ctx, store),
+      ]);
+      const manual = changes?.changes ?? [];
+      const built = buildCampaignActionRows({
+        summary: data,
+        sources,
+        control,
+        settings,
+        manualChanges: manual,
+        fx: rate,
+        now: new Date(control.generatedAt),
+      });
+      const rows: CampaignActionRow[] = [...built.meta, ...built.tiktok];
+      const decisions = buildCampaignDecisions({
+        rows,
+        changes: decisionChanges(sources.meta.data?.accounts ?? [], manual),
+        now: new Date(control.generatedAt),
+      });
+      const queue = new Map(buildActionQueue({ campaigns: decisions, creatives: null }).map((i) => [i.key, i]));
+      const byKey = new Map(decisions.map((d) => [d.key, d]));
+      const soloConGasto = args.solo_con_gasto !== false;
+      const plataforma = args.plataforma === "meta" || args.plataforma === "tiktok" ? args.plataforma : null;
+      const pedido = Number(args.limite);
+      const limite = Number.isInteger(pedido) && pedido >= 1 ? Math.min(pedido, 300) : 80;
+      const visibles = rows
+        .filter((row) => !plataforma || row.platform === plataforma)
+        .filter((row) => !soloConGasto || (row.days7.spendUsd ?? 0) > 0 || (row.today.spendUsd ?? 0) > 0)
+        .sort((a, b) => (b.days3.spendUsd ?? 0) - (a.days3.spendUsd ?? 0));
+      return {
+        tienda: store.code,
+        calculado: control.generatedAt,
+        ventana: { desde: window.from, hasta: window.to },
+        campanas_totales: rows.length,
+        campanas_que_cumplen_el_filtro: visibles.length,
+        campanas: visibles.slice(0, limite).map((row) => {
+            const d = byKey.get(row.key);
+            const q = queue.get(row.key);
+            return {
+              campana: row.name,
+              plataforma: row.platform,
+              cuenta: row.accountLabel,
+              tipo: row.type,
+              estado: row.status,
+              producto: row.product?.name ?? null,
+              presupuesto_diario: row.dailyBudget,
+              moneda_del_presupuesto: row.currency,
+              presupuesto_diario_usd: r2(asUsd(row.dailyBudget, row.currency, rate)),
+              datos_de_gasto_hasta: row.dataThrough,
+              decision: d
+                ? {
+                    accion: d.action,
+                    etiqueta: d.label,
+                    porque: q?.why ?? d.detail,
+                    presupuesto_sugerido: d.suggestedBudget,
+                    aviso_de_hoy: d.todayAlert,
+                    aproximado: d.approximate,
+                  }
+                : null,
+              hoy: windowOut(row.today),
+              ayer: windowOut(row.yesterday),
+              ultimos_3_dias: windowOut(row.days3),
+              ultimos_7_dias: windowOut(row.days7),
+            };
+        }),
+        notas: [...built.notes, DEFINICIONES.por_campana],
+        fuentes: {
+          meta: built.unavailable.meta ?? "ok",
+          tiktok: built.unavailable.tiktok ?? sourceState(sources, "tiktok"),
+        },
+      };
+    },
+  },
+  {
+    name: "marketing_gasto_por_cuenta",
+    title: "Gasto por cuenta publicitaria",
+    description:
+      "Gasto del período por cuenta de Meta y de TikTok, en la moneda de la cuenta y en USD, con cuántas campañas tuvieron gasto.",
+    inputSchema: {
+      type: "object",
+      properties: { tienda: TIENDA, ...PERIODO },
+      additionalProperties: false,
+    },
+    run: async (args, ctx) => {
+      const today = marketingDate(ctx.now);
+      const store = storeOf(args, ctx);
+      const period = periodOf(args, today);
+      const [sources, rate] = await Promise.all([sourcesOf(ctx, store, period, "basic"), fx(ctx, store)]);
+      const cuentas = (["meta", "tiktok"] as const).flatMap((platform) =>
+        sources[platform].status === "ready"
+          ? (sources[platform].data?.accounts ?? []).map((account) => {
+              const gasto = account.campaigns.reduce((n, c) => n + c.spend, 0);
+              return {
+                plataforma: platform,
+                cuenta: account.accountName || account.accountId,
+                id: account.accountId,
+                moneda: account.currency,
+                zona_horaria: account.timezone,
+                gasto: r2(gasto),
+                gasto_usd: r2(asUsd(gasto, account.currency, rate)),
+                campanas: account.campaigns.length,
+                campanas_con_gasto: account.campaigns.filter((c) => c.spend > 0).length,
+              };
+            })
+          : [],
+      );
+      const total = cuentas.every((c) => c.gasto_usd != null)
+        ? r2(cuentas.reduce((n, c) => n + (c.gasto_usd as number), 0))
+        : null;
+      return {
+        tienda: store.code,
+        periodo: { desde: period.from, hasta: period.to, dias: period.days },
+        gasto_total_usd: total,
+        cuentas: cuentas.sort((a, b) => (b.gasto_usd ?? 0) - (a.gasto_usd ?? 0)),
+        cuentas_de_meta_sin_respuesta: (sources.meta.data?.unavailable ?? []).length,
+        fuentes: { meta: sourceState(sources, "meta"), tiktok: sourceState(sources, "tiktok") },
+      };
+    },
+  },
+];

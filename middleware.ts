@@ -4,6 +4,7 @@ import { cronAccessAllowed, wooCronAccessAllowed } from "@/lib/cron-auth";
 import { cumple, esEstatico, exigenciaDe, inicioDe, permisosParaCronManual } from "@/lib/permisos";
 import { aplicarEstado, consultarEstado } from "@/lib/sesion-revalidar";
 import { COOKIE_YO, yoACookie } from "@/lib/sesion-cliente";
+import { MCP_USER_ID, mcpPuedeLeer } from "@/lib/kairo-mcp-acceso";
 
 // LA PUERTA. Cada pedido a la app pasa por aca:
 //   1. Que exige la ruta (lib/permisos.ts): publico, cron, sesion o permiso.
@@ -63,6 +64,8 @@ async function sesionVigente(req: NextRequest): Promise<{ claims: SesionClaims |
   if (!firmada) return { claims: null, habiaCookie: Boolean(cookie) };
   // El admin de la contraseña compartida no tiene fila: vale lo firmado.
   if (firmada.u === 0) return { claims: firmada, habiaCookie: true };
+  // La sesion de servicio del conector MCP tampoco tiene fila (lib/kairo-mcp-acceso.ts).
+  if (firmada.u === MCP_USER_ID) return { claims: firmada, habiaCookie: true };
   return {
     claims: aplicarEstado(firmada, await consultarEstado(firmada.u, Date.now(), fetch, firmada.sv)),
     habiaCookie: true,
@@ -84,6 +87,14 @@ export async function middleware(req: NextRequest) {
   }
 
   const { claims, habiaCookie } = await sesionVigente(req);
+
+  // El conector MCP solo LEE Marketing: su sesion de servicio no abre ninguna
+  // otra ruta ni ningun otro metodo, tenga la ruta la exigencia que tenga.
+  if (claims?.u === MCP_USER_ID && !mcpPuedeLeer(pathname, req.method)) {
+    return esApi(pathname)
+      ? NextResponse.json({ error: "No tienes acceso a esta sección." }, { status: 403 })
+      : NextResponse.redirect(new URL("/login", req.url));
+  }
 
   if (exige.tipo === "cron") {
     const allowed = pathname === "/api/cron/woo-status" || pathname === "/api/cron/elogy" ? wooCronAccessAllowed({

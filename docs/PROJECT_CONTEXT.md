@@ -1629,3 +1629,33 @@ Si alguien cancela el reemplazo en iComfly, no se reactiva automáticamente.
 y que el original siga siendo reemplazable; archiva el intento con `abandoned_at`
 y muestra un formulario nuevo sin crear otro pedido todavía. Índices únicos
 parciales conservan un solo intento activo por original y mantienen el historial.
+
+## Conector MCP de solo lectura: Marketing (2026-12-04)
+
+Para que un asistente externo (el Grok Bot del dueño) lea los datos de Marketing
+sin entrar a la pantalla. Es un servidor MCP por HTTP: `POST /api/mcp` con
+JSON-RPC 2.0 y respuesta JSON, sin sesiones ni streaming (`GET` responde 405).
+
+- **Clave:** `KAIRO_MCP_TOKEN` (32 caracteres o más, Sensitive). Sin ella el
+  conector responde 503. Va en `Authorization: Bearer <clave>` o `X-Api-Key`; para
+  un asistente que solo acepta una URL, `/api/mcp/<clave>`. Cambiar la variable y
+  volver a desplegar corta el acceso. `KAIRO_MCP_STORES` (opcional) limita las
+  tiendas.
+- **Herramientas** (`lib/kairo-mcp-marketing.ts`), todas de lectura:
+  `kairo_tiendas` (tiendas, metas y definiciones), `marketing_resumen`,
+  `marketing_tendencia_cpa`, `marketing_productos`, `marketing_campanas` y
+  `marketing_gasto_por_cuenta`. Devuelven agregados: ningún nombre, teléfono ni
+  número de pedido. Siempre traen CPA real y CPA con todos los pedidos.
+- **Mismos números que la pantalla:** cada herramienta lee las rutas
+  `/api/marketing/{summary,sources,control,settings,changes,charlie-settings}` y
+  arma las cifras con las mismas funciones puras que los componentes. No hay una
+  segunda implementación de los cálculos.
+- **Cómo lee por dentro** (`lib/kairo-mcp-acceso.ts`, `lib/kairo-mcp-server.ts`):
+  una sesión de servicio firmada (id `-1`, permiso `marketing`, 5 minutos) que
+  nunca sale del servidor. El middleware le deja pasar solo `GET` a esas seis
+  rutas; cualquier otra ruta o método responde 403. La dirección a la que se lee
+  sale de `VERCEL_PROJECT_PRODUCTION_URL` / `VERCEL_URL`, nunca de la petición.
+  Lo leído se guarda 2 minutos por instancia.
+- **Reglas:** el conector no escribe en Kairo, Meta ni iComfly. Una herramienta
+  nueva debe ser de lectura y devolver solo agregados; si necesita otra ruta, se
+  agrega a `MCP_READ_ROUTES` (solo `GET`) con su prueba en `tests/kairo-mcp.test.ts`.

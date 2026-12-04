@@ -1,0 +1,75 @@
+// Acceso del conector MCP a los datos de Kairo (04/12/2026).
+//
+// El conector no tiene persona detrás: para leer las mismas rutas que la
+// pantalla de Marketing usa una SESIÓN DE SERVICIO, firmada con el secreto de
+// sesiones, que dura 5 minutos y nunca sale del servidor. El middleware
+// (LA PUERTA) la reconoce por su id y le deja pasar SOLO un GET a las rutas de
+// `MCP_READ_ROUTES`: cualquier otra ruta o método responde 403. Así, aunque esa
+// sesión se filtrara, sirve para lo mismo que ya permite la clave del conector:
+// leer agregados de Marketing.
+//
+// Sin dependencias de Node: lo importa el middleware (edge).
+import type { SesionClaims } from "./auth";
+import { MARKETING_STORE_CODES, isMarketingStore, marketingStoreInfo } from "./marketing-stores";
+
+/** Id de la sesión de servicio. Las personas tienen id > 0; el admin legado, 0. */
+export const MCP_USER_ID = -1;
+export const MCP_SESSION_S = 300;
+
+/** Lo único que la sesión de servicio puede pedir, y solo con GET. */
+export const MCP_READ_ROUTES: readonly string[] = [
+  "/api/marketing/summary",
+  "/api/marketing/sources",
+  "/api/marketing/control",
+  "/api/marketing/settings",
+  "/api/marketing/changes",
+  "/api/marketing/charlie-settings",
+];
+
+export function mcpPuedeLeer(pathname: string, method: string): boolean {
+  return method.toUpperCase() === "GET" && MCP_READ_ROUTES.includes(pathname);
+}
+
+/**
+ * Tiendas que expone el conector: las de `KAIRO_MCP_STORES` (códigos separados
+ * por coma) que tengan Marketing; sin la variable, todas las de Marketing.
+ */
+export function mcpStores(raw: string | null | undefined) {
+  const pedidas = (raw ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const codes = pedidas.length ? MARKETING_STORE_CODES.filter((c) => pedidas.includes(c)) : MARKETING_STORE_CODES;
+  return codes.filter(isMarketingStore).map((code) => {
+    const info = marketingStoreInfo(code);
+    return { code: info.code, label: info.label, country: info.country, currency: info.currency, timezone: info.timezone };
+  });
+}
+
+/** La sesión de servicio: solo Marketing, solo las tiendas del conector, 5 minutos. */
+export function mcpClaims(stores: readonly string[], nowS = Math.floor(Date.now() / 1000)): SesionClaims {
+  return {
+    u: MCP_USER_ID,
+    n: "Conector MCP",
+    p: ["marketing"],
+    s: [...stores],
+    st: null,
+    sv: 0,
+    mc: false,
+    exp: nowS + MCP_SESSION_S,
+  };
+}
+
+/**
+ * Dónde está Kairo para leerse a sí mismo. Sale SOLO de la configuración del
+ * despliegue, nunca de la petición: la sesión de servicio no puede acabar en
+ * otro servidor por un encabezado Host manipulado.
+ */
+export function mcpBaseUrl(env: Record<string, string | undefined>): string {
+  const host =
+    env.VERCEL_ENV === "production" && env.VERCEL_PROJECT_PRODUCTION_URL
+      ? env.VERCEL_PROJECT_PRODUCTION_URL
+      : env.VERCEL_URL;
+  if (host) return `https://${host.replace(/^https?:\/\//, "").replace(/\/+$/, "")}`;
+  return `http://127.0.0.1:${env.PORT || "3000"}`;
+}
