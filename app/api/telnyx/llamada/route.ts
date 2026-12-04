@@ -43,7 +43,9 @@ export async function POST(req: NextRequest) {
   const callerNumber = callerIdDeTienda(store.countryCode);
   if (!callerNumber) {
     return NextResponse.json(
-      { error: `Falta el número de ${store.shortLabel} para llamar (${variableCallerId(store.countryCode)} en Vercel).` },
+      {
+        error: `Falta el número de ${store.shortLabel} para llamar (${variableCallerId(store.countryCode)} en Vercel) y la cuenta no tiene uno de Estados Unidos para usar mientras tanto.`,
+      },
       { status: 503 }
     );
   }

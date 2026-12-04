@@ -11,7 +11,9 @@ import crypto from "crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import {
+  callerIdDeEstadosUnidos,
   callerIdDeTienda,
+  callerIdPropio,
   codificarEstadoCliente,
   estadoDeColgado,
   leerEstadoCliente,
@@ -219,6 +221,25 @@ describe("piezas de la llamada", () => {
   it("el numero que ve el cliente va por pais; sin variable no hay", () => {
     expect(callerIdDeTienda("CR")).toBe("+50640001234");
     expect(callerIdDeTienda("HN")).toBeNull();
+  });
+
+  it("una tienda sin numero de su pais llama con el de Estados Unidos de la cuenta", () => {
+    const env = { TELNYX_CALLER_ID_CR: "+506 4000-1234", TELNYX_CALLER_ID_HN: "+1 (305) 555-0100" };
+    // Cada tienda con su numero; El Salvador, que no tiene, toma el +1.
+    expect(callerIdDeTienda("CR", env)).toBe("+50640001234");
+    expect(callerIdDeTienda("HN", env)).toBe("+13055550100");
+    expect(callerIdDeTienda("SV", env)).toBe("+13055550100");
+    expect(callerIdPropio("SV", env)).toBeNull();
+    // Con su propio numero deja de usar el prestado.
+    expect(callerIdDeTienda("SV", { ...env, TELNYX_CALLER_ID_SV: "+503 2000 0000" })).toBe("+50320000000");
+    // Nunca toma un numero local de OTRO pais: sin un +1 no hay con que llamar.
+    expect(callerIdDeTienda("SV", { TELNYX_CALLER_ID_CR: "+50640001234", TELNYX_CALLER_ID_HN: "+50422001234" })).toBeNull();
+    expect(callerIdDeEstadosUnidos({ TELNYX_CALLER_ID_CR: "+50640001234" })).toBeNull();
+    // TELNYX_CALLER_ID_US manda sobre el +1 de otra tienda; otras variables no cuentan.
+    expect(callerIdDeEstadosUnidos({ ...env, TELNYX_CALLER_ID_US: "+12125550199" })).toBe("+12125550199");
+    expect(callerIdDeEstadosUnidos({ TELNYX_CALLER_ID_OTRA: "+12125550199", TELNYX_API_KEY: "12125550199" })).toBeNull();
+    // Un +1 mal escrito (le faltan o sobran digitos) no se usa.
+    expect(callerIdDeEstadosUnidos({ TELNYX_CALLER_ID_HN: "+1 305 555 010" })).toBeNull();
   });
 
   it("sin TELEFONIA=telnyx sigue Zadarma", () => {

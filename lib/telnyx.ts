@@ -66,17 +66,45 @@ export function variableCallerId(countryCode: string): string {
   return `TELNYX_CALLER_ID_${countryCode.toUpperCase()}`;
 }
 
+const numeroDe = (value: string | undefined): string | null => {
+  const digits = (value ?? "").replace(/\D+/g, "");
+  return digits.length >= 8 ? `+${digits}` : null;
+};
+
+/**
+ * Un numero de Estados Unidos (+1 y 10 digitos) entre los ya configurados:
+ * TELNYX_CALLER_ID_US si existe, o el de otra tienda. Es el que usa una tienda
+ * que todavia no tiene numero de su pais (El Salvador, 04/12/2026).
+ */
+export function callerIdDeEstadosUnidos(env: Record<string, string | undefined> = process.env): string | null {
+  const claves = Object.keys(env)
+    .filter((k) => /^TELNYX_CALLER_ID_[A-Z]{2}$/.test(k))
+    .sort((a, b) => Number(b === "TELNYX_CALLER_ID_US") - Number(a === "TELNYX_CALLER_ID_US") || a.localeCompare(b));
+  for (const clave of claves) {
+    const numero = numeroDe(env[clave]);
+    if (numero && /^\+1\d{10}$/.test(numero)) return numero;
+  }
+  return null;
+}
+
+/** El numero propio del pais de la tienda (su variable), o null. */
+export function callerIdPropio(countryCode: string, env: Record<string, string | undefined> = process.env): string | null {
+  return numeroDe(env[variableCallerId(countryCode)]);
+}
+
 /**
  * Numero que ve el cliente, en E.164 con '+'. Va por PAIS de la tienda: un
  * cliente de Costa Rica que ve un +1 de Estados Unidos contesta mucho menos.
  * Tiene que ser un numero de la cuenta de Telnyx (o uno verificado ahi).
+ *
+ * Una tienda sin numero de su pais llama con el de Estados Unidos de la cuenta,
+ * si hay uno: contestan menos que con uno local, pero se puede llamar.
  */
 export function callerIdDeTienda(
   countryCode: string,
   env: Record<string, string | undefined> = process.env
 ): string | null {
-  const digits = (env[variableCallerId(countryCode)] ?? "").replace(/\D+/g, "");
-  return digits.length >= 8 ? `+${digits}` : null;
+  return callerIdPropio(countryCode, env) ?? callerIdDeEstadosUnidos(env);
 }
 
 /**

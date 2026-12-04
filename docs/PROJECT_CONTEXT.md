@@ -1041,6 +1041,13 @@ repetir. Las de Zadarma (las crea su webhook) no llevan pedido.
 El número que ve el cliente tiene que ser local: un +1 de Estados Unidos en
 Costa Rica u Honduras se contesta mucho menos.
 
+Una tienda sin número de su país (El Salvador, 04/12/2026) llama con el número
+de Estados Unidos de la cuenta: `TELNYX_CALLER_ID_US` si existe, o el +1 que
+tenga la variable de otra tienda (`callerIdDeEstadosUnidos` en `lib/telnyx.ts`).
+Nunca toma el número local de otro país. Al crear su variable propia
+(`TELNYX_CALLER_ID_SV`) deja de usar el prestado; la tarjeta "Telefonía Telnyx"
+dice cuál está usando cada tienda.
+
 Diagnóstico: tarjeta "Telefonía Telnyx" en `/admin/settings` (qué variable
 falta, qué número ve cada tienda, si graba).
 

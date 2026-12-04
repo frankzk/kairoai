@@ -12,7 +12,7 @@ interface Status {
   configurado: boolean;
   faltan: string[];
   grabar: boolean;
-  tiendas: Array<{ tienda: string; variable: string; numero: string | null }>;
+  tiendas: Array<{ tienda: string; variable: string; numero: string | null; prestado?: boolean }>;
 }
 
 function Fila({ ok, titulo, detalle }: { ok: boolean; titulo: string; detalle: string }) {
@@ -72,7 +72,13 @@ export default function TelnyxStatusCard() {
                 key={t.variable}
                 ok={Boolean(t.numero)}
                 titulo={`${t.tienda}: ${t.numero ?? "sin número"}`}
-                detalle={t.numero ? "Es el número que ve el cliente." : `Falta ${t.variable} en Vercel: un número de ese país en Telnyx.`}
+                detalle={
+                  !t.numero
+                    ? `Falta ${t.variable} en Vercel: un número de ese país en Telnyx.`
+                    : t.prestado
+                      ? `Es el número de Estados Unidos de la cuenta: esta tienda no tiene uno de su país. Con uno local contestan más (${t.variable} en Vercel).`
+                      : "Es el número que ve el cliente."
+                }
               />
             ))}
             <Fila
