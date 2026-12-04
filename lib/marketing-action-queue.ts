@@ -76,6 +76,8 @@ export interface QueueItem {
   spendUsd: number | null;
   real: number | null;
   cpaReal: number | null;
+  /** CPA con todos los pedidos creados (anulados incluidos). Sin dato en COST CAP (se mide con compras de Meta). */
+  cpaAll: number | null;
   /** Pedidos reales repartidos (≈). */
   approximate: boolean;
   /**
@@ -178,23 +180,30 @@ function impactText(
   return null;
 }
 
+/** " (con todos los pedidos USD 6,10)": acompaña al CPA real donde se lo nombra. */
+const withAll = (d: CampaignDecision) =>
+  d.window.cpaAll != null
+    ? ` (con todos los pedidos ${d.approximate ? "≈ " : ""}${usd(d.window.cpaAll)})`
+    : "";
+
 function campaignWhy(d: CampaignDecision, rules: DecisionRules): string {
   const { spendUsd, real, cpaReal } = d.window;
   const approx = d.approximate ? "≈ " : "";
+  const todos = withAll(d);
   switch (d.action) {
     case "escalar":
-      return `CPA real ${approx}${usd(cpaReal)} ≤ ${usd(rules.targetCpaUsd)} con ${approx}${orders(real ?? 0)} pedidos reales (mín. ${countText(rules.scaleMinRealOrders)}).`;
+      return `CPA real ${approx}${usd(cpaReal)}${todos} ≤ ${usd(rules.targetCpaUsd)} con ${approx}${orders(real ?? 0)} pedidos reales (mín. ${countText(rules.scaleMinRealOrders)}).`;
     case "bajar":
-      return `CPA real ${approx}${usd(cpaReal)}: sobre ${usd(rules.targetCpaUsd)} y hasta ${usd(rules.lowerMaxCpaUsd)}.`;
+      return `CPA real ${approx}${usd(cpaReal)}${todos}: sobre ${usd(rules.targetCpaUsd)} y hasta ${usd(rules.lowerMaxCpaUsd)}.`;
     case "apagar":
       return real === 0 || cpaReal == null
         ? `${usd(spendUsd)} sin pedidos reales (se apaga desde ${usd(rules.killNoOrdersSpendUsd)}).`
-        : `CPA real ${approx}${usd(cpaReal)}: más de ${usd(rules.lowerMaxCpaUsd)}.`;
+        : `CPA real ${approx}${usd(cpaReal)}${todos}: más de ${usd(rules.lowerMaxCpaUsd)}.`;
     case "aprendizaje":
       if (!d.learning) return d.detail;
       return d.learning.kind === "nueva"
-        ? `CPA real ${approx}${usd(cpaReal)} en meta, pero ${LEARNING_TEXT.nueva}.`
-        : `CPA real ${approx}${usd(cpaReal)} en meta, pero ${LEARNING_TEXT[d.learning.kind]}.`;
+        ? `CPA real ${approx}${usd(cpaReal)}${todos} en meta, pero ${LEARNING_TEXT.nueva}.`
+        : `CPA real ${approx}${usd(cpaReal)}${todos} en meta, pero ${LEARNING_TEXT[d.learning.kind]}.`;
     default:
       return d.detail;
   }
@@ -242,6 +251,7 @@ export function campaignQueueItem(
     spendUsd: d.window.spendUsd,
     real: d.window.real,
     cpaReal: d.window.cpaReal,
+    cpaAll: d.window.cpaAll ?? null,
     approximate: d.approximate,
     basis: "real",
     currency: d.currency,
@@ -249,7 +259,7 @@ export function campaignQueueItem(
     suggestedBudget: d.suggestedBudget,
     why:
       kind === "escalar" && d.action === "aprendizaje"
-        ? `CPA real ${d.approximate ? "≈ " : ""}${usd(d.window.cpaReal)} ≤ ${usd(rules.targetCpaUsd)} con ${d.approximate ? "≈ " : ""}${orders(d.window.real ?? 0)} pedidos reales.`
+        ? `CPA real ${d.approximate ? "≈ " : ""}${usd(d.window.cpaReal)}${withAll(d)} ≤ ${usd(rules.targetCpaUsd)} con ${d.approximate ? "≈ " : ""}${orders(d.window.real ?? 0)} pedidos reales.`
         : campaignWhy(d, rules),
     impactUsd: queueImpact(kind, w, rules),
     impactText: impactText(kind, w, rules),
@@ -287,6 +297,7 @@ export function creativeQueueItem(
     spendUsd: c.spendUsd,
     real: c.purchases,
     cpaReal: c.costPerPurchase,
+    cpaAll: null,
     approximate: false,
     basis: "meta",
     currency: "USD",

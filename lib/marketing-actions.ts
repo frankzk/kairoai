@@ -95,6 +95,13 @@ export interface Window {
   partial: boolean;
   cpaReal: number | null;
   cpaPixel: number | null;
+  /**
+   * Pedidos creados estimados, anulados incluidos (mismo reparto que `real`),
+   * y su CPA: el «CPA con todos los pedidos» de la campaña. Sin dato cuando
+   * el control no trae el reparto de creados.
+   */
+  created?: number | null;
+  cpaAll?: number | null;
 }
 export interface CampaignActionRow {
   key: string;
@@ -533,6 +540,11 @@ function windowOf(
         : null,
     cpaPixel:
       spendUsd != null && pixel != null && pixel > 0 ? spendUsd / pixel : null,
+    created: real.created,
+    cpaAll:
+      spendUsd != null && real.created != null && real.created > 0
+        ? spendUsd / real.created
+        : null,
   };
 }
 

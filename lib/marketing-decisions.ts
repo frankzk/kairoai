@@ -86,6 +86,8 @@ export interface DecisionWindow {
   /** El píxel, solo como referencia. */
   cpaPixel: number | null;
   partial: boolean;
+  /** CPA con todos los pedidos creados (anulados incluidos); sin dato si no se pudo repartir. */
+  cpaAll?: number | null;
 }
 
 /**
@@ -271,6 +273,7 @@ function window3(row: CampaignActionRow): DecisionWindow {
         : null,
     cpaPixel: w.cpaPixel,
     partial: w.partial,
+    cpaAll: w.cpaAll ?? null,
   };
 }
 
@@ -286,7 +289,10 @@ export function todayAlert(
       ? `Hoy: ${usd(spendUsd)} sin pedidos reales.`
       : null;
   const cpa = spendUsd / real;
-  return cpa > rules.lowerMaxCpaUsd ? `Hoy: CPA real ${usd(cpa)}.` : null;
+  const todos = row.today.cpaAll;
+  return cpa > rules.lowerMaxCpaUsd
+    ? `Hoy: CPA real ${usd(cpa)}${todos != null ? ` (con todos los pedidos ${usd(todos)})` : ""}.`
+    : null;
 }
 
 /** Latest change of the campaign that resets learning, inside `learningHours`. */

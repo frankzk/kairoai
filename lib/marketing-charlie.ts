@@ -192,6 +192,11 @@ export function buildCharlieModel(
           dayReal && dayReal.orders > 0 && daySpend != null
             ? daySpend / dayReal.orders
             : null;
+        // «Con todos los pedidos»: el mismo gasto ÷ los creados del anuncio (anulados incluidos).
+        const dayAllCpa =
+          dayReal && dayReal.created != null && dayReal.created > 0 && daySpend != null
+            ? daySpend / dayReal.created
+            : null;
         const reasons: string[] = [];
         if (dayReal) {
           if (dayRealCpa != null && dayRealCpa > CHARLIE_CPA_CEILING)
@@ -245,6 +250,7 @@ export function buildCharlieModel(
           dayGpt,
           dayRealOrders: dayReal?.orders ?? null,
           dayRealCpa,
+          dayAllCpa,
           dayRealBasis: dayReal?.basis ?? null,
           accountAverageGpt: averageGpt,
           spendShare: share,

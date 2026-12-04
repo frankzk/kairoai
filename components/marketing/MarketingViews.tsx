@@ -218,6 +218,11 @@ export function Overview({
                       {product.cpa != null && !Number.isFinite(product.cpa)
                         ? "Sin pedidos reales"
                         : money(product.cpa, product.currency)}
+                      {product.cpaCreated != null && (
+                        <small className="block font-normal text-muted-foreground">
+                          con todos {money(product.cpaCreated, product.currency)}
+                        </small>
+                      )}
                     </td>
                     <td
                       className={`${s.numeric} ${product.coverage.tone === "red" || product.coverage.tone === "yellow" ? s.warn : ""}`}

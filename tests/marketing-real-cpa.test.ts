@@ -175,13 +175,73 @@ describe("pedidos reales por campaña", () => {
       orders: 2.5,
       utm: 1,
       partial: false,
+      created: null,
     });
+    // «Con todos los pedidos»: se suma solo si todos los días lo traen.
+    const withAll = new Map([
+      ["2026-11-01", { utm: 1, assigned: 1, total: 2, partial: false, created: 3 }],
+      ["2026-11-02", { utm: 0, assigned: 0.5, total: 0.5, partial: false, created: 1.25 }],
+    ]);
+    expect(sumWindow(withAll, "2026-11-01", "2026-11-02").created).toBe(4.25);
+    withAll.set("2026-11-02", { utm: 0, assigned: 0.5, total: 0.5, partial: false, created: null as never });
+    expect(sumWindow(withAll, "2026-11-01", "2026-11-02").created).toBeNull();
     expect(sumWindow(dates, "2026-11-01", "2026-11-03").partial).toBe(true);
     expect(sumWindow(undefined, D, D)).toEqual({
       orders: null,
       utm: 0,
       partial: true,
+      created: null,
     });
+  });
+  it("con todos los pedidos: el mismo reparto sobre los creados (anulados incluidos)", () => {
+    // 10 creados de MAG sin UTM (8 reales) y 3 con UTM de la campaña a (2 reales).
+    const days = [
+      day(D, {
+        created: 13,
+        real: 10,
+        withCampaign: 2,
+        byCampaign: { "meta:a": 2 },
+        byAd: { "meta:ad1": 2 },
+        unlinkedBySku: { "sku:mag": 8 },
+        all: {
+          byCampaign: { "meta:a": 3 },
+          byAd: { "meta:ad1": 3 },
+          unlinkedBySku: { "sku:mag": 10 },
+        },
+      }),
+    ];
+    const campaigns = estimateCampaignRealOrders({
+      days,
+      spend: [spend("a", D, 30), spend("b", D, 10)],
+      members: new Map([
+        [key("a"), ["sku:mag"]],
+        [key("b"), ["sku:mag"]],
+      ]),
+    });
+    // a: 2 UTM + 8 × 30/40 = 8 reales; 3 UTM + 10 × 30/40 = 10,5 creados.
+    expect(campaigns.get(key("a"))!.get(D)).toMatchObject({ total: 8, created: 10.5 });
+    expect(campaigns.get(key("b"))!.get(D)).toMatchObject({ total: 2, created: 2.5 });
+    expect(sumWindow(campaigns.get(key("a")), D, D)).toMatchObject({ orders: 8, created: 10.5 });
+    const ads = estimateAdRealOrders({
+      days,
+      campaigns,
+      ads: [
+        { platform: "meta", accountId: "1", campaignId: "a", adId: "ad1", date: D, spendUsd: 20 },
+        { platform: "meta", accountId: "1", campaignId: "a", adId: "ad2", date: D, spendUsd: 10 },
+      ],
+    });
+    // ad1: 2 UTM + (8 − 2) × 20/30 = 6 reales; 3 UTM + (10,5 − 3) × 20/30 = 8 creados.
+    expect(ads("meta", "1", "a", "ad1", D)).toEqual({ orders: 6, basis: "estimado", created: 8 });
+    expect(ads("meta", "1", "a", "ad2", D)).toEqual({ orders: 2, basis: "estimado", created: 2.5 });
+  });
+  it("sin el reparto de creados (respuesta vieja) no inventa el CPA con todos los pedidos", () => {
+    const campaigns = estimateCampaignRealOrders({
+      days: [day(D, { real: 4, unlinkedBySku: { "sku:mag": 4 } })],
+      spend: [spend("a", D, 10)],
+      members: new Map([[key("a"), ["sku:mag"]]]),
+    });
+    expect(campaigns.get(key("a"))!.get(D)!.created).toBeUndefined();
+    expect(sumWindow(campaigns.get(key("a")), D, D).created).toBeNull();
   });
   it("splits the campaign estimate between its ads: UTM first, the rest by ad spend", () => {
     const days = [
@@ -223,10 +283,12 @@ describe("pedidos reales por campaña", () => {
     expect(real("meta", "1", "c", "ad1", D)).toEqual({
       orders: 3,
       basis: "estimado",
+      created: null,
     });
     expect(real("meta", "1", "c", "ad2", D)).toEqual({
       orders: 2,
       basis: "estimado",
+      created: null,
     });
     expect(real("meta", "1", "c", "ad1", "2026-11-04")).toBeNull();
   });

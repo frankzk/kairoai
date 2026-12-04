@@ -83,6 +83,13 @@ describe("pedidos reales por día", () => {
       // Order 3 is a combo: 0.5 each; 5 (ambiguous) and 6 (google) are unlinked.
       unlinkedBySku: { "sku:mag": 2.5, "sku:her.loss": 0.5 },
       unlinkedNoProduct: 1,
+      // Los 7 creados, anulados incluidos: el 7 (anulado, con UTM) suma a su
+      // campaña y anuncio; el 2 (anulado, sin UTM) a su producto.
+      all: {
+        byCampaign: { "meta:120200000000001": 2 },
+        byAd: { "meta:120200000000777": 2 },
+        unlinkedBySku: { "sku:mag": 3.5, "sku:her.loss": 0.5 },
+      },
     });
     expect(day4).toMatchObject({ date: "2026-11-04", created: 0, real: 0 });
   });

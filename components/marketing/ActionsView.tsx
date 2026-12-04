@@ -364,7 +364,8 @@ function ActionQueue({
       <div className={rs.cardHead}>
         <h2 id="cola-title">Cola de acciones</h2>
         <p>
-          CPA real del {windowText} (3 días completos) · ordenada por impacto
+          CPA real del {windowText} (3 días completos) · ordenada por impacto · «con todos» incluye los
+          pedidos anulados
         </p>
       </div>
       <div
@@ -805,6 +806,12 @@ function QueueRow({
             `${approx}${usd(item.cpaReal)}`
           )}
         </span>
+        {!meta && item.cpaAll != null && (
+          <small className={a.basis}>
+            con todos {approx}
+            {usd(item.cpaAll)}
+          </small>
+        )}
         {meta ? (
           <small className={a.basis}>por compra · Meta</small>
         ) : (
@@ -1137,6 +1144,12 @@ function CampaignTable({
                             `${approx}${usd(c.window.cpaReal)}`
                           )}
                         </span>
+                        {c.window.cpaAll != null && (
+                          <small className={a.basis}>
+                            con todos {approx}
+                            {usd(c.window.cpaAll)}
+                          </small>
+                        )}
                         <CpaMarker cpa={c.window.cpaReal} />
                       </td>
                       <td className={a.num}>
