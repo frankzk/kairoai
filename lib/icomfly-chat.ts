@@ -154,6 +154,53 @@ export async function sendChatMessage(
   }
 }
 
+/**
+ * Envía un archivo (nota de voz) por la conversación, como el panel de iComfly
+ * (04/12/2026, visto en el JavaScript público de su web): el mismo POST …/send
+ * pero multipart, con `message` (puede ir vacío), `media` (el archivo) y
+ * `mediaType`. Sale por el mismo número de WhatsApp que el texto. iComfly
+ * responde 200 con `success: false` y `error` cuando WhatsApp lo rechaza (por
+ * ejemplo, fuera de la ventana de 24 horas): eso también es un error aquí.
+ */
+export async function sendChatMedia(
+  conversationId: string,
+  externalStoreId: number,
+  media: { data: Blob; filename: string; mediaType: "audio"; message?: string }
+): Promise<void> {
+  if (!media.data.size) throw new Error("El archivo esta vacio.");
+  const path = `/chat/conversations/${encodeURIComponent(conversationId)}/send`;
+
+  const post = async (forceFresh: boolean) => {
+    const token = await getChatToken(forceFresh);
+    // Un FormData nuevo por intento: el cuerpo no se puede reusar. Sin
+    // Content-Type: fetch pone el multipart con su boundary.
+    const form = new FormData();
+    form.append("message", media.message ?? "");
+    form.append("media", media.data, media.filename);
+    form.append("mediaType", media.mediaType);
+    return fetch(`${BASE}${path}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "X-Active-Store-Ids": String(externalStoreId) },
+      body: form,
+      cache: "no-store",
+    });
+  };
+
+  let res = await post(false);
+  if (res.status === 401) {
+    cachedToken = null;
+    res = await post(true);
+  }
+  if (!res.ok) {
+    throw new Error(`iComfly send ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  }
+  const body = (await res.json().catch(() => null)) as { success?: unknown; error?: unknown; message?: unknown } | null;
+  if (body && body.success === false) {
+    const motivo = typeof body.error === "string" ? body.error : typeof body.message === "string" ? body.message : "";
+    throw new Error(motivo ? `iComfly no envió el audio: ${motivo.slice(0, 200)}` : "iComfly no envió el audio.");
+  }
+}
+
 // ─── Helpers de normalizacion ────────────────────────────────────────────────
 function pickString(o: Record<string, unknown>, keys: string[]): string {
   for (const k of keys) {

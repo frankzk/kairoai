@@ -1,10 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Send, Zap } from "lucide-react";
+import { Loader2, Mic, Send, Square, Trash2, Zap } from "lucide-react";
 import QuickReplyManager from "@/components/QuickReplyManager";
 import { renderQuickReply, type QuickReply } from "@/lib/quick-replies-format";
 import { getVendedoraId } from "@/lib/vendedora";
+import { AUDIO_MAX_SEGUNDOS, duracionDeAudio, errorDeAudio, etiquetaNotaDeVoz, extensionDeAudio } from "@/lib/chat-audio";
+import { useNotaDeVoz } from "@/lib/use-nota-de-voz";
 
 const CHIP_COUNT = 4; // las mas usadas van visibles; el resto por "/" o el popup
 
@@ -43,6 +45,9 @@ export default function ChatComposer({
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // Nota de voz (04/12/2026): grabar, escuchar y enviar sin salir de Kairo.
+  const voz = useNotaDeVoz();
+  const descartarVoz = voz.descartar;
 
   const vars = useMemo(() => ({ nombre: leadName, tienda: storeLabel }), [leadName, storeLabel]);
 
@@ -65,7 +70,9 @@ export default function ChatComposer({
 
   useEffect(() => {
     setError(null);
-  }, [leadId]);
+    // Otro lead: lo grabado para el anterior no se arrastra.
+    descartarVoz();
+  }, [leadId, descartarVoz]);
 
   const slashMatches = useMemo(() => {
     if (slashQuery == null) return [];
@@ -107,6 +114,40 @@ export default function ChatComposer({
       setSlashQuery(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error al enviar");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  // Nota de voz: mismo camino que el texto, pero como archivo (multipart).
+  async function sendAudio() {
+    const audio = voz.audio();
+    if (!audio || sending) return;
+    const invalido = errorDeAudio({ type: audio.type, size: audio.size });
+    if (invalido) {
+      setError(invalido);
+      return;
+    }
+    const vendedoraId = getVendedoraId();
+    if (!vendedoraId) {
+      setError("Selecciona quién eres (abajo) antes de enviar.");
+      return;
+    }
+    setSending(true);
+    setError(null);
+    try {
+      const form = new FormData();
+      form.append("audio", audio, `nota.${extensionDeAudio(audio.type)}`);
+      form.append("vendedora_id", String(vendedoraId));
+      form.append("segundos", String(voz.segundos));
+      if (fromLeads) form.append("origen", "leads");
+      const res = await fetch(`/api/leads/${leadId}/send/audio?store=${store}`, { method: "POST", body: form });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Error al enviar el audio");
+      onSent(`🎤 ${etiquetaNotaDeVoz(voz.segundos)}`);
+      voz.descartar();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error al enviar el audio");
     } finally {
       setSending(false);
     }
@@ -194,7 +235,11 @@ export default function ChatComposer({
 
   return (
     <div className={`relative space-y-1.5 border-t border-border bg-card ${compact ? "p-2" : "p-3"}`}>
-      {error && <p className={compact ? "text-[11px] text-destructive" : "text-xs text-destructive"}>{error}</p>}
+      {(error || voz.error) && (
+        <p role="alert" className={compact ? "text-[11px] text-destructive" : "text-xs text-destructive"}>
+          {error || voz.error}
+        </p>
+      )}
 
       {/* Nivel 1: chips de las mas usadas + acceso al popup */}
       <div className="flex flex-wrap items-center gap-1.5">
@@ -258,6 +303,60 @@ export default function ChatComposer({
         </div>
       )}
 
+      {voz.fase === "grabando" ? (
+        <div className="flex items-center gap-2">
+          <div
+            className={`flex min-h-[38px] flex-1 items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-2 ${compact ? "text-[11px]" : "text-xs"}`}
+            aria-live="polite"
+          >
+            <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-destructive" aria-hidden />
+            <span className="font-medium tabular-nums">Grabando {duracionDeAudio(voz.segundos)}</span>
+            <span className="text-muted-foreground">máx. {duracionDeAudio(AUDIO_MAX_SEGUNDOS)}</span>
+          </div>
+          <button
+            type="button"
+            onClick={voz.descartar}
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-accent"
+            title="Descartar la grabación"
+            aria-label="Descartar la grabación"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={voz.detener}
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-destructive text-destructive-foreground hover:opacity-90"
+            title="Detener y escuchar"
+            aria-label="Detener y escuchar"
+          >
+            <Square className="h-4 w-4" />
+          </button>
+        </div>
+      ) : voz.fase === "lista" && voz.url ? (
+        <div className="flex items-center gap-2">
+          <audio src={voz.url} controls className="h-9 min-w-0 flex-1" aria-label={etiquetaNotaDeVoz(voz.segundos)} />
+          <button
+            type="button"
+            onClick={voz.descartar}
+            disabled={sending}
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-accent disabled:opacity-40"
+            title="Descartar la nota de voz"
+            aria-label="Descartar la nota de voz"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={sendAudio}
+            disabled={sending}
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
+            title="Enviar la nota de voz por WhatsApp"
+            aria-label="Enviar la nota de voz por WhatsApp"
+          >
+            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+          </button>
+        </div>
+      ) : (
       <div className="flex items-end gap-2">
         <textarea
           ref={textareaRef}
@@ -271,6 +370,16 @@ export default function ChatComposer({
         />
         <button
           type="button"
+          onClick={voz.iniciar}
+          disabled={sending}
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+          title="Grabar una nota de voz"
+          aria-label="Grabar una nota de voz"
+        >
+          <Mic className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
           onClick={send}
           disabled={sending || !text.trim()}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
@@ -280,6 +389,7 @@ export default function ChatComposer({
           {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
         </button>
       </div>
+      )}
 
       {/* Nivel 3: popup de gestion */}
       {showManager && (
