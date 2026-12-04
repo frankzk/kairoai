@@ -4,9 +4,11 @@
 //
 // Solo servidor (firma la sesión de servicio): no importar desde el navegador.
 import { firmarSesion, SESSION_COOKIE } from "./auth";
-import { handleMcpBody, mcpTokenFrom, mcpTokenOk, MCP_TOKEN_MIN } from "./kairo-mcp";
-import { mcpBaseUrl, mcpClaims, mcpPuedeLeer, mcpStores, MCP_SESSION_S } from "./kairo-mcp-acceso";
-import { MARKETING_TOOLS, type MarketingReader } from "./kairo-mcp-marketing";
+import { handleMcpBody, mcpTokenFrom, mcpTokenOk } from "./kairo-mcp";
+import { mcpBaseUrl, mcpClaims, mcpPuedeLeer, mcpStores, mcpStoresDe, MCP_SESSION_S } from "./kairo-mcp-acceso";
+import { esClaveMcp } from "./kairo-mcp-claves";
+import { findActiveMcpKey, touchMcpKey } from "./kairo-mcp-claves-db";
+import { MARKETING_TOOLS, type MarketingReader, type McpStore } from "./kairo-mcp-marketing";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 const MAX_BODY_CHARS = 64_000;
@@ -23,12 +25,15 @@ const json = (body: unknown, status = 200, extra: Record<string, string> = {}) =
 // Lo leído se guarda 2 minutos por instancia: un asistente suele pedir varias
 // herramientas seguidas sobre el mismo período, y cada lectura va a Meta y a la base.
 const cache = new Map<string, { at: number; value: Promise<unknown> }>();
-let sesion: { exp: number; cookie: Promise<string> } | null = null;
+// Una sesión de servicio por conjunto de tiendas: cada clave lee solo las suyas.
+const sesiones = new Map<string, { exp: number; cookie: Promise<string> }>();
 
 function sesionDeServicio(stores: string[], nowS: number): Promise<string> {
+  const id = stores.join(",");
+  let sesion = sesiones.get(id);
   if (!sesion || sesion.exp - nowS < 60) {
-    const claims = mcpClaims(stores, nowS);
-    sesion = { exp: nowS + MCP_SESSION_S, cookie: firmarSesion(claims) };
+    sesion = { exp: nowS + MCP_SESSION_S, cookie: firmarSesion(mcpClaims(stores, nowS)) };
+    sesiones.set(id, sesion);
   }
   return sesion.cookie;
 }
@@ -85,7 +90,7 @@ export function marketingReader(
 /** Para las pruebas. */
 export function limpiarCacheMcp(): void {
   cache.clear();
-  sesion = null;
+  sesiones.clear();
 }
 
 const metodos = (body: unknown): string =>
@@ -98,13 +103,40 @@ const metodos = (body: unknown): string =>
     .slice(0, 20)
     .join(",");
 
+type Acceso =
+  | { ok: true; stores: McpStore[]; quien: string; keyId: number | null }
+  | { ok: false; status: 401 | 503 };
+
+/**
+ * Quién llama. Dos clases de clave:
+ *  - las creadas en Kairo (Usuarios y accesos › Claves para asistentes), cada
+ *    una con sus tiendas, que se apagan desde la misma pantalla;
+ *  - la de la variable KAIRO_MCP_TOKEN (32 caracteres o más), si existe.
+ */
+export async function mcpAcceso(provided: string | null, env: Record<string, string | undefined> = process.env): Promise<Acceso> {
+  if (!provided) return { ok: false, status: 401 };
+  if (mcpTokenOk(provided, env.KAIRO_MCP_TOKEN))
+    return { ok: true, stores: mcpStores(env.KAIRO_MCP_STORES), quien: "variable", keyId: null };
+  if (!esClaveMcp(provided)) return { ok: false, status: 401 };
+  try {
+    const key = await findActiveMcpKey(provided);
+    const stores = key ? mcpStoresDe(key.tiendas) : [];
+    return key && stores.length
+      ? { ok: true, stores, quien: `clave#${key.id}`, keyId: key.id }
+      : { ok: false, status: 401 };
+  } catch {
+    // La base no respondió: no es una clave mala.
+    return { ok: false, status: 503 };
+  }
+}
+
 /** POST /api/mcp (clave en el encabezado) y POST /api/mcp/<clave>. */
 export async function handleMcpRequest(req: Request, pathToken?: string | null): Promise<Response> {
-  const expected = process.env.KAIRO_MCP_TOKEN;
-  if ((expected ?? "").trim().length < MCP_TOKEN_MIN)
-    return json({ error: "El conector MCP de Kairo está apagado: falta KAIRO_MCP_TOKEN." }, 503);
-  if (!mcpTokenOk(mcpTokenFrom(req.headers, pathToken), expected))
-    return json({ error: "Clave del conector inválida." }, 401, { "WWW-Authenticate": 'Bearer realm="kairo-mcp"' });
+  const acceso = await mcpAcceso(mcpTokenFrom(req.headers, pathToken));
+  if (!acceso.ok)
+    return acceso.status === 503
+      ? json({ error: "No se pudo comprobar la clave del conector. Vuelve a intentarlo en unos segundos." }, 503)
+      : json({ error: "Clave del conector inválida o apagada." }, 401, { "WWW-Authenticate": 'Bearer realm="kairo-mcp"' });
 
   const raw = await req.text().catch(() => "");
   if (raw.length > MAX_BODY_CHARS)
@@ -116,14 +148,15 @@ export async function handleMcpRequest(req: Request, pathToken?: string | null):
     return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "JSON inválido." } }, 400);
   }
 
-  const stores = mcpStores(process.env.KAIRO_MCP_STORES);
+  const { stores } = acceso;
   const started = Date.now();
   const reply = await handleMcpBody(body, MARKETING_TOOLS, {
     stores,
     read: marketingReader(stores.map((s) => s.code)),
   });
-  // Auditoría mínima: qué se pidió y cuánto tardó. Nunca la clave ni los datos.
-  console.info(`[mcp] ${metodos(body)} ${Date.now() - started}ms`);
+  // Auditoría mínima: quién, qué pidió y cuánto tardó. Nunca la clave ni los datos.
+  console.info(`[mcp] ${acceso.quien} ${metodos(body)} ${Date.now() - started}ms`);
+  if (acceso.keyId != null) await touchMcpKey(acceso.keyId);
   if (reply === null) return new Response(null, { status: 202, headers: NO_STORE });
   return json(reply);
 }

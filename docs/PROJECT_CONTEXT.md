@@ -1636,11 +1636,20 @@ Para que un asistente externo (el Grok Bot del dueño) lea los datos de Marketin
 sin entrar a la pantalla. Es un servidor MCP por HTTP: `POST /api/mcp` con
 JSON-RPC 2.0 y respuesta JSON, sin sesiones ni streaming (`GET` responde 405).
 
-- **Clave:** `KAIRO_MCP_TOKEN` (32 caracteres o más, Sensitive). Sin ella el
-  conector responde 503. Va en `Authorization: Bearer <clave>` o `X-Api-Key`; para
-  un asistente que solo acepta una URL, `/api/mcp/<clave>`. Cambiar la variable y
-  volver a desplegar corta el acceso. `KAIRO_MCP_STORES` (opcional) limita las
-  tiendas.
+- **Claves:** se crean y se apagan en Kairo, en Usuarios y accesos › Claves para
+  asistentes (permiso `usuarios`; `components/McpKeysSection.tsx`,
+  `/api/mcp-keys`). Una por asistente, con nombre y con las tiendas que puede
+  leer (solo tiendas con Marketing que quien la crea también ve). La clave
+  (`kmcp_` + 43 caracteres) se muestra una vez; en `kairo_mcp_keys` queda solo su
+  huella sha256. Apagarla es definitivo y se nota en menos de 30 segundos (la
+  comprobación se guarda ese tiempo por instancia). La pantalla muestra el último
+  uso (se anota como mucho cada 5 minutos). Crear y apagar quedan en
+  `kairo_user_events`.
+- **Cómo se manda:** `Authorization: Bearer <clave>` o `X-Api-Key`; para un
+  asistente que solo acepta una URL, `/api/mcp/<clave>`. Una clave inválida o
+  apagada responde 401; si la base no responde, 503.
+- **Clave fija opcional:** `KAIRO_MCP_TOKEN` (32 caracteres o más, Sensitive)
+  sigue valiendo si existe, con las tiendas de `KAIRO_MCP_STORES`.
 - **Herramientas** (`lib/kairo-mcp-marketing.ts`), todas de lectura:
   `kairo_tiendas` (tiendas, metas y definiciones), `marketing_resumen`,
   `marketing_tendencia_cpa`, `marketing_productos`, `marketing_campanas` y

@@ -30,20 +30,28 @@ export function mcpPuedeLeer(pathname: string, method: string): boolean {
   return method.toUpperCase() === "GET" && MCP_READ_ROUTES.includes(pathname);
 }
 
+/** Las tiendas con Marketing entre esos códigos, en el orden del selector. Una lista vacía no da ninguna. */
+export function mcpStoresDe(codes: readonly string[]) {
+  const pedidas = codes.map((c) => c.trim().toLowerCase());
+  return MARKETING_STORE_CODES.filter((c) => pedidas.includes(c))
+    .filter(isMarketingStore)
+    .map((code) => {
+      const info = marketingStoreInfo(code);
+      return { code: info.code, label: info.label, country: info.country, currency: info.currency, timezone: info.timezone };
+    });
+}
+
 /**
- * Tiendas que expone el conector: las de `KAIRO_MCP_STORES` (códigos separados
- * por coma) que tengan Marketing; sin la variable, todas las de Marketing.
+ * Tiendas de la clave de la variable KAIRO_MCP_TOKEN: las de `KAIRO_MCP_STORES`
+ * (códigos separados por coma) que tengan Marketing; sin la variable, todas las
+ * de Marketing. Las claves creadas en Kairo traen sus tiendas (mcpStoresDe).
  */
 export function mcpStores(raw: string | null | undefined) {
   const pedidas = (raw ?? "")
     .split(",")
-    .map((s) => s.trim().toLowerCase())
+    .map((s) => s.trim())
     .filter(Boolean);
-  const codes = pedidas.length ? MARKETING_STORE_CODES.filter((c) => pedidas.includes(c)) : MARKETING_STORE_CODES;
-  return codes.filter(isMarketingStore).map((code) => {
-    const info = marketingStoreInfo(code);
-    return { code: info.code, label: info.label, country: info.country, currency: info.currency, timezone: info.timezone };
-  });
+  return mcpStoresDe(pedidas.length ? pedidas : MARKETING_STORE_CODES);
 }
 
 /** La sesión de servicio: solo Marketing, solo las tiendas del conector, 5 minutos. */

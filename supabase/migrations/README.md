@@ -12,6 +12,14 @@ Reglas:
 
 Estado actual:
 
+Claves del conector MCP: `20261204120000_kairo_mcp_keys.sql`.
+Aplicada el 04/12/2026. Sin ella, Usuarios y accesos › Claves para asistentes dice
+"pendiente" y no deja crear claves; el conector MCP sigue funcionando solo con la
+variable `KAIRO_MCP_TOKEN`, si existe. Crea `kairo_mcp_keys` (una fila por clave:
+nombre, `key_prefix` para reconocerla, `key_hash` sha256 único, `tiendas`, quién y
+cuándo la creó, `last_used_at`, `revoked_at` y `revoked_by`) con RLS sin
+políticas: solo service role. Nunca guarda la clave completa. Re-ejecutable.
+
 Pedidos de Drop (El Salvador): `20261202120000_drop_orders.sql`.
 Aplicada el 02/12/2026. Sin ella el cron `drop` responde ok con `pendiente` sin
 llamar a Drop, Gestión/Novedades se ven como antes y el Inventario de El

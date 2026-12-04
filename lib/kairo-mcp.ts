@@ -7,7 +7,9 @@
 // herramientas están en lib/kairo-mcp-marketing.ts.
 //
 // Reglas de seguridad:
-//   - Sin KAIRO_MCP_TOKEN (≥ 32 caracteres) el conector está apagado.
+//   - Entra solo quien trae una clave encendida: las que se crean en Kairo
+//     (Usuarios y accesos › Claves para asistentes, lib/kairo-mcp-claves.ts) o la
+//     de la variable KAIRO_MCP_TOKEN (≥ 32 caracteres). Sin ninguna, nadie entra.
 //   - La clave se compara en tiempo constante. Nunca se registra ni se devuelve.
 //   - Solo hay herramientas de lectura: ninguna escribe en Kairo, Meta ni iComfly.
 //   - Solo agregados: ningún nombre, teléfono ni pedido de un cliente.
