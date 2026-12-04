@@ -50,6 +50,8 @@ import {
   type ProductHighlight,
 } from "@/lib/marketing-resumen";
 import { count, money, percentage, shortDate } from "./format";
+import { CpaTrendThumb } from "./CpaTrend";
+import { buildCpaTrend } from "@/lib/marketing-cpa-trend";
 import { Sparkline, SERIES_COLORS } from "./charts";
 import { useCampaignActions } from "./useCampaignActions";
 import { useDecisions } from "./useDecisions";
@@ -379,6 +381,30 @@ export function ResumenView({
     [data, model.campaigns, sources, fx, settings, aligned],
   );
 
+  // Tendencia del CPA real: hoy y los 13 días anteriores (lo que ya cargan
+  // las decisiones), sin depender del período elegido. Los productos del
+  // detalle sí son los del período, todos (no solo los primeros).
+  const trend = useMemo(
+    () =>
+      control.data && actions.data
+        ? buildCpaTrend({ days: control.data.days, sources: actions.data, fx, today })
+        : null,
+    [control.data, actions.data, fx, today],
+  );
+  const trendProducts = useMemo(
+    () =>
+      buildProductHighlights({
+        summary: data,
+        campaigns: model.campaigns,
+        stock: null,
+        fx,
+        settingsReady: Boolean(settings),
+        aligned,
+        limit: 500,
+      }),
+    [data, model.campaigns, fx, settings, aligned],
+  );
+
   // 4. Qué está roto.
   const inventoryDecision = useInventoryDecision({
     data,
@@ -565,6 +591,13 @@ export function ResumenView({
                 Referencia: píxel de Meta {usd(pixelCpa)} por compra.
               </small>
             )}
+            <CpaTrendThumb
+              days={trend}
+              loading={control.loading || actions.loading}
+              products={trendProducts}
+              periodText={periodText}
+              onNavigate={onNavigate}
+            />
           </div>
           <div className={rs.tile}>
             <p className={rs.label}>Gasto en pauta</p>

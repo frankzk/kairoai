@@ -728,6 +728,8 @@ export function Sparkline({
   reference,
   height = 64,
   color = SERIES_COLORS[0],
+  zoom = false,
+  openNote = "Día en curso",
 }: {
   points: SparkPoint[];
   ariaLabel: string;
@@ -735,21 +737,38 @@ export function Sparkline({
   reference?: { value: number; label: string };
   height?: number;
   color?: string;
+  /**
+   * Escala ajustada a los valores (no desde cero) y sin lavado: para una
+   * medida que se mueve en una franja angosta, como un CPA. La línea marca
+   * posición, no largo, así que no necesita la base en cero.
+   */
+  zoom?: boolean;
+  /** Nota del tooltip en un punto `open` ("" = ninguna). */
+  openNote?: string;
 }) {
   const [ref, width] = useWidth(320);
   const n = points.length;
   const { active, setActive, frameProps } = useCursor(n);
   const values = points.map((p) => p.value);
   const top = Math.max(1, reference?.value ?? 0, ...values) * 1.08;
-  const mt = 6,
-    mb = 6,
+  const inRange = reference ? [...values, reference.value] : values;
+  const hi = Math.max(...inRange, 0),
+    lo = Math.min(...inRange, hi);
+  const pad = (hi - lo) * 0.18 || Math.max(1, hi * 0.1);
+  // La etiqueta de la meta va del lado libre: debajo de la regla si la línea termina por encima.
+  const labelBelow = zoom && reference != null && (values[n - 1] ?? 0) > reference.value;
+  const mt = zoom && reference && !labelBelow ? 16 : 6,
+    mb = labelBelow ? 16 : 6,
     ml = 4,
-    mr = 4;
+    mr = 6;
   const plotW = Math.max(10, width - ml - mr);
   const bottom = height - mb;
   const x = (index: number) =>
     n <= 1 ? ml + plotW / 2 : ml + (index / (n - 1)) * plotW;
-  const y = (value: number) => bottom - (value / top) * (bottom - mt);
+  const y = (value: number) =>
+    zoom
+      ? bottom - ((value - (lo - pad)) / (hi - lo + 2 * pad)) * (bottom - mt)
+      : bottom - (value / top) * (bottom - mt);
   const line = values.map((v, i) => `${x(i)},${y(v)}`).join(" ");
   const area =
     n > 1 ? `${x(0)},${bottom} ${line} ${x(n - 1)},${bottom}` : "";
@@ -791,7 +810,7 @@ export function Sparkline({
             <text
               className={c.tick}
               x={ml + plotW}
-              y={y(reference.value) - 4}
+              y={labelBelow ? y(reference.value) + 12 : y(reference.value) - 4}
               textAnchor="end"
             >
               {reference.label}
@@ -807,7 +826,7 @@ export function Sparkline({
             y2={bottom}
           />
         )}
-        {n > 1 && <polygon points={area} fill={color} opacity={0.1} />}
+        {n > 1 && !zoom && <polygon points={area} fill={color} opacity={0.1} />}
         {n > 1 && (
           <polyline
             points={line}
@@ -848,7 +867,7 @@ export function Sparkline({
           width={width}
           title={current.title}
           rows={rowsOf(current)}
-          notes={[...(current.notes ?? []), current.open ? "Día en curso" : ""]}
+          notes={[...(current.notes ?? []), current.open ? openNote : ""]}
         />
       )}
       <p className="sr-only" aria-live="polite">
@@ -865,6 +884,236 @@ export function Sparkline({
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+export type CpaSpendDay = {
+  key: string;
+  /** Texto del eje X. */
+  label: string;
+  /** Encabezado del tooltip. */
+  title: string;
+  /** CPA del día; null = sin dato (falta gasto o pedidos). */
+  cpa: number | null;
+  /** Día abierto: punto hueco (todavía puede cambiar). */
+  open?: boolean;
+  /** Sin datos suficientes: punto gris, fuera de la línea. */
+  weak?: boolean;
+  /** Gasto del día, apilado de abajo hacia arriba; null = sin dato. */
+  spend: Segment[];
+  rows: TooltipRow[];
+  notes?: string[];
+};
+
+/**
+ * CPA y gasto por día, uno sobre otro con el MISMO eje de días (dos medidas de
+ * escala distinta nunca comparten eje Y: dos paneles). Arriba, el CPA como
+ * línea con la meta de regla; abajo, el gasto en columnas. Una sola banda de
+ * cursor cruza los dos paneles y un tooltip dice todo lo del día. La línea se
+ * corta donde no hay dato o no hay muestra: no se une lo que no se puede leer.
+ */
+export function CpaSpendChart({
+  days,
+  ariaLabel,
+  reference,
+  cpaFormat,
+  spendFormat,
+  cpaTitle = "CPA real por día",
+  spendTitle = "Gasto por día",
+  color = SERIES_COLORS[1],
+}: {
+  days: CpaSpendDay[];
+  ariaLabel: string;
+  reference?: { value: number; label: string };
+  cpaFormat: (value: number) => string;
+  spendFormat: (value: number) => string;
+  cpaTitle?: string;
+  spendTitle?: string;
+  color?: string;
+}) {
+  const [ref, width] = useWidth(720);
+  const n = days.length;
+  const { active, setActive, frameProps } = useCursor(n);
+  // Escala del CPA ajustada a lo que se puede leer (días con dato y muestra)
+  // más la meta: una línea marca posición, no largo, y desde cero la franja
+  // donde se mueve el CPA quedaría aplastada. Las marcas van en números redondos.
+  const solid = days.filter((d) => d.cpa != null && !d.weak).map((d) => d.cpa as number);
+  const inRange = reference ? [...solid, reference.value] : solid;
+  const cpaHi = inRange.length ? Math.max(...inRange) : 1;
+  const cpaLo = inRange.length ? Math.min(...inRange) : 0;
+  const step = [0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100].find((v) => (cpaHi - cpaLo) / v <= 4) ?? 250;
+  const cpaBase = Math.max(0, Math.floor((cpaLo - step * 0.25) / step) * step);
+  const cpaTop = Math.max(cpaBase + step, Math.ceil((cpaHi + step * 0.25) / step) * step);
+  const cpaTicks: number[] = [];
+  for (let v = cpaBase; v <= cpaTop + step / 1000; v += step) cpaTicks.push(Math.round(v * 100) / 100);
+  const spendTotals = days.map((d) => stackTotal(d.spend));
+  const spendTicks = niceTicks(Math.max(0, ...spendTotals), 2, true);
+  const spendTop = spendTicks[spendTicks.length - 1];
+  const ml = Math.max(tickRoom(cpaTicks, cpaFormat), tickRoom(spendTicks, spendFormat));
+  const mr = 12;
+  const a0 = 24,
+    a1 = a0 + 132;
+  const b0 = a1 + 46,
+    b1 = b0 + 78;
+  const height = b1 + 26;
+  const plotW = Math.max(10, width - ml - mr);
+  const band = n ? plotW / n : plotW;
+  const cx = (index: number) => ml + (index + 0.5) * band;
+  const yCpa = (value: number) => a1 - ((value - cpaBase) / (cpaTop - cpaBase)) * (a1 - a0);
+  const ySpend = (value: number) => b1 - (value / spendTop) * (b1 - b0);
+  const barW = Math.max(2, Math.min(MAX_BAR, band * 0.6));
+  // Tramos de la línea: días seguidos con dato y con muestra.
+  const runs: number[][] = [];
+  let run: number[] = [];
+  days.forEach((d, i) => {
+    if (d.cpa != null && !d.weak) run.push(i);
+    else if (run.length) {
+      runs.push(run);
+      run = [];
+    }
+  });
+  if (run.length) runs.push(run);
+  const lastSolid = runs.length ? runs[runs.length - 1].at(-1)! : -1;
+  // La etiqueta de la meta va del lado libre de la regla.
+  const refBelow =
+    reference != null && lastSolid >= 0 && (days[lastSolid].cpa as number) > reference.value;
+  const current = active != null ? days[active] : null;
+  return (
+    <div
+      ref={ref}
+      className={c.frame}
+      role="group"
+      aria-label={`${ariaLabel}. Usa las flechas para recorrer los días.`}
+      {...frameProps}
+    >
+      <svg
+        className={c.svg}
+        width={width}
+        height={height}
+        data-plot
+        aria-hidden="true"
+        onPointerMove={(event) => setActive(bandIndex(pointerX(event), n, ml, plotW))}
+        onPointerDown={(event) => setActive(bandIndex(pointerX(event), n, ml, plotW))}
+        onPointerLeave={() => setActive(null)}
+      >
+        {active != null && (
+          <rect className={c.wash} x={ml + active * band} y={a0} width={band} height={b1 - a0} rx={3} />
+        )}
+        <text className={c.panelTitle} x={0} y={12}>
+          {cpaTitle}
+        </text>
+        <g>
+          {cpaTicks.map((tick) => (
+            <g key={tick}>
+              <line
+                className={c.grid}
+                x1={ml}
+                x2={ml + plotW}
+                y1={Math.round(yCpa(tick)) + 0.5}
+                y2={Math.round(yCpa(tick)) + 0.5}
+              />
+              <text className={c.tick} x={ml - 8} y={yCpa(tick) + 4} textAnchor="end">
+                {cpaFormat(tick)}
+              </text>
+            </g>
+          ))}
+        </g>
+        {reference && reference.value <= cpaTop && (
+          <g>
+            <line
+              className={c.reference}
+              x1={ml}
+              x2={ml + plotW}
+              y1={Math.round(yCpa(reference.value)) + 0.5}
+              y2={Math.round(yCpa(reference.value)) + 0.5}
+            />
+            <text
+              className={c.tick}
+              x={ml + plotW}
+              y={refBelow ? yCpa(reference.value) + 13 : yCpa(reference.value) - 5}
+              textAnchor="end"
+            >
+              {reference.label}
+            </text>
+          </g>
+        )}
+        {runs.map(
+          (indexes) =>
+            indexes.length > 1 && (
+              <polyline
+                key={`run-${indexes[0]}`}
+                points={indexes.map((i) => `${cx(i)},${yCpa(days[i].cpa as number)}`).join(" ")}
+                fill="none"
+                stroke={color}
+                strokeWidth={2}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+              />
+            ),
+        )}
+        {days.map((d, i) =>
+          d.cpa == null ? null : d.weak ? (
+            <circle key={d.key} className={c.weakMark} cx={cx(i)} cy={a1 - 7} r={3.5} />
+          ) : (
+            <circle
+              key={d.key}
+              cx={cx(i)}
+              cy={yCpa(d.cpa)}
+              r={i === active ? 5 : 4}
+              fill={d.open ? "var(--mk-surface)" : color}
+              stroke={d.open ? color : "var(--mk-surface)"}
+              strokeWidth={2}
+            />
+          ),
+        )}
+        {lastSolid >= 0 && active == null && (
+          <text
+            className={c.label}
+            x={cx(lastSolid)}
+            y={yCpa(days[lastSolid].cpa as number) - 10}
+            textAnchor={lastSolid > n - 3 ? "end" : "middle"}
+          >
+            {cpaFormat(days[lastSolid].cpa as number)}
+          </text>
+        )}
+        <text className={c.panelTitle} x={0} y={b0 - 14}>
+          {spendTitle}
+        </text>
+        <YAxis ticks={spendTicks} y={ySpend} left={ml} right={ml + plotW} format={spendFormat} />
+        {days.map((d, index) => {
+          const visible = d.spend.filter((seg) => (seg.value ?? 0) > 0);
+          const bx = cx(index) - barW / 2;
+          let base = 0;
+          return (
+            <g key={d.key} className={index === active ? c.activeMark : undefined}>
+              {visible.map((seg, i) => {
+                const from = ySpend(base);
+                base += seg.value ?? 0;
+                const to = ySpend(base);
+                const last = i === visible.length - 1;
+                const h = from - to - (last || from - to <= GAP ? 0 : GAP);
+                return last ? (
+                  <path key={seg.key} d={columnPath(bx, to, barW, h)} fill={seg.color} />
+                ) : (
+                  <rect key={seg.key} x={bx} y={from - h} width={barW} height={Math.max(0, h)} fill={seg.color} />
+                );
+              })}
+            </g>
+          );
+        })}
+        {xLabelIndexes(n, plotW, 52).map((index) => (
+          <text key={days[index].key} className={c.tick} x={cx(index)} y={height - 6} textAnchor="middle">
+            {days[index].label}
+          </text>
+        ))}
+      </svg>
+      {current && active != null && (
+        <Tooltip x={cx(active)} y={a0} width={width} title={current.title} rows={current.rows} notes={current.notes} />
+      )}
+      <p className="sr-only" aria-live="polite">
+        {current ? describe(current.title, current.rows, current.notes) : ""}
+      </p>
     </div>
   );
 }
