@@ -324,7 +324,7 @@ export function TeamReport({
               ? "…"
               : `${!aligned && cpa.cpaReal != null ? "≈ " : ""}${usd(cpa.cpaReal)}`
           }
-          note={`${count(cpa.real)} pedidos reales (${count(data.totals.generated)} creados − ${count(data.totals.annulled)} anulados) · gasto ${usd(spend)} · meta ${usd(t.cpaUsd)}`}
+          note={`${cpa.cpaCreated != null ? `Con todos los pedidos ${!aligned ? "≈ " : ""}${usd(cpa.cpaCreated)} · ` : ""}${count(cpa.real)} pedidos reales (${count(data.totals.generated)} creados − ${count(data.totals.annulled)} anulados) · gasto ${usd(spend)} · meta ${usd(t.cpaUsd)}`}
         />
         <Metric
           label="Pedidos Meta"
@@ -440,7 +440,8 @@ export function TeamReport({
           </li>
           <li>
             <strong>CPA:</strong> CPA real = gasto / pedidos reales (sin
-            anulados). ≈ indica horarios diferentes o cobertura parcial. Un
+            anulados). CPA con todos los pedidos = gasto / pedidos creados
+            (anulados incluidos). ≈ indica horarios diferentes o cobertura parcial. Un
             costo parcial puede aumentar al asignar las campañas restantes.
           </li>
         </ul>

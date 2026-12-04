@@ -38,6 +38,19 @@ export interface RealOrderDay {
   unlinkedNoProduct: number;
   /** Real orders by sale channel and lines (lib/marketing-channel-orders.ts). */
   mix?: ChannelOrderGroup[];
+  /**
+   * The same split for EVERY created order, annulled included (05/12/2026):
+   * feeds the «CPA con todos los pedidos» per campaign and per ad. Absent in
+   * responses built before this field existed.
+   */
+  all?: OrderSplit;
+}
+
+/** Orders of one day by campaign UTM, ad UTM and, without UTM, by product. */
+export interface OrderSplit {
+  byCampaign: Record<string, number>;
+  byAd: Record<string, number>;
+  unlinkedBySku: Record<string, number>;
 }
 
 export interface MarketingPaceDay {
@@ -191,7 +204,36 @@ export function buildRealOrderDays(
       byAd: {},
       unlinkedBySku: {},
       unlinkedNoProduct: 0,
+      all: { byCampaign: {}, byAd: {}, unlinkedBySku: {} },
     });
+  // Same attribution for the two cohorts: every created order goes to `all`;
+  // the ones that are still alive also go to the day's own (real) fields.
+  const assign = (
+    split: OrderSplit,
+    order: OrderProfitabilityRow,
+  ): "campaign" | "product" | "none" => {
+    const origin = linkedOrigin(origins?.get(order.order_key));
+    if (origin) {
+      const campaign = `${origin.platform}:${origin.campaignId}`;
+      split.byCampaign[campaign] = (split.byCampaign[campaign] ?? 0) + 1;
+      if (origin.adId) {
+        const ad = `${origin.platform}:${origin.adId}`;
+        split.byAd[ad] = (split.byAd[ad] ?? 0) + 1;
+      }
+      return "campaign";
+    }
+    const keys = Array.from(
+      new Set(order.items.map(orderItemKey).filter((key) => key !== "name:")),
+    );
+    if (!keys.length) return "none";
+    for (const key of keys)
+      split.unlinkedBySku[key] = (split.unlinkedBySku[key] ?? 0) + 1 / keys.length;
+    return "product";
+  };
+  const rounded = (values: Record<string, number>) =>
+    Object.fromEntries(
+      Object.entries(values).map(([key, value]) => [key, round4(value)]),
+    );
   for (const order of orders) {
     const time = Date.parse(order.created_at || "");
     if (!(time >= period.start && time < period.end && time <= now.getTime()))
@@ -199,37 +241,17 @@ export function buildRealOrderDays(
     const day = days.get(marketingDate(new Date(time)));
     if (!day) continue;
     day.created++;
+    assign(day.all!, order);
     if (!isReal(order)) continue;
     day.real++;
-    const origin = linkedOrigin(origins?.get(order.order_key));
-    if (origin) {
-      day.withCampaign++;
-      const campaign = `${origin.platform}:${origin.campaignId}`;
-      day.byCampaign[campaign] = (day.byCampaign[campaign] ?? 0) + 1;
-      if (origin.adId) {
-        const ad = `${origin.platform}:${origin.adId}`;
-        day.byAd[ad] = (day.byAd[ad] ?? 0) + 1;
-      }
-      continue;
-    }
-    const keys = Array.from(
-      new Set(order.items.map(orderItemKey).filter((key) => key !== "name:")),
-    );
-    if (!keys.length) {
-      day.unlinkedNoProduct++;
-      continue;
-    }
-    for (const key of keys)
-      day.unlinkedBySku[key] = (day.unlinkedBySku[key] ?? 0) + 1 / keys.length;
+    const where = assign(day, order);
+    if (where === "campaign") day.withCampaign++;
+    else if (where === "none") day.unlinkedNoProduct++;
   }
   return Array.from(days.values()).map((day) => ({
     ...day,
-    unlinkedBySku: Object.fromEntries(
-      Object.entries(day.unlinkedBySku).map(([key, value]) => [
-        key,
-        round4(value),
-      ]),
-    ),
+    unlinkedBySku: rounded(day.unlinkedBySku),
+    all: { ...day.all!, unlinkedBySku: rounded(day.all!.unlinkedBySku) },
   }));
 }
 

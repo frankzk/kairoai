@@ -152,6 +152,7 @@ describe("sustracción con pedidos reales", () => {
     expect(real("meta", "1", "c1", "a1", D)).toEqual({
       orders: 2,
       basis: "estimado",
+      created: null,
     });
     expect(real("meta", "1", "c1", "a2", D)!.orders).toBe(1);
     expect(charlieAdSpendRows(ads, null)).toHaveLength(2);

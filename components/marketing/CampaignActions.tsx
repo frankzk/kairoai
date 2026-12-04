@@ -108,7 +108,7 @@ export function CampaignActions({
         <div>
           <h2 id="actions-title">Campañas: hoy, ayer y 7 días</h2>
           <p>
-            Gasto, pedidos reales y CPA real de hoy, ayer y los 7 días
+            Gasto, pedidos reales, CPA real y CPA con todos los pedidos de hoy, ayer y los 7 días
             anteriores, con stock, pruebas y el historial de cambios. Escalar,
             bajar y apagar se deciden en Acciones. Pedidos con ≈: UTM + reparto
             por producto asignado y gasto. Kairo no cambia nada en Meta ni en
@@ -497,6 +497,7 @@ function WindowCell({
           : `${w.real !== w.utm ? "≈ " : ""}${ordersText(w.real)} pedidos reales${w.partial ? " (parcial)" : ""}`}
       </small>
       <small>CPA real {usd(w.cpaReal)}</small>
+      {w.cpaAll != null && <small>con todos los pedidos {usd(w.cpaAll)}</small>}
       <small>
         píxel: {w.pixel == null ? "sin datos" : count(w.pixel)} ·{" "}
         {usd(w.cpaPixel)}
@@ -716,7 +717,9 @@ function Rules() {
       <p className={r.caption}>
         Pruebas: campañas lanzadas hace {t.testMaxAgeDays} días o menos. Sin
         producto asignado no hay pedidos reales ni stock: la acción pide
-        asignarlo. CPA real = gasto / pedidos reales (sin anulados).
+        asignarlo. CPA real = gasto / pedidos reales (sin anulados). CPA con
+        todos los pedidos = gasto / pedidos creados (anulados incluidos), con
+        el mismo reparto por campaña.
       </p>
     </details>
   );

@@ -157,6 +157,25 @@ describe("impacto de la cola (USD de 3 días)", () => {
     expect(item.learningUntil).not.toBeNull();
   });
 
+  it("donde nombra el CPA real, nombra también el CPA con todos los pedidos", () => {
+    const base = dec("b2", "bajar", 95, 10);
+    const [con] = buildActionQueue({
+      campaigns: [{ ...base, window: { ...base.window, cpaAll: 7.6 } }],
+      creatives: null,
+    });
+    expect(con.cpaAll).toBe(7.6);
+    expect(plain(con.why)).toBe(
+      "CPA real USD 9,50 (con todos los pedidos USD 7,60): sobre USD 8,50 y hasta USD 11,00.",
+    );
+    // Sin el reparto de creados no se inventa.
+    const [sin] = buildActionQueue({ campaigns: [base], creatives: null });
+    expect(sin.cpaAll).toBeNull();
+    expect(plain(sin.why)).toBe("CPA real USD 9,50: sobre USD 8,50 y hasta USD 11,00.");
+    // COST CAP se mide con compras de Meta: no tiene CPA con todos los pedidos.
+    const [cap] = buildActionQueue({ campaigns: [], creatives: [creative("c1", 30, 6)] });
+    expect(cap.cpaAll).toBeNull();
+  });
+
   it("keeps rows marked in this session in place", () => {
     const campaigns = [
       dec("e1", "escalar", 70, 10, { done: mark("escalar") }),

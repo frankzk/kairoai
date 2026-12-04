@@ -423,7 +423,7 @@ describe("Sustracción con pedidos reales", () => {
       now,
       (platform, account, campaign, adId) =>
         platform === "meta" && account === "123" && campaign === "9"
-          ? { orders: adId === "1" ? 3 : 0, basis: "estimado" }
+          ? { orders: adId === "1" ? 3 : 0, basis: "estimado", created: null }
           : null,
     );
     const first = model.ads.find((a) => a.id === "1")!;

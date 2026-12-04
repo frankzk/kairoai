@@ -52,6 +52,12 @@ export interface CampaignRealDay {
   proxied?: boolean;
   /** No product assigned: only UTM orders are known, the rest is unknown (not zero). */
   unassigned?: boolean;
+  /**
+   * The same estimate over every created order, annulled included (UTM +
+   * share by product): the base of «CPA con todos los pedidos». undefined
+   * when the days carry no `all` split; null when the spend is unknown.
+   */
+  created?: number | null;
 }
 /** campaignKey(platform, account, campaign) → date → estimate. */
 export type CampaignEstimates = Map<string, Map<string, CampaignRealDay>>;
@@ -88,6 +94,28 @@ const parseCampaignKey = (key: string) => {
  * undistributed, so Σ total(c,d) ≤ real(d).
  */
 export function estimateCampaignRealOrders(input: {
+  days: RealOrderDay[];
+  spend: SpendRow[];
+  members: Map<string, string[]>;
+}): CampaignEstimates {
+  const out = estimateSplit(input);
+  // «Con todos los pedidos»: the same rule over the split of every created
+  // order. Only its total is kept, next to the real estimate of each day.
+  if (input.days.length && input.days.every((d) => d.all)) {
+    const all = estimateSplit({
+      ...input,
+      days: input.days.map((d) => ({ ...d, ...d.all! })),
+    });
+    for (const [key, byDate] of Array.from(out))
+      for (const [date, day] of Array.from(byDate)) {
+        const total = all.get(key)?.get(date)?.total;
+        day.created = total === undefined ? null : total;
+      }
+  }
+  return out;
+}
+
+function estimateSplit(input: {
   days: RealOrderDay[];
   spend: SpendRow[];
   members: Map<string, string[]>;
@@ -180,11 +208,19 @@ export function sumWindow(
   days: Map<string, CampaignRealDay> | undefined,
   from: string,
   to: string,
-): { orders: number | null; utm: number; partial: boolean } {
-  if (!days) return { orders: null, utm: 0, partial: true };
+): {
+  orders: number | null;
+  utm: number;
+  partial: boolean;
+  /** Estimated created orders (annulled included); null when unknown. */
+  created: number | null;
+} {
+  if (!days) return { orders: null, utm: 0, partial: true, created: null };
   let orders = 0,
     utm = 0,
     known = 0,
+    created = 0,
+    createdKnown = true,
     partial = false;
   for (let date = from; date <= to; date = nextDate(date)) {
     const day = days.get(date);
@@ -200,8 +236,15 @@ export function sumWindow(
     }
     orders += day.total;
     known++;
+    if (day.created == null) createdKnown = false;
+    else created += day.created;
   }
-  return { orders: known ? round4(orders) : null, utm, partial };
+  return {
+    orders: known ? round4(orders) : null,
+    utm,
+    partial,
+    created: known && createdKnown ? round4(created) : null,
+  };
 }
 
 const nextDate = (date: string) =>
@@ -223,7 +266,12 @@ export type AdRealOrders = (
   campaignId: string,
   adId: string,
   date: string,
-) => { orders: number; basis: "utm" | "estimado" } | null;
+) => {
+  orders: number;
+  basis: "utm" | "estimado";
+  /** The same estimate over every created order (annulled included); null when unknown. */
+  created: number | null;
+} | null;
 
 /**
  * adReal = utm(ad) + max(0, campaignEstimate − Σ utm(ads of the campaign)) × adSpend / campaignSpend,
@@ -272,9 +320,20 @@ export function estimateAdRealOrders(input: {
       remainder > 0 && own != null && total != null && total > 0
         ? (remainder * own) / total
         : 0;
+    // «Con todos los pedidos»: same split, over the created orders.
+    let created: number | null = null;
+    if (campaign.created != null && day.all) {
+      const utmAll = (id: string) => day.all!.byAd[`${platform}:${id}`] ?? 0;
+      const rest = Math.max(0, campaign.created - ids.reduce((n, id) => n + utmAll(id), 0));
+      created = round4(
+        utmAll(adId) +
+          (rest > 0 && own != null && total != null && total > 0 ? (rest * own) / total : 0),
+      );
+    }
     return {
       orders: round4(utmOf(adId) + share),
       basis: remainder > 0 || campaign.assigned > 0 ? "estimado" : "utm",
+      created,
     };
   };
 }

@@ -944,6 +944,9 @@ export function CharlieSubtraction({
                 </td>
                 <td className={s.numeric}>
                   {money(ad.dayRealCpa)}
+                  {ad.dayAllCpa != null && (
+                    <small className="block">Con todos: {money(ad.dayAllCpa)}</small>
+                  )}
                   <small className="block">Píxel: {money(ad.dayCpa)}</small>
                 </td>
                 <td className={s.numeric}>{money(ad.dayGpt)}</td>

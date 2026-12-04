@@ -308,6 +308,9 @@ describe("reglas de decisión (ventana de 3 días completos, CPA real)", () => {
     expect(
       plain(todayAlert(row({ today: w({ spendUsd: 36, real: 3 }) }))),
     ).toBe("Hoy: CPA real USD 12,00.");
+    expect(
+      plain(todayAlert(row({ today: w({ spendUsd: 36, real: 3, cpaAll: 9 }) }))),
+    ).toBe("Hoy: CPA real USD 12,00 (con todos los pedidos USD 9,00).");
     expect(todayAlert(row({ today: w({ spendUsd: 10, real: 0 }) }))).toBeNull();
     expect(todayAlert(row({ today: w({ spendUsd: 30, real: 4 }) }))).toBeNull();
     // TikTok today is unknown (arrives the next day).
