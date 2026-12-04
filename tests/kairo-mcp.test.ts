@@ -614,11 +614,12 @@ describe("POST /api/mcp", () => {
     );
   const list = { jsonrpc: "2.0", id: 1, method: "tools/list" };
 
-  it("está apagado sin KAIRO_MCP_TOKEN o con una clave corta", async () => {
+  it("sin KAIRO_MCP_TOKEN, o con una clave corta, esa variable no abre nada", async () => {
     delete process.env.KAIRO_MCP_TOKEN;
-    expect((await post(list, { authorization: "Bearer " })).status).toBe(503);
+    expect((await post(list, { authorization: `Bearer ${TOKEN}` })).status).toBe(401);
+    expect((await post(list, { authorization: "Bearer " })).status).toBe(401);
     process.env.KAIRO_MCP_TOKEN = "corta";
-    expect((await post(list, { authorization: "Bearer corta" })).status).toBe(503);
+    expect((await post(list, { authorization: "Bearer corta" })).status).toBe(401);
   });
 
   it("exige la clave", async () => {
@@ -656,7 +657,7 @@ describe("POST /api/mcp", () => {
   it("no registra la clave", async () => {
     await post({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "kairo_tiendas" } }, {}, TOKEN);
     const lines = (console.info as unknown as { mock: { calls: unknown[][] } }).mock.calls.flat().join(" ");
-    expect(lines).toMatch(/\[mcp\] tools\/call:kairo_tiendas/);
+    expect(lines).toMatch(/\[mcp\] variable tools\/call:kairo_tiendas/);
     expect(lines).not.toContain(TOKEN);
   });
 });

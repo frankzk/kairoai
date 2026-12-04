@@ -193,6 +193,8 @@ export const REGLAS: Regla[] = [
   { ruta: "/api/auth/me", exige: SES },
   { ruta: "/api/auth/password", exige: SES },
   { ruta: "/api/users", exige: P("usuarios") },
+  // Claves del conector MCP: las crea y las apaga quien administra los accesos.
+  { ruta: "/api/mcp-keys", exige: P("usuarios") },
   { ruta: "/api/health/crons", exige: SES },
   { ruta: "/api/inventario", exige: P(...INVENTARIO) },
   // Stock de Drop (El Salvador, sin ShipHero): lo mismo que el inventario.

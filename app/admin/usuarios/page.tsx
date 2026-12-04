@@ -7,6 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { cambiarRol, type Permiso, type Rol } from "@/lib/permisos";
+import McpKeysSection from "@/components/McpKeysSection";
 
 // Usuarios y accesos. Solo la ve quien tiene el permiso "usuarios".
 //
@@ -405,6 +406,9 @@ export default function UsuariosPage() {
           </table>
         </CardContent>
       </Card>
+
+      {/* Accesos de los asistentes (conector MCP de solo lectura). */}
+      <McpKeysSection />
 
       {cambioClave && (
         <div
