@@ -56,6 +56,14 @@ export const MARKETING_TARGETS = {
   tiktokFeedLagDays: 2, // Make manda ayer ~08:45 CR; más viejo que hoy−2 = atrasado
   // M12 segmentación
   segmentMinSpendUsd: 5,
+  // Tendencia del CPA real (04/12/2026)
+  evalMinRealOrders: 10, // con menos pedidos reales (y poco gasto) todavía no se evalúa
+  evalSpendMultiple: 3, // …salvo que ya haya gastado N veces el CPA meta
+  trendMinDays: 4, // días completos para leer si sube o baja
+  trendWindowDays: 3, // días recientes contra los anteriores
+  trendCpaStable: 0.05, // ±5 % del CPA real = se mantiene
+  trendSpendShift: 0.1, // ±10 % del gasto diario = gastaste más o menos
+  paretoShare: 0.64, // los pocos productos que concentran el gasto sobre la meta
 } as const;
 export type MarketingTargets = typeof MARKETING_TARGETS;
 

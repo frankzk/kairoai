@@ -40,6 +40,17 @@
   fill: var(--mk-muted);
   font-size: 11px;
 }
+.panelTitle {
+  fill: var(--mk-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.weakMark {
+  fill: var(--mk-surface);
+  stroke: var(--mk-muted);
+  stroke-width: 1.5;
+  stroke-dasharray: 2 2;
+}
 .reference {
   stroke: var(--mk-muted);
   stroke-width: 1;
