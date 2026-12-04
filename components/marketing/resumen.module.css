@@ -415,6 +415,13 @@
 .cellLabel {
   display: none;
 }
+/* Segunda cifra de la celda (CPA con todos los pedidos): acompaña, no compite. */
+.cellSub {
+  display: block;
+  color: var(--mk-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
 .tagCell {
   display: grid;
   justify-items: start;
