@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { FINANCE_STORES } from "@/lib/store-config";
-import { callerIdDeTienda, getTelnyxConfig, grabarLlamadas, proveedorTelefonia, telnyxPublicKey, variableCallerId } from "@/lib/telnyx";
+import { callerIdDeTienda, callerIdPropio, getTelnyxConfig, grabarLlamadas, proveedorTelefonia, telnyxPublicKey, variableCallerId } from "@/lib/telnyx";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,6 +14,8 @@ export async function GET() {
     tienda: s.label,
     variable: variableCallerId(s.countryCode),
     numero: callerIdDeTienda(s.countryCode),
+    // Sin numero de su pais: llama con el de Estados Unidos de la cuenta.
+    prestado: !callerIdPropio(s.countryCode) && Boolean(callerIdDeTienda(s.countryCode)),
   }));
   return NextResponse.json({
     proveedor: proveedorTelefonia(),
