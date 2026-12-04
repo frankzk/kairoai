@@ -212,6 +212,8 @@ export const REGLAS: Regla[] = [
   { ruta: "/api/zadarma/webhook", exige: PUB },
   // Firmado con Ed25519 (TELNYX_PUBLIC_KEY): lo verifica la ruta.
   { ruta: "/api/telnyx/webhook", exige: PUB },
+  // Conector MCP de solo lectura: se protege con su propia clave (KAIRO_MCP_TOKEN, lib/kairo-mcp.ts).
+  { ruta: "/api/mcp", exige: PUB },
   // Make: gasto diario de TikTok Ads, con la clave KAIRO_MAKE_SECRET (lib/tiktok-diario.ts).
   { ruta: "/api/marketing/tiktok-diario", exige: PUB },
   { ruta: "/api/marketing/tiktok-anuncios", exige: PUB },
