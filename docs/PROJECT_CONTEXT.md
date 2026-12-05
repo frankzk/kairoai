@@ -1700,3 +1700,26 @@ la ficha del lead, junto al teléfono (05/12/2026): logística no la encontraba 
 la columna «Resumen del cliente», y en teléfono esa columna queda debajo del
 chat. Es el mismo chip (`ClienteHistorialChip`), con el detalle por
 transportadora al tocarlo; un cliente sin pedidos dice «Primer pedido».
+
+## Leads: huella del cliente en la red de iComfly (2026-12-05)
+
+Logística reportó un cliente con 0 devueltos en Kairo y «Muy baja · 0
+entregados · 2 devueltos» en iComfly. Las dos cosas eran ciertas: Kairo cuenta
+los pedidos del teléfono **en esta tienda** (`lib/cliente-historial.ts`) y las
+dos devoluciones eran de **otras tiendas** de la red de iComfly.
+
+- `lib/icomfly-huella.ts` lee la huella con la herramienta `ver_huella_cliente`
+  del conector de la tienda: pedidos, entregados, devueltos y nivel de confianza
+  en toda la red, y cuántos pedidos son de otras tiendas (el número, nunca
+  cuáles).
+- La ficha del lead la pide aparte (`/api/leads/[leadId]/huella`) y solo si el
+  cliente ya tiene un pedido en la tienda. Se muestra «Red iComfly: …» en el
+  encabezado y en «Resumen del cliente», con aviso rojo si en la red devuelve más
+  de lo que recibe; «Crear pedido» repite el aviso. Avisa, no bloquea.
+- Solo se pinta cuando hay pedidos en otras tiendas: si todos son de esta, el
+  historial de Kairo ya lo cuenta.
+- **Límites de iComfly:** responde solo por teléfonos con un pedido en la tienda
+  (de un lead sin pedidos no hay huella: antes del primer pedido no se puede
+  saber) y tiene un tope de consultas por hora y por día. Por eso cada huella se
+  guarda 6 horas por instancia y un «sin huella» 5 minutos; si iComfly no
+  responde, la ficha se ve como antes.
