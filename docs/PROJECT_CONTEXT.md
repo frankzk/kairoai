@@ -1694,3 +1694,9 @@ la lista de guías de esos pedidos dentro de la misma ventana, con «Volver».
   «Copiar guías» y «Descargar» en CSV; ambas toman lo que se ve). Una cifra en
   cero no es un botón. Si un pedido cambió de estado después de calcular el
   reporte, la lista lo dice en vez de mostrar una cifra que no cuadra.
+
+La tasa de entrega del cliente (mejora N.º 7) se ve también en el encabezado de
+la ficha del lead, junto al teléfono (05/12/2026): logística no la encontraba en
+la columna «Resumen del cliente», y en teléfono esa columna queda debajo del
+chat. Es el mismo chip (`ClienteHistorialChip`), con el detalle por
+transportadora al tocarlo; un cliente sin pedidos dice «Primer pedido».
