@@ -552,15 +552,26 @@ export function resolveCourierFamily(
   return { id: lower.replace(/\s+/g, " "), label: text.replace(/\s+/g, " ") };
 }
 
+/** Un pedido de la cohorte con guia: de que paqueteria es y en que estado esta. */
+interface CourierCohortEntry {
+  row: TrackableOrderRow;
+  guide: string;
+  /** null = la fila no dice que paqueteria la movio. */
+  family: { id: CourierPerformanceId; label: string } | null;
+  status: CourierKairoStatus;
+}
+
 /**
- * Compara paqueterias sobre una unica cohorte Shopify. Las filas Boxful/WYN
- * solo enriquecen el pedido; nunca aumentan el denominador de pedidos.
+ * La cohorte del reporte por paqueteria: un pedido Shopify del periodo cuenta
+ * una vez, y de cada uno con guia sale su paqueteria y su estado de Kairo. El
+ * reporte y la lista de guias salen de aqui, asi una cifra y su lista siempre
+ * coinciden.
  */
-export function buildCourierPerformanceReport(
+function courierCohort(
   rows: TrackableOrderRow[],
   settlementTraceByKey: Map<string, SettlementTrace[]>,
-  window: Pick<KpiWindow, "curStart" | "curEnd" | "rangeLabel">
-): CourierPerformanceReport {
+  window: Pick<KpiWindow, "curStart" | "curEnd">
+): { totalOrders: number; entries: CourierCohortEntry[] } {
   const byShopifyOrder = new Map<string, TrackableOrderRow>();
 
   for (const row of rows) {
@@ -576,20 +587,44 @@ export function buildCourierPerformanceReport(
     byShopifyOrder.set(orderKey, current ? pickCourierPerformanceRow(current, row) : row);
   }
 
+  const entries: CourierCohortEntry[] = [];
+  for (const row of Array.from(byShopifyOrder.values())) {
+    const guide = String(row.guide_number ?? "").trim();
+    if (!guide) continue;
+    const traces = getSettlementTracesForLogisticsRow(row, settlementTraceByKey);
+    const effectiveStatus = mergeDispatchIntoTracking(
+      getEffectiveTrackingStatus(row, traces),
+      row.dispatch_view ?? null,
+      row
+    );
+    entries.push({
+      row,
+      guide,
+      family: resolveCourierFamily(row.courier, guide),
+      status: getTrackingFilterFromStatus(effectiveStatus, row),
+    });
+  }
+  return { totalOrders: byShopifyOrder.size, entries };
+}
+
+/**
+ * Compara paqueterias sobre una unica cohorte Shopify. Las filas Boxful/WYN
+ * solo enriquecen el pedido; nunca aumentan el denominador de pedidos.
+ */
+export function buildCourierPerformanceReport(
+  rows: TrackableOrderRow[],
+  settlementTraceByKey: Map<string, SettlementTrace[]>,
+  window: Pick<KpiWindow, "curStart" | "curEnd" | "rangeLabel">
+): CourierPerformanceReport {
+  const { totalOrders, entries } = courierCohort(rows, settlementTraceByKey, window);
+
   // Las filas se crean segun los couriers que aparezcan en el periodo, asi el
   // comparativo sirve igual en Costa Rica (Moovin/WYN) que en Honduras
   // (Forza/Multilogic) sin listas fijas por pais.
   const reportRows = new Map<CourierPerformanceId, CourierPerformanceRow>();
-
-  let withGuide = 0;
   let unassignedGuides = 0;
 
-  for (const row of Array.from(byShopifyOrder.values())) {
-    const guide = String(row.guide_number ?? "").trim();
-    if (!guide) continue;
-    withGuide += 1;
-
-    const family = resolveCourierFamily(row.courier, guide);
+  for (const { family, status } of entries) {
     if (!family) {
       // Solo cuando la fila no dice que paqueteria la movio.
       unassignedGuides += 1;
@@ -606,16 +641,7 @@ export function buildCourierPerformanceReport(
         statusCounts: createCourierStatusCounts(),
       });
     }
-    const courierId = family.id;
-
-    const traces = getSettlementTracesForLogisticsRow(row, settlementTraceByKey);
-    const effectiveStatus = mergeDispatchIntoTracking(
-      getEffectiveTrackingStatus(row, traces),
-      row.dispatch_view ?? null,
-      row
-    );
-    const status = getTrackingFilterFromStatus(effectiveStatus, row);
-    const courierRow = reportRows.get(courierId) as CourierPerformanceRow;
+    const courierRow = reportRows.get(family.id) as CourierPerformanceRow;
     courierRow.dispatched += 1;
     courierRow.statusCounts[status] += 1;
     if (status === "delivered") courierRow.delivered += 1;
@@ -632,11 +658,63 @@ export function buildCourierPerformanceReport(
 
   return {
     periodLabel: window.rangeLabel,
-    totalShopifyOrders: byShopifyOrder.size,
-    withGuide,
+    totalShopifyOrders: totalOrders,
+    withGuide: entries.length,
     unassignedGuides,
     rows: normalizedRows,
   };
+}
+
+/** Que cifra del reporte se abrio: un estado de Kairo, o "dispatched" (todos los despachados). */
+export type CourierGuideFilter = CourierKairoStatus | "dispatched";
+
+export function isCourierGuideFilter(value: unknown): value is CourierGuideFilter {
+  return value === "dispatched" || COURIER_KAIRO_STATUSES.includes(value as CourierKairoStatus);
+}
+
+/** Una guia de la lista que se abre al hacer clic en una cifra del reporte. */
+export interface CourierGuideItem {
+  guide: string;
+  order: string;
+  status: CourierKairoStatus;
+  /** Cuando se creo el pedido (ISO). */
+  createdAt: string | null;
+  /** Ultimo evento que reporto la paqueteria (ISO), si lo hay. */
+  lastMovementAt: string | null;
+}
+
+/**
+ * Las guias detras de una cifra del reporte por paqueteria (30/11/2026 →
+ * pedido de logistica del 05/12/2026: "cuando le doy clic a los pedidos en
+ * ruta, que me salgan las guias"). Misma cohorte y mismos estados que el
+ * reporte: la lista mide exactamente lo que dice la cifra. Las mas antiguas
+ * primero, que son las que piden atencion.
+ */
+export function listCourierGuides(
+  rows: TrackableOrderRow[],
+  settlementTraceByKey: Map<string, SettlementTrace[]>,
+  window: Pick<KpiWindow, "curStart" | "curEnd">,
+  courierId: CourierPerformanceId,
+  filter: CourierGuideFilter
+): { label: string | null; guides: CourierGuideItem[] } {
+  const { entries } = courierCohort(rows, settlementTraceByKey, window);
+  const delCourier = entries.filter((e) => e.family?.id === courierId);
+  const guides = delCourier
+    .filter((e) => filter === "dispatched" || e.status === filter)
+    .map(
+      (e): CourierGuideItem => ({
+        guide: e.guide,
+        order: e.row.shopify_order_name || e.row.order_name || "",
+        status: e.status,
+        createdAt: e.row.shopify_created_at ?? null,
+        lastMovementAt: e.row.courier_last_at ?? null,
+      })
+    )
+    .sort(
+      (a, b) =>
+        String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")) || a.guide.localeCompare(b.guide)
+    );
+  return { label: delCourier[0]?.family?.label ?? null, guides };
 }
 
 function sum(values: number[]): number {

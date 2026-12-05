@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   buildCourierPerformanceReport,
+  isCourierGuideFilter,
+  listCourierGuides,
   resolveCourierFamily,
   type TrackableOrderRow,
 } from "../lib/finance-orders";
@@ -206,5 +208,94 @@ describe("resolveCourierFamily", () => {
     expect(resolveCourierFamily("", "G1")).toBeNull();
     expect(resolveCourierFamily(undefined, "G1")).toBeNull();
     expect(resolveCourierFamily("   ", "G1")).toBeNull();
+  });
+});
+
+describe("guías detrás de una cifra del reporte", () => {
+  const rows: TrackableOrderRow[] = [
+    order(201),
+    // La fila de Boxful del mismo pedido lo enriquece: cuenta una sola vez.
+    order(201, {
+      row_key: "boxful:201",
+      source: "boxful",
+      guide_number: "MLCR000000201SD",
+      courier: "WYN Logistics",
+      wyn_group: "delivered",
+      courier_last_at: "2026-07-12T15:00:00Z",
+    }),
+    order(202, {
+      guide_number: "MLCR000000202SD",
+      courier: "MailAmericas CR Next Day",
+      wyn_group: "in_progress",
+      wyn_phase: "en_route",
+      shopify_created_at: "2026-07-09T12:00:00Z",
+      courier_last_at: "2026-07-11T09:00:00Z",
+    }),
+    order(203, {
+      guide_number: "MLCR000000203SD",
+      courier: "WYN Logistics",
+      wyn_group: "in_progress",
+      wyn_phase: "en_route",
+      shopify_created_at: "2026-07-08T12:00:00Z",
+    }),
+    order(204, { guide_number: "2533204", courier: "Moovin", moovin_group: "in_progress" }),
+    order(205), // sin guía: no está en ninguna lista
+    // Fuera del periodo.
+    order(206, {
+      guide_number: "MLCR000000206SD",
+      courier: "WYN Logistics",
+      wyn_group: "in_progress",
+      wyn_phase: "en_route",
+      shopify_created_at: "2026-08-02T12:00:00Z",
+    }),
+  ];
+  const july = windowFor("2026-07-01T06:00:00Z", "2026-08-01T06:00:00Z", "Julio");
+  const traces = new Map();
+
+  it("cada lista mide exactamente lo que dice su cifra", () => {
+    const report = buildCourierPerformanceReport(rows, traces, july);
+    for (const row of report.rows) {
+      expect(listCourierGuides(rows, traces, july, row.id, "dispatched").guides).toHaveLength(row.dispatched);
+      for (const [status, count] of Object.entries(row.statusCounts))
+        expect(listCourierGuides(rows, traces, july, row.id, status as never).guides).toHaveLength(count);
+    }
+    expect(report.rows.find((r) => r.id === "wyn")?.dispatched).toBe(3);
+  });
+
+  it("da guía, pedido, estado y fechas, las más antiguas primero, sin datos del cliente", () => {
+    const enRuta = listCourierGuides(rows, traces, july, "wyn", "en_route");
+    expect(enRuta.label).toBe("WYN / MailAmericas");
+    expect(enRuta.guides).toEqual([
+      { guide: "MLCR000000203SD", order: "#MCRC203", status: "en_route", createdAt: "2026-07-08T12:00:00Z", lastMovementAt: null },
+      {
+        guide: "MLCR000000202SD",
+        order: "#MCRC202",
+        status: "en_route",
+        createdAt: "2026-07-09T12:00:00Z",
+        lastMovementAt: "2026-07-11T09:00:00Z",
+      },
+    ]);
+    expect(JSON.stringify(enRuta)).not.toMatch(/Cliente|phone|cod_amount/);
+    // "Despachados" trae todos los de la paquetería, cada uno con su estado.
+    const todos = listCourierGuides(rows, traces, july, "wyn", "dispatched").guides;
+    expect(todos.map((g) => [g.order, g.status])).toEqual([
+      ["#MCRC203", "en_route"],
+      ["#MCRC202", "en_route"],
+      ["#MCRC201", "delivered"],
+    ]);
+  });
+
+  it("no mezcla paqueterías ni periodos", () => {
+    expect(listCourierGuides(rows, traces, july, "moovin", "dispatched").guides.map((g) => g.guide)).toEqual(["2533204"]);
+    expect(listCourierGuides(rows, traces, july, "wyn", "not_delivered").guides).toEqual([]);
+    expect(listCourierGuides(rows, traces, july, "forza", "dispatched")).toEqual({ label: null, guides: [] });
+    const agosto = windowFor("2026-08-01T06:00:00Z", "2026-09-01T06:00:00Z", "Agosto");
+    expect(listCourierGuides(rows, traces, agosto, "wyn", "dispatched").guides.map((g) => g.guide)).toEqual(["MLCR000000206SD"]);
+  });
+
+  it("solo acepta un estado de Kairo o «dispatched»", () => {
+    for (const ok of ["dispatched", "en_route", "delivered", "not_delivered", "incident_solvable", "pending"])
+      expect(isCourierGuideFilter(ok)).toBe(true);
+    for (const bad of ["all", "", null, undefined, "entregados", 3]) expect(isCourierGuideFilter(bad)).toBe(false);
   });
 });

@@ -64,6 +64,7 @@ import {
 import {
   getPreparedAt,
   type CourierKairoStatus,
+  type CourierGuideFilter,
   type CourierPerformanceReport,
   type FinanceControlCenter,
   type FinancialAnomaly,
@@ -124,6 +125,7 @@ import { Input } from "@/components/ui/input";
 import DispatchTab from "@/components/DispatchTab";
 import DispatchAuditTab from "@/components/DispatchAuditTab";
 import ProductividadDespacho from "@/components/ProductividadDespacho";
+import CourierGuidesPanel, { type CourierGuidesTarget } from "@/components/CourierGuidesPanel";
 
 type Tab = "orders" | "dispatch" | "audit" | "products" | "notes" | "settlements" | "expenses" | "planilla" | "monthly" | "files";
 
@@ -1765,6 +1767,15 @@ function LegacyFinancePage() {
           {courierReportOpen && courierPerformance && (
             <CourierPerformanceModal
               report={courierPerformance}
+              timeZone={selectedStore.timezone}
+              guidesUrl={(courierId, filter) => {
+                const params = new URLSearchParams({ period: kpiRange, courier: courierId, status: filter });
+                if (kpiRange === "custom") {
+                  params.set("start", kpiCustomStart);
+                  params.set("end", kpiCustomEnd);
+                }
+                return withStore(`/api/finance/kpis/guias?${params.toString()}`, selectedStoreCode);
+              }}
               onClose={() => setCourierReportOpen(false)}
             />
           )}
@@ -9570,14 +9581,67 @@ function CourierPerformanceKpiCard({
   );
 }
 
+// Una cifra del reporte por paquetería. Con pedidos, es un botón que abre sus
+// guías (pedido de logística, 05/12/2026); en cero queda como texto.
+function GuideCount({
+  value,
+  label,
+  className = "",
+  onOpen,
+}: {
+  value: number;
+  label: string;
+  className?: string;
+  onOpen: () => void;
+}) {
+  if (!value) return <span className={className}>{value}</span>;
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={label}
+      title="Ver las guías"
+      className={`-mx-1.5 rounded-[5px] px-1.5 py-0.5 font-mono underline decoration-dotted decoration-muted-foreground/60 underline-offset-4 transition-colors hover:bg-muted hover:decoration-solid focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/30 motion-reduce:transition-none ${className}`}
+    >
+      {value}
+    </button>
+  );
+}
+
 function CourierPerformanceModal({
   report,
+  timeZone,
+  guidesUrl,
   onClose,
 }: {
   report: CourierPerformanceReport;
+  timeZone: string;
+  guidesUrl: (courierId: string, filter: CourierGuideFilter) => string;
   onClose: () => void;
 }) {
   const titleId = "courier-performance-title";
+  // La cifra abierta: sus guías reemplazan al reporte dentro de la misma ventana.
+  const [target, setTarget] = useState<CourierGuidesTarget | null>(null);
+  const open = (row: CourierPerformanceReport["rows"][number], filter: CourierGuideFilter, filterLabel: string, expected: number) =>
+    setTarget({ courierId: row.id, courierLabel: row.label, filter, filterLabel, expected });
+
+  if (target) {
+    return (
+      <ModalOverlay onClose={() => setTarget(null)} labelledBy={titleId}>
+        <section className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-md border border-border bg-card shadow-2xl">
+          <CourierGuidesPanel
+            target={target}
+            url={guidesUrl(target.courierId, target.filter)}
+            periodLabel={report.periodLabel}
+            timeZone={timeZone}
+            onBack={() => setTarget(null)}
+            onClose={onClose}
+            titleId={titleId}
+          />
+        </section>
+      </ModalOverlay>
+    );
+  }
 
   return (
     <ModalOverlay onClose={onClose} labelledBy={titleId}>
@@ -9588,7 +9652,8 @@ function CourierPerformanceModal({
               Efectividad por paquetería
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Periodo seleccionado: {report.periodLabel}. Un pedido Shopify se cuenta una sola vez.
+              Periodo seleccionado: {report.periodLabel}. Un pedido Shopify se cuenta una sola vez. Haz clic en
+              una cifra para ver sus guías.
             </p>
           </div>
           <Button type="button" variant="ghost" size="icon" onClick={onClose} aria-label="Cerrar reporte">
@@ -9628,9 +9693,27 @@ function CourierPerformanceModal({
                 {report.rows.map((row) => (
                   <tr key={row.id} className="border-t border-border">
                     <td className="px-3 py-3 font-medium text-foreground">{row.label}</td>
-                    <td className="px-3 py-3 text-right font-mono">{row.dispatched}</td>
-                    <td className="px-3 py-3 text-right font-mono text-emerald-300">{row.delivered}</td>
-                    <td className="px-3 py-3 text-right font-mono text-red-300">{row.notDelivered}</td>
+                    <td className="px-3 py-3 text-right font-mono">
+                      <GuideCount
+                        value={row.dispatched}
+                        label={`Ver las ${row.dispatched} guías despachadas de ${row.label}`}
+                        onOpen={() => open(row, "dispatched", "Despachados", row.dispatched)}
+                      />
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono text-emerald-300">
+                      <GuideCount
+                        value={row.delivered}
+                        label={`Ver las ${row.delivered} guías entregadas de ${row.label}`}
+                        onOpen={() => open(row, "delivered", "Entregados", row.delivered)}
+                      />
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono text-red-300">
+                      <GuideCount
+                        value={row.notDelivered}
+                        label={`Ver las ${row.notDelivered} guías no entregadas de ${row.label}`}
+                        onOpen={() => open(row, "not_delivered", "No entregados", row.notDelivered)}
+                      />
+                    </td>
                     <td className="px-3 py-3 text-right font-mono font-semibold text-foreground">
                       {row.deliveryRate.toFixed(1)}%
                     </td>
@@ -9660,7 +9743,11 @@ function CourierPerformanceModal({
                       <td className="px-3 py-2 text-muted-foreground">{label}</td>
                       {report.rows.map((row) => (
                         <td key={row.id} className="px-3 py-2 text-right font-mono text-foreground">
-                          {row.statusCounts[status]}
+                          <GuideCount
+                            value={row.statusCounts[status]}
+                            label={`Ver las ${row.statusCounts[status]} guías de ${row.label} en ${label}`}
+                            onOpen={() => open(row, status, label, row.statusCounts[status])}
+                          />
                         </td>
                       ))}
                     </tr>
