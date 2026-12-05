@@ -29,6 +29,7 @@ import ProductivityPanel from "@/components/ProductivityPanel";
 import LeadsPresenceReporter from "@/components/LeadsPresenceReporter";
 import CustomerPanel from "@/components/CustomerPanel";
 import type { ClienteHistorial } from "@/lib/cliente-historial";
+import { ClienteHistorialChip } from "@/components/ClienteHistorialChip";
 import LeadChatPanel from "@/components/LeadChatPanel";
 import LeadHoldModal from "@/components/LeadHoldModal";
 import CallButton from "@/components/CallButton";
@@ -2109,6 +2110,21 @@ function LeadDrawer({
             <p className="line-clamp-2 break-words font-medium leading-snug">{lead.name || "Sin nombre"}</p>
             <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
               <PhoneWithCopy phone={lead.phone} />
+              {/* Tasa de entrega del cliente, arriba y siempre a la vista: en la
+                  columna del cliente pasaba desapercibida (y en teléfono queda
+                  debajo del chat). Un cliente nuevo también lo dice. */}
+              {historialEntregas && (
+                <span className="inline-flex items-center gap-1.5">
+                  <ClienteHistorialChip historial={historialEntregas} delCliente className="mt-0 inline-block" />
+                  {historialEntregas.tasa != null && (
+                    // En teléfono no cabe junto a los botones: el chip ya dice
+                    // cuántos recibió y el detalle trae el porcentaje.
+                    <span className="hidden whitespace-nowrap tabular-nums sm:inline">
+                      · {historialEntregas.tasa.toLocaleString("es")} % de entrega
+                    </span>
+                  )}
+                </span>
+              )}
               {reserva.hold && reserva.fase === "mia" && (
                 <span className="inline-flex items-center gap-1" title="Mientras la tengas, otra asesora no puede abrir este lead">
                   <Lock className="h-3 w-3" aria-hidden="true" />

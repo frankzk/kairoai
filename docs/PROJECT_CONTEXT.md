@@ -1676,3 +1676,27 @@ JSON-RPC 2.0 y respuesta JSON, sin sesiones ni streaming (`GET` responde 405).
 - **Reglas:** el conector no escribe en Kairo, Meta ni iComfly. Una herramienta
   nueva debe ser de lectura y devolver solo agregados; si necesita otra ruta, se
   agrega a `MCP_READ_ROUTES` (solo `GET`) con su prueba en `tests/kairo-mcp.test.ts`.
+
+## Gestión: guías detrás de cada cifra de «Efectividad por paquetería» (2026-12-05)
+
+Pedido de logística (Leny): en el reporte por paquetería, hacer clic en una cifra
+(Despachados, Entregados, No entregados o cualquier estado de seguimiento) abre
+la lista de guías de esos pedidos dentro de la misma ventana, con «Volver».
+
+- La lista y la cifra salen de la misma cohorte (`courierCohort` en
+  `lib/finance-orders.ts`): un pedido del periodo cuenta una vez, con su
+  paquetería y su estado de Kairo. `listCourierGuides` devuelve guía, pedido,
+  estado, fecha del pedido y último movimiento de la paquetería, las más antiguas
+  primero. No devuelve datos del cliente.
+- Ruta: `GET /api/finance/kpis/guias?store=&period=&courier=&status=` (`status`
+  es un estado de Kairo o `dispatched`). Mismos permisos que `/api/finance/kpis`.
+- Pantalla: `components/CourierGuidesPanel.tsx` (buscar por guía o pedido,
+  «Copiar guías» y «Descargar» en CSV; ambas toman lo que se ve). Una cifra en
+  cero no es un botón. Si un pedido cambió de estado después de calcular el
+  reporte, la lista lo dice en vez de mostrar una cifra que no cuadra.
+
+La tasa de entrega del cliente (mejora N.º 7) se ve también en el encabezado de
+la ficha del lead, junto al teléfono (05/12/2026): logística no la encontraba en
+la columna «Resumen del cliente», y en teléfono esa columna queda debajo del
+chat. Es el mismo chip (`ClienteHistorialChip`), con el detalle por
+transportadora al tocarlo; un cliente sin pedidos dice «Primer pedido».
