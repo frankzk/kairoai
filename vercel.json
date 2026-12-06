@@ -76,6 +76,10 @@
     {
       "path": "/api/cron/drop",
       "schedule": "14,29,44,59 * * * *"
+    },
+    {
+      "path": "/api/cron/boxful",
+      "schedule": "26 15 * * *"
     }
   ],
   "functions": {
@@ -168,6 +172,12 @@
     },
     "app/api/cron/icomfly-whatsapp-ads/route.ts": {
       "maxDuration": 60
+    },
+    "app/api/cron/boxful/route.ts": {
+      "maxDuration": 300
+    },
+    "app/api/finance/boxful-sync/route.ts": {
+      "maxDuration": 300
     },
     "app/api/cron/drop/route.ts": {
       "maxDuration": 60
