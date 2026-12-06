@@ -3,6 +3,8 @@ import { DEFAULT_FINANCE_STORE_ID, getFinanceStoreById } from "./store-config";
 import { getShopifyCredentials, getStoreConfig, type FinanceStoreConfig } from "./stores";
 import { fetchShopifyPage } from "./shopify-sync";
 import type { SettlementRow } from "./finance-types";
+import { listIcomflyPedidosDesde } from "./finance";
+import { corteIcomflyDe, pedidosDeIcomfly } from "./icomfly-pedidos";
 
 // Campos que una fila de liquidacion toma de su pedido Shopify emparejado (o se
 // limpian si no hay match). Fuente unica compartida por el re-emparejar
@@ -52,7 +54,8 @@ export function settlementShopifyMatchFields(
 }
 
 export interface MatchableShopifyOrder {
-  id: number;
+  /** El id de Shopify, o "icomfly-<id>" si el pedido esta solo en iComfly. */
+  id: number | string;
   name: string;
   order_number: number;
   note?: string | null;
@@ -68,6 +71,57 @@ export interface MatchableShopifyOrder {
     quantity?: number;
     price?: string | number;
   }>;
+  /** Solo en los de iComfly: el codigo con que llegan al courier y su guia (lib/order-matching.ts). */
+  match_aliases?: string[];
+  tracking_number?: string | null;
+}
+
+/**
+ * Los pedidos contra los que se cruza un archivo de Boxful o una liquidacion:
+ * los de Shopify y los que estan solo en iComfly (desde el corte de la tienda,
+ * lib/icomfly-pedidos.ts). Sin estos ultimos, las liquidaciones de los pedidos
+ * hechos en iComfly quedaban todas "sin match" (Honduras, desde el 24/10/2026:
+ * 124 de 208 filas en la liquidacion del 05/11).
+ *
+ * Los de iComfly son un extra: si su lectura falla, se cruza solo con Shopify.
+ */
+export async function loadOrdersForMatching(
+  periodStart: string | null,
+  storeId = DEFAULT_FINANCE_STORE_ID,
+  options: { includeFreshShopify?: boolean; fallbackToShopify?: boolean } = {}
+): Promise<MatchableShopifyOrder[]> {
+  const [shopify, crudos] = await Promise.all([
+    loadShopifyOrdersForMatching(periodStart, storeId, options),
+    listIcomflyPedidosDesde(storeId, corteIcomflyDe(storeId)).catch((err) => {
+      console.warn("[finance-matching] pedidos de iComfly:", err instanceof Error ? err.name : "error");
+      return [];
+    }),
+  ]);
+  if (!crudos.length) return shopify;
+  const tienda = getFinanceStoreById(storeId);
+  const soloIcomfly = pedidosDeIcomfly(
+    crudos,
+    shopify.map((o) => ({ name: o.name, order_number: o.order_number, tracking_number: "" })),
+    { currency: tienda?.currency ?? "", corte: corteIcomflyDe(storeId) }
+  );
+  return [
+    ...shopify,
+    ...soloIcomfly.map(
+      (o): MatchableShopifyOrder => ({
+        id: o.id,
+        name: o.name,
+        order_number: 0,
+        created_at: o.created_at,
+        financial_status: o.financial_status,
+        fulfillment_status: o.fulfillment_status,
+        cancelled_at: o.cancelled_at,
+        total_price: String(o.total_price ?? 0),
+        line_items: o.line_items,
+        match_aliases: o.match_aliases,
+        tracking_number: o.tracking_number ?? "",
+      })
+    ),
+  ];
 }
 
 // Busca UN pedido persistido de Shopify por referencia (#MCRC16498, 16498 o
@@ -156,7 +210,7 @@ export async function loadShopifyOrdersForMatching(
       : Promise.resolve([] as MatchableShopifyOrder[]),
   ]);
 
-  const byId = new Map<number, MatchableShopifyOrder>();
+  const byId = new Map<number | string, MatchableShopifyOrder>();
   for (const order of persisted) byId.set(order.id, order);
   for (const order of freshCreated) byId.set(order.id, order);
   for (const order of freshUpdated) byId.set(order.id, order);

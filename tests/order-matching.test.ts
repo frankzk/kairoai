@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildShopifyMatchIndex,
   extractExternalOrderCodesFromText,
+  findOrderForSettlementRow,
   findShopifyOrderForRow,
   getOrderMatchKeys,
   normalizeMatchKey,
@@ -87,5 +88,68 @@ describe("getOrderMatchKeys", () => {
     expect(keys).toContain("mcrc10099-v2");
     expect(keys).toContain("mcrc10099");
     expect(keys).toContain("555444");
+  });
+});
+
+// Honduras desde el 24/10/2026: el pedido esta solo en iComfly ("IC-W15" en
+// Kairo) y Boxful lo liquida con el codigo de iComfly o solo con la guia.
+describe("liquidaciones de pedidos que estan solo en iComfly", () => {
+  const conIcomfly = buildShopifyMatchIndex([
+    ...orders,
+    {
+      id: "icomfly-796485",
+      name: "IC-W15",
+      order_number: 0,
+      match_aliases: ["1793328763068274494"],
+      tracking_number: "FD44707108",
+    },
+    {
+      id: "icomfly-789610",
+      name: "IC-789610",
+      order_number: 0,
+      match_aliases: ["MANUAL-1793293677421-T5PIO"],
+      tracking_number: "FD44599281",
+    },
+    { id: "icomfly-700001", name: "IC-56703", order_number: 0, tracking_number: "FD44000001" },
+    { id: "icomfly-700002", name: "IC-56704", order_number: 0, tracking_number: "" },
+  ]);
+
+  it("cruza por el codigo de 18 digitos de la pagina web, con o sin #", () => {
+    expect(findShopifyOrderForRow({ order_name: "#1793328763068274494" }, conIcomfly)?.id).toBe("icomfly-796485");
+    expect(findShopifyOrderForRow({ order_name: "1793328763068274494" }, conIcomfly)?.id).toBe("icomfly-796485");
+  });
+
+  it("cruza por el codigo MANUAL de los pedidos creados en Leads", () => {
+    expect(findShopifyOrderForRow({ order_name: "MANUAL-1793293677421-T5PIO" }, conIcomfly)?.id).toBe(
+      "icomfly-789610"
+    );
+  });
+
+  it("una liquidacion cruza por la guia cuando el numero de orden no dice nada", () => {
+    const row = { order_name: "#56703", guide_number: "fd44000001" };
+    expect(findShopifyOrderForRow(row, conIcomfly)).toBeUndefined();
+    expect(findOrderForSettlementRow(row, conIcomfly)?.id).toBe("icomfly-700001");
+  });
+
+  it("el numero de orden manda sobre la guia", () => {
+    const row = { order_name: "#MCRC10099", guide_number: "FD44707108" };
+    expect(findOrderForSettlementRow(row, conIcomfly)?.id).toBe(1);
+  });
+
+  it("sin guia, o con una guia que nadie tiene, no cruza", () => {
+    expect(findOrderForSettlementRow({ order_name: "#999", guide_number: "" }, conIcomfly)).toBeUndefined();
+    expect(findOrderForSettlementRow({ order_name: "#999", guide_number: "FD00000000" }, conIcomfly)).toBeUndefined();
+  });
+
+  it("una guia nunca cruza como si fuera un numero de orden", () => {
+    expect(findShopifyOrderForRow({ order_name: "FD44707108" }, conIcomfly)).toBeUndefined();
+  });
+
+  it("un alias no le quita el lugar al nombre de otro pedido", () => {
+    const index2 = buildShopifyMatchIndex([
+      { id: "icomfly-1", name: "IC-1", order_number: 0, match_aliases: ["MCRC10099"] },
+      ...orders,
+    ]);
+    expect(findShopifyOrderForRow({ order_name: "#MCRC10099" }, index2)?.id).toBe(1);
   });
 });

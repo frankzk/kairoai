@@ -12,6 +12,7 @@ import {
   esPedidoIcomfly,
   estadoFinalIcomfly,
   nombrePedidoIcomfly,
+  aliasesPedidoIcomfly,
   pedidosDeIcomfly,
   skusPorProducto,
   type PedidoIcomflyCrudo,
@@ -263,5 +264,35 @@ describe("productosDePedidoIcomfly", () => {
     ).toBe("1x BATANA OIL – Aceite de Batana - 60 ml, 2x Gomitas de colágeno");
     expect(productosDePedidoIcomfly({ product_name: "Retinol Celimax", quantity: "1" } as never)).toBe("1x Retinol Celimax");
     expect(productosDePedidoIcomfly({} as never)).toBe("");
+  });
+});
+
+describe("el código con que el pedido llega al courier", () => {
+  it("el de 18 dígitos de la página web y los de Leads sirven para cruzar liquidaciones", () => {
+    expect(aliasesPedidoIcomfly("#1793328763068274494")).toEqual(["1793328763068274494"]);
+    expect(aliasesPedidoIcomfly("MANUAL-1793293677421-T5PIO")).toEqual(["MANUAL-1793293677421-T5PIO"]);
+    expect(aliasesPedidoIcomfly("EXCEL-MVMPVFBE-1UNUD")).toEqual(["EXCEL-MVMPVFBE-1UNUD"]);
+  });
+
+  it("los números cortos propios de iComfly no: chocarían con los códigos de Boxful", () => {
+    expect(aliasesPedidoIcomfly("56703")).toEqual([]);
+    expect(aliasesPedidoIcomfly("#3007")).toEqual([]);
+    expect(aliasesPedidoIcomfly(null)).toEqual([]);
+  });
+
+  it("el pedido de la página web lleva su código y su guía", () => {
+    const [p] = pedidosDeIcomfly(
+      [crudo({ id: "796485", order_number: "#1793328763068274494", store_web_seq: "15", tracking_number: "FD44707108" })],
+      sinShopify,
+      { currency: "HNL" }
+    );
+    expect(p.name).toBe("IC-W15");
+    expect(p.match_aliases).toEqual(["1793328763068274494"]);
+    expect(p.tracking_number).toBe("FD44707108");
+  });
+
+  it("uno con número corto no lleva alias", () => {
+    const [p] = pedidosDeIcomfly([crudo()], sinShopify, { currency: "CRC" });
+    expect(p.match_aliases).toBeUndefined();
   });
 });

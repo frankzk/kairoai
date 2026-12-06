@@ -3,7 +3,7 @@ import * as XLSX from "xlsx";
 import { readWorkbook, sheetToJson } from "@/lib/xlsx";
 import { buildShopifyMatchIndex, findShopifyOrderForRow } from "@/lib/order-matching";
 import {
-  loadShopifyOrdersForMatching,
+  loadOrdersForMatching,
   type MatchableShopifyOrder as ShopifyOrder,
 } from "@/lib/finance-matching";
 import {
@@ -129,7 +129,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "No se encontraron filas logisticas" }, { status: 400 });
     }
 
-    const shopifyOrders = await loadShopifyOrdersForMatching(
+    const shopifyOrders = await loadOrdersForMatching(
       periodStart ?? inferEarliestDate(boxfulRows),
       store.id,
       {

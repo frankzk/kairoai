@@ -299,6 +299,7 @@ Important implementation detail:
 - `Com. Tarjeta` is imported and can be shown as an informational settlement field, but it is not included in the Boxful service-cost total unless the business later confirms otherwise.
 - These Boxful service costs are imported and shown in profitability as a settlement breakdown. They must not be subtracted again from net profit because `A Liquidar` already represents the net logistics result after those charges.
 - Shopify matching uses exact settlement `Orden` to Shopify `order.name`, `#MCRC`/numeric variants, and iConflate/chatbot note codes such as `Pedido #3685`.
+- Orders that exist only in iComfly (Honduras since 2026-10-24) are named `IC-...` in Kairo but reach Boxful with the iComfly code (`#1793328763068274494` from the web page, `MANUAL-...` / `EXCEL-...` from Leads). Imports and `Re-emparejar` load them with `loadOrdersForMatching` (`lib/finance-matching.ts`: Shopify + iComfly-only orders, fail-soft) and match by that code (`match_aliases`, `aliasesPedidoIcomfly` in `lib/icomfly-pedidos.ts`). Short iComfly numbers (3,007 to 99,987) are not aliases: they would collide with Boxful numeric codes. A settlement row whose `Orden` matches nothing falls back to the guide (`findOrderForSettlementRow` in `lib/order-matching.ts`: settlement `Guia` = order `tracking_number`); logistics rows still match by order number only. A matched iComfly-only order is stored as `shopify_order_id = icomfly-<id>`. Measured on the 2026-11-05 Honduras settlement: 84 of 208 rows matched before, 208 after.
 - Numeric-only settlement order values can be iConflate/chatbot order codes. Shopify notes containing `Pedido #NNN` are now the primary source for matching those values.
 
 ## Shopify Integration
@@ -1751,7 +1752,8 @@ sin anuncio (36 %); 15 con el mensaje del botón de WhatsApp de la página (13 %
 3. `sin_anuncio`: lo demás → «Leads · sin anuncio registrado», canal WhatsApp.
    Los chats con saludo de anuncio sin anuncio registrado caen aquí: no se dan
    por orgánicos ni por anuncio.
-Sin revisar todavía: «Leads · sin revisar» (clave interna `conector_ia`).
+Sin revisar todavía, o sin dato del conector: «Leads · sin dato de anuncio»
+(clave interna `conector_ia`).
 
 **Cómo se llena** (`lib/lead-order-origin-db.ts`, tabla `lead_order_origins`):
 un segundo paso del cron `icomfly-whatsapp-ads` lee los recibos de pedidos
@@ -1760,6 +1762,18 @@ al conector por el contacto del lead (≤ 30 por tienda cada 10 min) y guarda el
 anuncio (enlace, título, fecha) junto con las señales del lead en ese momento
 (carrito y clase del primer mensaje; el texto no se guarda). Un fallo se
 reintenta hasta 3 veces y no se guarda como «sin anuncio».
+
+**Honduras (comprobado el 06/12/2026):** ahí el conector no entrega el anuncio
+por contacto. Contactos cuyo pedido del bot sí tiene anuncio confirmado responden
+«sin anuncio» (0 de 60 pedidos de Leads y 3 de 3 controles). Por eso, mientras
+una tienda no tenga ni un contacto con anuncio guardado, sus «sin anuncio» no se
+usan: esos pedidos se ven «Leads · sin dato de anuncio» (`storeGivesReferrals`).
+La señal de la página web sí vale en cualquier tienda, porque sale de Kairo.
+
+En Costa Rica un «sin anuncio» tampoco es prueba: de 6 contactos con anuncio
+confirmado en su pedido del bot, 2 respondieron sin anuncio (posiblemente el chat
+está en otro contacto del mismo cliente). «Desde anuncio» es un piso, no un
+conteo exacto; por eso la otra fila dice «sin anuncio *registrado*».
 
 **Límites:** el contacto guarda solo su último anuncio, así que en pedidos
 viejos «desde anuncio» puede quedar corto (si el cliente tocó otro anuncio

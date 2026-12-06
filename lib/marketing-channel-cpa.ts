@@ -24,7 +24,8 @@
 //   lead (lib/lead-order-origin.ts): "Leads · desde anuncio" y "Leads · sin
 //   anuncio registrado" en WhatsApp, y "Leads · desde la página web" (carrito
 //   o botón de la página) pasa al canal Página web: la pauta que lo trajo fue
-//   hacia la página. Sin revisar todavía: "Leads · sin revisar".
+//   hacia la página. Sin revisar todavía, o en una tienda donde iComfly no
+//   entrega el anuncio por contacto (Honduras): "Leads · sin dato de anuncio".
 //   El gasto solo se separa por canal (destino del
 //   conjunto de anuncios): el origen muestra pedidos, unidades y % del canal,
 //   nunca un CPA propio.
@@ -104,7 +105,7 @@ export type SaleOrigin =
   | "leads_sin_anuncio"
   /** Leads en Kairo: the lead came from the web page (cart or page button). Página web channel. */
   | "leads_web"
-  /** Leads en Kairo, not checked yet (and groups from before 06/12/2026). */
+  /** Leads en Kairo without ad data: not checked yet, a store whose connector gives no ad, and groups from before 06/12/2026. */
   | "conector_ia"
   | "asesora"
   | "manual"
@@ -155,7 +156,7 @@ export const SALE_ORIGIN_LABEL: Record<SaleOrigin, string> = {
   leads_anuncio: "Leads · desde anuncio",
   leads_sin_anuncio: "Leads · sin anuncio registrado",
   leads_web: "Leads · desde la página web",
-  conector_ia: "Leads · sin revisar",
+  conector_ia: "Leads · sin dato de anuncio",
   asesora: "Asesora en iComfly",
   manual: "Manual sin creador",
   otro: "Origen no claro",
@@ -179,7 +180,7 @@ export const SALE_ORIGIN_HINT: Record<SaleOrigin, string> = {
   leads_web:
     "Pedido creado desde Leads en Kairo de un cliente que llegó por la página web: dejó un carrito o tocó el botón de WhatsApp de la página",
   conector_ia:
-    "Pedido creado desde Leads en Kairo (botón “Crear en iComfly”) que Kairo todavía no revisó (se revisan de a poco, cada 10 minutos)",
+    "Pedido creado desde Leads en Kairo del que no se sabe si vino de un anuncio: Kairo todavía no lo revisó (se revisan de a poco, cada 10 minutos) o iComfly no entrega el anuncio del contacto en esta tienda (pasa en Honduras)",
   asesora: "Creados a mano en iComfly por una asesora: seguimientos y reactivaciones",
   manual: "Pedido “MANUAL-…” que iComfly guardó sin creador",
   otro: "Los datos del pedido no coinciden en el origen",

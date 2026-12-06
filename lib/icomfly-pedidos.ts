@@ -114,6 +114,19 @@ export function nombrePedidoIcomfly(orderNumber: unknown, id: unknown, webSeq?: 
   return `IC-${(propio && !/^(EXCEL|MANUAL)-/i.test(propio) ? propio : "") || texto(id)}`;
 }
 
+/**
+ * El codigo con que el pedido llega al courier, para cruzar sus liquidaciones
+ * (Boxful escribe en "Orden" el order_number de iComfly, no el "IC-..." de
+ * Kairo). Solo los codigos que no se confunden con otro pedido: el de 18
+ * digitos de la pagina web y los "MANUAL-..."/"EXCEL-..." de Leads. Los numeros
+ * cortos propios de iComfly (3.007 a 99.987) NO: chocarian con los codigos
+ * numericos de Boxful; esos pedidos cruzan por la guia.
+ */
+export function aliasesPedidoIcomfly(orderNumber: unknown): string[] {
+  const propio = texto(orderNumber).replace(/^#/, "");
+  return /^\d{12,}$/.test(propio) || /^(EXCEL|MANUAL)-\S+$/i.test(propio) ? [propio] : [];
+}
+
 /** El estado final que iComfly ya conoce. Vacio si no es final: lo decide el courier. */
 export function estadoFinalIcomfly(status: string): "delivered" | "not_delivered" | "" {
   const s = status.trim().toLowerCase();
@@ -251,9 +264,15 @@ export function pedidosDeIcomfly(
       created_at: creado,
       line_items: items,
       icomfly: { id, estado },
+      ...(shopify ? {} : aliasesDe(p.order_number)),
     });
   }
   return out;
+}
+
+function aliasesDe(orderNumber: unknown): { match_aliases?: string[] } {
+  const aliases = aliasesPedidoIcomfly(orderNumber);
+  return aliases.length ? { match_aliases: aliases } : {};
 }
 
 /** Direccion de entrega en una linea, como la de Shopify en el historial del cliente. */
