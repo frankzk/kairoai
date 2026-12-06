@@ -201,6 +201,8 @@ export const REGLAS: Regla[] = [
   { ruta: "/api/drop/stock", exige: P(...INVENTARIO) },
   // Diagnóstico de la conexión con Drop: quien administra conexiones.
   { ruta: "/api/drop/diagnostico", exige: P("config", "usuarios") },
+  // Diagnóstico de la lectura de liquidaciones de Boxful: igual que el de Drop.
+  { ruta: "/api/boxful/diagnostico", exige: P("config", "usuarios") },
   // Rutas y días de entrega de WYN: los leen pedidos, Novedades y Crear pedido;
   // cargar un Excel nuevo es de configuración.
   { ruta: "/api/wyn", exige: P(...CHAT, "finanzas", "config") },
