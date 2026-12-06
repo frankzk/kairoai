@@ -13,7 +13,7 @@ Reglas:
 Estado actual:
 
 Origen del lead de los pedidos creados desde Leads: `20261206120000_lead_order_origins.sql`.
-PENDIENTE de aplicar. Sin ella el paso del cron responde ok con `pendiente` sin
+Aplicada el 06/12/2026. Sin ella el paso del cron responde ok con `pendiente` sin
 llamar a iComfly y Marketing muestra esos pedidos como "Leads · sin revisar", en
 WhatsApp, igual que antes. Crea `lead_order_origins` (una fila por pedido creado
 desde Leads: lead, fecha del pedido, si el contacto trae un anuncio con su
