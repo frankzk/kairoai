@@ -18,6 +18,10 @@ vi.mock("../lib/finance", () => ({
   listSettlementImports: (...args: unknown[]) => listSettlementImports(...args),
   listSettlementRows: (...args: unknown[]) => listSettlementRows(...args),
 }));
+const loadOrdersForMatching = vi.fn(async () => []);
+vi.mock("../lib/finance-matching", () => ({
+  loadOrdersForMatching: (...args: unknown[]) => loadOrdersForMatching(...(args as [])),
+}));
 vi.mock("../lib/db", () => ({
   getDB: () => ({
     from: () => ({
@@ -33,7 +37,7 @@ vi.mock("../lib/db", () => ({
   }),
 }));
 
-import { syncBoxfulSettlements } from "../lib/boxful-sync";
+import { syncBoxfulSettlements, tramos } from "../lib/boxful-sync";
 
 const STORE = { id: 2, code: "mireva-hn" as const, timezone: "America/Tegucigalpa" };
 const envio = (guia: string, settle: number, patch: Record<string, unknown> = {}) => ({
@@ -111,6 +115,9 @@ describe("traer liquidaciones de Boxful", () => {
       ["2374781-2377660", "importada"],
     ]);
     expect(importSettlement).toHaveBeenCalledTimes(1);
+    // Los pedidos del cruce se leen una vez, sin consultar Shopify.
+    expect(loadOrdersForMatching).toHaveBeenCalledTimes(1);
+    expect(loadOrdersForMatching.mock.calls[0]).toEqual([null, 2, { includeFreshShopify: false, fallbackToShopify: false }]);
     expect(importSettlement.mock.calls[0][1]).toMatchObject({
       fileName: "Liquidación 2374781-2377660.xlsx",
       periodEnd: "2026-12-04",
@@ -143,5 +150,42 @@ describe("traer liquidaciones de Boxful", () => {
     const caido = (async () => new Response("", { status: 503 })) as unknown as typeof fetch;
     const out = await syncBoxfulSettlements(STORE, { fetcher: caido });
     expect(out).toMatchObject({ ok: false, error: "Boxful respondió 503" });
+  });
+
+  it("con «desde» lee el historial por tramos y no repite una liquidación del borde", async () => {
+    const urls: string[] = [];
+    const fetcher = (async (url: string) => {
+      urls.push(String(url));
+      return String(url).endsWith("/auth/client")
+        ? new Response(JSON.stringify({ accessToken: "token-de-prueba-123" }), { status: 200 })
+        : new Response(JSON.stringify({ status: "success", settlements: [liq("111-222", "2026-01-10", ["FD9"])] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const out = await syncBoxfulSettlements(STORE, { fetcher, desde: "2025-12-01" });
+    expect(out.desde).toBe("2025-12-01");
+    // Un login y una lectura por tramo de 30 días hasta hoy.
+    expect(urls.filter((u) => u.includes("/settlement/client")).length).toBeGreaterThan(10);
+    // La misma liquidación vista en todos los tramos se importa una sola vez.
+    expect(out.liquidaciones).toHaveLength(1);
+    expect(importSettlement).toHaveBeenCalledTimes(1);
+  });
+
+  it("si se acaba el tiempo, dice cuántos tramos faltan", async () => {
+    const out = await syncBoxfulSettlements(STORE, {
+      fetcher: boxful([]),
+      desde: "2026-01-01",
+      deadline: Date.now() - 1,
+    });
+    expect(out.ok).toBe(true);
+    expect(out.tramosPendientes).toBeGreaterThan(0);
+  });
+});
+
+describe("tramos del historial", () => {
+  it("de 30 días, el último hasta el final", () => {
+    const t = tramos(new Date("2026-01-01T00:00:00Z"), new Date("2026-02-15T00:00:00Z"));
+    expect(t.map(([a, b]) => [a.toISOString().slice(0, 10), b.toISOString().slice(0, 10)])).toEqual([
+      ["2026-01-01", "2026-01-31"],
+      ["2026-01-31", "2026-02-15"],
+    ]);
   });
 });

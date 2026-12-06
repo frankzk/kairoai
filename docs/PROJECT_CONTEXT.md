@@ -1881,3 +1881,17 @@ El botón de descarga del Excel no consulta nada más: arma el archivo con esa l
 - Cada fila guarda en `raw_row` las columnas con los nombres del Excel nuevo
   (`Origen: Boxful (lectura automática)`), para que Re-emparejar y los informes
   la lean igual.
+- **Colectado de respaldo** (`COLECTADO_DERIVADO`): si el monto a cobrar de los
+  envíos entregados no suma el colectado de la liquidación (visto en la del
+  18/11/2026), cada fila lo calcula como liquidado + comisión + tarifa +
+  pick&pack + empaque; las filas donde el monto a cobrar da lo mismo lo
+  conservan.
+- **Historial:** el botón acepta «Desde» (`POST /api/finance/boxful-sync?desde=YYYY-MM-DD`,
+  desde 2025-01-01). Lee por tramos de 30 días (`tramos`), del más viejo al más
+  nuevo, con ~200 s por pedido; lo que no alcance se informa
+  (`tramosPendientes`) y se sigue pulsando otra vez (lo ya importado se salta).
+  Los pedidos del cruce se leen una sola vez por corrida, sin consultar Shopify.
+- Validado el 06/12/2026 con la simulación: las liquidaciones del 05/11 y 11/11
+  (subidas a mano) salieron iguales fila por fila (208 y 228, cero
+  diferencias). El primer uso importó 28/10, 25/11 y 04/12 con todas sus filas
+  cruzadas y los totales de Boxful.

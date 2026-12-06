@@ -71,10 +71,33 @@ export const tolerancia = (rows: number) => Math.max(1, rows * 0.01);
 const entregado = (s: BoxfulShipment) => mapSettlementStatus(texto(s.statusDescription)) === "delivered";
 
 /**
+ * "Colectado" sacado de la propia fila: lo liquidado más lo que Boxful cobró
+ * (comisión, tarifa, pick&pack, empaque). Es la cuenta del Excel, así que
+ * vale para cualquier envío, también uno con un estado que Kairo no reconoce
+ * o un cobro parcial. Visto el 06/12/2026: en la liquidación del 18/11 el
+ * monto a cobrar de algún envío no daba lo colectado.
+ */
+export const COLECTADO_DERIVADO = "derivado";
+
+/**
  * Lo colectado de un envío según el campo: un no entregado no colecta, aunque
  * el envío conserve el monto a cobrar (en el Excel, Colectado 0).
  */
-function valor(s: BoxfulShipment, column: Column, field: string): number {
+function valor(
+  s: BoxfulShipment,
+  column: Column,
+  field: string,
+  campos?: Partial<Record<Column, string | null>>,
+): number {
+  if (column === "cod_amount" && field === COLECTADO_DERIVADO) {
+    const otro = (c: Column) => (campos?.[c] ? num(s[campos[c]!]) : 0);
+    const derivado = r2(
+      num(s.settlementAmount) + otro("cod_commission") + otro("delivery_cost") + otro("pick_pack_cost") + otro("packaging_cost"),
+    );
+    // Si el monto a cobrar del envío da lo mismo (± redondeo), se usa ese.
+    const cobro = entregado(s) ? num(s.codAmount) : 0;
+    return Math.abs(derivado - cobro) < 0.05 ? cobro : derivado;
+  }
   if (column === "cod_amount" && !entregado(s)) return 0;
   return num(s[field]);
 }
@@ -95,9 +118,14 @@ export function cuadreDe(s: BoxfulSettlement): Cuadre {
   const tol = tolerancia(ships.length);
   const problemas: string[] = [];
   const campos = {} as Record<Column, string | null>;
-  for (const [column, def] of Object.entries(BOXFUL_COLUMNS) as Array<[Column, (typeof BOXFUL_COLUMNS)[Column]]>) {
+  // Colectado al final: su respaldo (COLECTADO_DERIVADO) usa las otras columnas.
+  const orden = (Object.keys(BOXFUL_COLUMNS) as Column[]).sort((a, b) => Number(a === "cod_amount") - Number(b === "cod_amount"));
+  for (const column of orden) {
+    const def = BOXFUL_COLUMNS[column];
     const total = num(s[def.total]);
-    const field = def.fields.find((f) => Math.abs(ships.reduce((acc, x) => acc + valor(x, column, f), 0) - total) <= tol) ?? null;
+    const candidatos = column === "cod_amount" ? [...def.fields, COLECTADO_DERIVADO] : def.fields;
+    const field =
+      candidatos.find((f) => Math.abs(ships.reduce((acc, x) => acc + valor(x, column, f, campos), 0) - total) <= tol) ?? null;
     campos[column] = field;
     if (!field) problemas.push(`${def.excel}: ningún campo suma ${r2(total)}`);
   }
@@ -142,7 +170,7 @@ export function filasDeLiquidacion(
   return (s.shipments ?? []).map((x) => {
     const m = (column: Column) => {
       const field = campos[column];
-      return field ? r2(valor(x, column, field)) : 0;
+      return field ? r2(valor(x, column, field, campos)) : 0;
     };
     const status = texto(x.statusDescription);
     const created = fechaLocal(x.createdAt, timeZone);

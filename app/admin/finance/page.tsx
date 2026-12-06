@@ -10132,13 +10132,16 @@ function BoxfulSync({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [lines, setLines] = useState<string[]>([]);
+  // Vacío: los últimos 45 días. Con fecha: el historial desde ese día.
+  const [desde, setDesde] = useState("");
 
   async function traer() {
     setBusy(true);
-    setMessage("Leyendo las liquidaciones de Boxful…");
+    setMessage(desde ? "Leyendo el historial de Boxful (puede tardar unos minutos)…" : "Leyendo las liquidaciones de Boxful…");
     setLines([]);
     try {
-      const res = await fetch(withStore("/api/finance/boxful-sync", storeCode), { method: "POST" });
+      const url = withStore("/api/finance/boxful-sync", storeCode) + (desde ? `&desde=${desde}` : "");
+      const res = await fetch(url, { method: "POST" });
       const json = await readApiJson(res);
       if (!res.ok || json.ok === false) throw new Error(json.error ?? "No se pudo leer Boxful");
       const items = (json.liquidaciones ?? []) as Array<{
@@ -10148,19 +10151,25 @@ function BoxfulSync({
         detalle: string;
       }>;
       const importadas = Number(json.importadas ?? 0);
-      const problemas = items.filter((i) => i.estado === "no_cuadra" || i.estado === "error" || i.estado === "sin_tiempo");
+      const pendientes = Number(json.tramosPendientes ?? 0) + items.filter((i) => i.estado === "sin_tiempo").length;
+      const problemas = items.filter((i) => i.estado === "no_cuadra" || i.estado === "error");
+      const desdeTexto = json.desde ? `desde el ${formatDate(String(json.desde))}` : "de los últimos 45 días";
       setMessage(
-        importadas
-          ? `Se ${importadas === 1 ? "importó 1 liquidación" : `importaron ${importadas} liquidaciones`} de Boxful.`
-          : problemas.length
-            ? "No se importó ninguna: revisa el detalle."
-            : "Ya estaban todas las liquidaciones de los últimos 45 días.",
+        [
+          importadas
+            ? `Se ${importadas === 1 ? "importó 1 liquidación" : `importaron ${importadas} liquidaciones`} de Boxful.`
+            : problemas.length
+              ? "No se importó ninguna nueva."
+              : `Ya estaban todas las liquidaciones ${desdeTexto}.`,
+          pendientes ? "Falta una parte del historial: vuelve a pulsar para seguir." : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
       );
-      setLines(
-        items
-          .filter((i) => i.estado !== "ya_estaba")
-          .map((i) => `${i.fecha ? formatDate(i.fecha) : "Sin fecha"} · ${i.confirmacion}: ${i.detalle}`),
-      );
+      const detalle = items
+        .filter((i) => i.estado !== "ya_estaba" && i.estado !== "sin_tiempo")
+        .map((i) => `${i.fecha ? formatDate(i.fecha) : "Sin fecha"} · ${i.confirmacion}: ${i.detalle}`);
+      setLines(detalle.length > 12 ? [...detalle.slice(0, 12), `… y ${detalle.length - 12} más.`] : detalle);
       if (importadas) await onImported();
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "No se pudo leer Boxful");
@@ -10171,12 +10180,23 @@ function BoxfulSync({
 
   return (
     <div className="mt-3 border-t border-border pt-3">
+      <label className="mb-2 block space-y-1">
+        <span className="text-xs font-medium text-muted-foreground">Desde (opcional, para el historial)</span>
+        <Input
+          type="date"
+          value={desde}
+          min="2025-01-01"
+          onChange={(e) => setDesde(e.target.value)}
+          disabled={busy}
+        />
+      </label>
       <Button type="button" variant="outline" size="sm" disabled={busy} onClick={traer} className="w-full gap-2">
         {busy ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
         {busy ? "Trayendo de Boxful…" : "Traer de Boxful"}
       </Button>
       <p className="mt-1.5 text-xs text-muted-foreground" aria-live="polite">
-        {message || "Kairo las trae solo cada día a las 9:26. Con este botón, ahora."}
+        {message ||
+          "Kairo trae solo cada día a las 9:26 las de los últimos 45 días. Con una fecha en «Desde», trae el historial desde ese día."}
       </p>
       {lines.length > 0 && (
         <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
