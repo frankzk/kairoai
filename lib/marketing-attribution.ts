@@ -1,5 +1,6 @@
 import type { OriginCampaign, IcomflyAdOrigin } from "./icomfly-ad-origin";
 import type { WhatsappAdCheck } from "./icomfly-whatsapp-ad";
+import type { LeadOrderOrigin } from "./lead-order-origin";
 import { matchOriginsToOrders } from "./marketing-real-orders";
 import type { OrderProfitabilityRow } from "./finance-orders";
 import type { MarketingPeriod } from "./marketing-dates";
@@ -36,6 +37,11 @@ export interface MarketingOriginRow {
    * checked it yet; `hasAd: false` = checked, no ad.
    */
   whatsappAd?: WhatsappAdCheck | null;
+  /**
+   * Orders Kairo created from Leads: how the lead was born
+   * (lib/lead-order-origin.ts). Absent / null = not checked yet.
+   */
+  leadOrigin?: LeadOrderOrigin | null;
   originSource?:
     | "icomfly"
     | "shopify_saved"

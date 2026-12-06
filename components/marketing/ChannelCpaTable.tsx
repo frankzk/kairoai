@@ -7,7 +7,7 @@
 // cuando la cobertura es parcial y sin inventar un costo cuando falta un dato.
 //
 // Origen dentro del canal (26/11/2026): arriba, el resumen de todos los
-// productos por canal → origen (bot, Leads en Kairo, asesora…; formulario,
+// productos por canal → origen (bot, Leads en Kairo según cómo nació el lead, asesora…; formulario,
 // carrito, Shopify); en cada producto abierto, el mismo detalle a un clic.
 // Solo pedidos, unidades y % del canal: el gasto no se separa por origen.
 //
@@ -132,7 +132,7 @@ function Cells({
 const ORIGIN_NOTE =
   "El gasto solo se puede separar por canal: el detalle muestra de dónde salieron los pedidos y de qué fuente llegaron, sin CPA propio.";
 const SOURCE_NOTE =
-  "Según la UTM del pedido o el anuncio de WhatsApp que abrió el chat. Sin dato: pedidos creados por el equipo (Leads, asesoras), que no guardan de dónde llegó el cliente.";
+  "Según la UTM del pedido o el anuncio de WhatsApp que abrió el chat. Sin dato: pedidos creados por el equipo sin anuncio registrado (Leads, asesoras) y leads que llegaron por la página web, cuyo carrito no guarda la UTM.";
 
 /** Share cell: bar + percentage (the bar takes the table's series color). */
 function Share({ share }: { share: number | null }) {
@@ -712,7 +712,7 @@ export function ChannelCpaTable({
         <p>
           {[
             ...notes,
-            "Página web = formulario, carrito recuperado y Shopify (hasta el 28/10). WhatsApp = bot de WhatsApp (desde anuncio u orgánico, según el anuncio que inició el chat en iComfly; «sin revisar» mientras Kairo no lo consultó), pedidos creados desde Leads en Kairo, asesoras en iComfly y pedidos MANUAL sin creador. Fuente = la UTM del pedido o el anuncio de WhatsApp que abrió el chat (Meta, TikTok, Google u otra); sin ninguno, la página web y el bot sin anuncio son orgánicos y los pedidos del equipo quedan sin dato. El gasto de Meta se reparte por el destino de cada conjunto de anuncios; TikTok cuenta como Página web. El total incluye campañas sin asignar y no es la suma de las filas.",
+            "Página web = formulario, carrito recuperado, Shopify (hasta el 28/10) y los pedidos creados desde Leads en Kairo de clientes que llegaron por la página (dejaron un carrito o tocaron su botón de WhatsApp). WhatsApp = bot de WhatsApp (desde anuncio u orgánico, según el anuncio que inició el chat en iComfly; «sin revisar» mientras Kairo no lo consultó), pedidos creados desde Leads en Kairo cuyo chat vino de un anuncio o que no tienen anuncio registrado, asesoras en iComfly y pedidos MANUAL sin creador. Fuente = la UTM del pedido o el anuncio de WhatsApp que abrió el chat (Meta, TikTok, Google u otra); sin ninguno, la página web y el bot sin anuncio son orgánicos y los pedidos del equipo quedan sin dato. El gasto de Meta se reparte por el destino de cada conjunto de anuncios; TikTok cuenta como Página web. El total incluye campañas sin asignar y no es la suma de las filas.",
           ].join(" ")}
         </p>
         {!searching && rows.length > PAGE && (
