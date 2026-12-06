@@ -1133,7 +1133,7 @@ function LegacyFinancePage() {
 
   async function rematchImports() {
     setRematching(true);
-    setRematchMessage("Re-emparejando con la base de Shopify...");
+    setRematchMessage("Re-emparejando con los pedidos de Kairo...");
     setError("");
     try {
       const res = await fetch(withStore("/api/finance/rematch", selectedStore.code), {
@@ -1150,7 +1150,10 @@ function LegacyFinancePage() {
           (settlements.total
             ? `, liquidaciones ${settlements.matched}/${settlements.total} con match`
             : "") +
-          "."
+          "." +
+          (Number(json.settlement_amounts_fixed) > 0
+            ? ` Se recuperaron los montos de ${json.settlement_amounts_fixed} filas de liquidación.`
+            : "")
       );
       await refresh();
     } catch (err) {
@@ -1730,6 +1733,9 @@ function LegacyFinancePage() {
                 importing={importing}
                 onImport={handleImport}
                 onDeleteImport={deleteSettlementImport}
+                rematching={rematching}
+                rematchMessage={rematchMessage}
+                onRematch={rematchImports}
               />
             )}
             {tab === "planilla" && verFinanzas && <PlanillaTab key={selectedStore.code} storeCode={selectedStore.code} />}
@@ -5290,6 +5296,9 @@ function SettlementsTab({
   importing,
   onImport,
   onDeleteImport,
+  rematching,
+  rematchMessage,
+  onRematch,
 }: {
   storeCode: FinanceStoreCode;
   imports: SettlementImport[];
@@ -5297,6 +5306,9 @@ function SettlementsTab({
   importing: boolean;
   onImport: (event: FormEvent<HTMLFormElement>) => void;
   onDeleteImport: (id: number) => Promise<void>;
+  rematching: boolean;
+  rematchMessage: string;
+  onRematch: () => void;
 }) {
   const [selectedImportId, setSelectedImportId] = useState<number | null>(imports[0]?.id ?? null);
   const [importSort, setImportSort] = useState<SettlementImportSort>("recent");
@@ -5527,8 +5539,8 @@ function SettlementsTab({
         </Card>
       )}
 
-      <div className="grid gap-6 xl:grid-cols-[360px_1fr]">
-      <Card>
+      <div className="grid gap-6 xl:grid-cols-[360px_minmax(0,1fr)]">
+      <Card className="min-w-0">
         <CardHeader>
           <CardTitle className="text-base">Importar liquidacion</CardTitle>
           <p className="text-xs text-muted-foreground">
@@ -5629,13 +5641,32 @@ function SettlementsTab({
                 </p>
               )}
             </div>
+            {sortedImports.length > 0 && (
+              <div className="mt-3 border-t border-border pt-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={rematching}
+                  onClick={onRematch}
+                  className="w-full gap-2"
+                  title="Vuelve a cruzar las liquidaciones ya cargadas con los pedidos de Kairo"
+                >
+                  <RefreshCw className={`h-4 w-4 ${rematching ? "animate-spin" : ""}`} />
+                  {rematching ? "Re-emparejando..." : "Re-emparejar"}
+                </Button>
+                <p className="mt-1.5 text-xs text-muted-foreground" aria-live="polite">
+                  {rematchMessage || "Vuelve a cruzar los archivos ya subidos con los pedidos. No hace falta subirlos de nuevo."}
+                </p>
+              </div>
+            )}
           </div>
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="min-w-0">
         <CardHeader>
-          <CardTitle className="text-base">
+          <CardTitle className="break-words text-base">
             {selectedImport ? selectedImport.file_name : "Sin liquidaciones importadas"}
           </CardTitle>
           {selectedImport?.file_name && (
@@ -5645,8 +5676,17 @@ function SettlementsTab({
           )}
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-5">
-            <MiniStat label="Corte" value={selectedImport?.period_end ? formatDate(selectedImport.period_end) : "-"} />
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 2xl:grid-cols-5">
+            {selectedImport ? (
+              <CorteEditable
+                key={selectedImport.id}
+                item={selectedImport}
+                storeCode={storeCode}
+                onSaved={handleCobroGuardado}
+              />
+            ) : (
+              <MiniStat label="Corte" value="-" />
+            )}
             <MiniStat label="Filas" value={selectedImport?.total_rows ?? 0} />
             <MiniStat label="Match Shopify" value={settlementMatchCounts.matched} />
             <MiniStat label="Sin match" value={settlementMatchCounts.unmatched} />
@@ -9096,7 +9136,7 @@ function BoxfulFilesTab({
                 disabled={rematching}
                 onClick={onRematch}
                 className="gap-2"
-                title="Vuelve a cruzar los Boxful/liquidaciones ya cargados con la base actual de Shopify"
+                title="Vuelve a cruzar los Boxful/liquidaciones ya cargados con los pedidos de Kairo"
               >
                 <RefreshCw className={`h-4 w-4 ${rematching ? "animate-spin" : ""}`} />
                 {rematching ? "Re-emparejando..." : "Re-emparejar"}
@@ -10070,6 +10110,110 @@ function CobroLiquidacion({
 
       {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
     </div>
+  );
+}
+
+// La fecha de corte de una liquidacion se escribe a mano al subir el Excel: si
+// se tecleo mal, se corrige aca sin borrar el import ni volver a subirlo.
+function CorteEditable({
+  item,
+  storeCode,
+  onSaved,
+}: {
+  item: SettlementImport;
+  storeCode: FinanceStoreCode;
+  onSaved: (updated: SettlementImport) => void;
+}) {
+  const [editando, setEditando] = useState(false);
+  const [fecha, setFecha] = useState(item.period_end ?? "");
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState("");
+
+  function abrir() {
+    setFecha(item.period_end ?? "");
+    setError("");
+    setEditando(true);
+  }
+
+  async function guardar(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!fecha) {
+      setError("Elige una fecha.");
+      return;
+    }
+    if (fecha === item.period_end) {
+      setEditando(false);
+      return;
+    }
+    setGuardando(true);
+    setError("");
+    try {
+      const res = await fetch(withStore("/api/finance/settlements", storeCode), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ import_id: item.id, period_end: fecha }),
+      });
+      const json = await readApiJson(res);
+      if (!res.ok) throw new Error(json.error ?? "No se pudo corregir la fecha");
+      onSaved(json.import as SettlementImport);
+      setEditando(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo corregir la fecha");
+    } finally {
+      setGuardando(false);
+    }
+  }
+
+  if (!editando) {
+    return (
+      <div className="min-w-0 border border-border bg-background p-3">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-xs text-muted-foreground">Corte</p>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            onClick={abrir}
+            aria-label="Corregir la fecha de corte"
+            title="Corregir la fecha de corte"
+            className="-my-1.5 -mr-1.5 h-7 w-7 shrink-0 text-muted-foreground"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+        <p className="mt-1 text-lg font-semibold">{item.period_end ? formatDate(item.period_end) : "-"}</p>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={guardar} className="min-w-0 border border-primary/60 bg-background p-3">
+      <label className="block text-xs text-muted-foreground">
+        Corte
+        <Input
+          type="date"
+          value={fecha}
+          onChange={(e) => setFecha(e.target.value)}
+          disabled={guardando}
+          autoFocus
+          required
+          className="mt-1"
+        />
+      </label>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button type="submit" size="sm" disabled={guardando}>
+          {guardando ? "Guardando..." : "Guardar"}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" disabled={guardando} onClick={() => setEditando(false)}>
+          Cancelar
+        </Button>
+      </div>
+      {error && (
+        <p role="alert" className="mt-2 text-xs text-destructive">
+          {error}
+        </p>
+      )}
+    </form>
   );
 }
 

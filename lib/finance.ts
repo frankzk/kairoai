@@ -9,6 +9,7 @@ import { normalizeForzaGuide } from "./forza";
 import { planForzaSync, type ForzaOrderGuide, type ForzaTrackedGuide } from "./forza-sync-plan";
 import { isDeliveryRecheckDue, planMoovinSync } from "./moovin-sync-plan";
 import { normalizeMatchKey } from "./order-matching";
+import { montosDeFilaLiquidacion, resumenPorEstado } from "./settlement-columns";
 import { tieneDrop } from "./drop";
 import { listDropOrdersByGuides } from "./drop-db";
 import type { DropOrderRow } from "./drop-pedidos";
@@ -230,6 +231,124 @@ export async function deleteSettlementImport(
     .eq("id", id)
     .eq("store_id", storeId);
   if (error) throw new Error(`deleteSettlementImport: ${error.message}`);
+}
+
+/**
+ * Recupera los montos de las filas de liquidacion que entraron en 0 porque el
+ * Excel traia los titulos nuevos de Boxful (lib/settlement-columns.ts). No hace
+ * falta volver a subir el archivo: cada fila guarda su copia del Excel en
+ * `raw_row`. Solo toca filas con todo en 0 que tienen la columna "Liquidado";
+ * despues recalcula el resumen por estado de las liquidaciones afectadas (el
+ * total del archivo no cambia: sale de la hoja Consolidado).
+ * Lo corre "Re-emparejar". Devuelve cuantas filas corrigio.
+ */
+export async function releerMontosDeLiquidaciones(storeId: number): Promise<number> {
+  const db = getDB();
+  const PAGINA = 500;
+  const pendientes: Array<{ id: number; import_id: number; raw_row: Record<string, unknown> | null }> = [];
+  for (let from = 0; ; from += PAGINA) {
+    const { data, error } = await db
+      .from("settlement_rows")
+      .select("id, import_id, raw_row")
+      .eq("store_id", storeId)
+      .eq("amount_to_liquidate", 0)
+      .eq("cod_amount", 0)
+      .eq("delivery_cost", 0)
+      .not("raw_row->>Liquidado", "is", null)
+      .order("id", { ascending: true })
+      .range(from, from + PAGINA - 1);
+    if (error) throw new Error(`releerMontosDeLiquidaciones: ${error.message}`);
+    const page = (data ?? []) as typeof pendientes;
+    pendientes.push(...page);
+    if (page.length < PAGINA) break;
+  }
+
+  const imports = new Set<number>();
+  let corregidas = 0;
+  const LOTE = 25;
+  for (let i = 0; i < pendientes.length; i += LOTE) {
+    await Promise.all(
+      pendientes.slice(i, i + LOTE).map(async (fila) => {
+        const montos = montosDeFilaLiquidacion(fila.raw_row ?? {});
+        const { service_type, ...dinero } = montos;
+        // Una fila que de verdad vale 0 se deja como esta.
+        if (!Object.values(dinero).some((n) => n !== 0)) return;
+        const { error } = await db
+          .from("settlement_rows")
+          .update({ ...dinero, ...(service_type ? { service_type } : {}) })
+          .eq("id", fila.id)
+          .eq("store_id", storeId);
+        if (error) throw new Error(`releerMontosDeLiquidaciones: ${error.message}`);
+        imports.add(fila.import_id);
+        corregidas += 1;
+      })
+    );
+  }
+
+  for (const importId of Array.from(imports)) {
+    const { data, error } = await db
+      .from("settlement_rows")
+      .select("settlement_status, amount_to_liquidate")
+      .eq("store_id", storeId)
+      .eq("import_id", importId)
+      .range(0, 9999);
+    if (error) throw new Error(`releerMontosDeLiquidaciones: ${error.message}`);
+    const status_summary = resumenPorEstado(
+      (data ?? []) as Array<{ settlement_status: string; amount_to_liquidate: number }>
+    );
+    const upd = await db
+      .from("settlement_imports")
+      .update({ status_summary })
+      .eq("id", importId)
+      .eq("store_id", storeId);
+    if (upd.error) throw new Error(`releerMontosDeLiquidaciones: ${upd.error.message}`);
+  }
+  return corregidas;
+}
+
+/**
+ * Corrige la fecha de corte de una liquidacion ya importada (se escribe a mano
+ * al subir el Excel y se puede teclear mal). Mueve tambien la etiqueta
+ * "Corte AAAA-MM-DD" si era la automatica, y la fecha del control de archivos
+ * de Boxful, que es un extra: si falla, la liquidacion ya quedo corregida.
+ * Devuelve null si la liquidacion no es de esa tienda.
+ */
+export async function updateSettlementImportCutoff(
+  id: number,
+  storeId: number,
+  periodEnd: string
+): Promise<SettlementImport | null> {
+  const db = getDB();
+  const actual = await db
+    .from("settlement_imports")
+    .select("period_label")
+    .eq("id", id)
+    .eq("store_id", storeId)
+    .maybeSingle();
+  if (actual.error) throw new Error(`updateSettlementImportCutoff: ${actual.error.message}`);
+  if (!actual.data) return null;
+  const label = String((actual.data as { period_label?: string | null }).period_label ?? "");
+  const cambios: { period_end: string; period_label?: string } = { period_end: periodEnd };
+  if (!label || /^Corte \d{4}-\d{2}-\d{2}$/.test(label)) cambios.period_label = `Corte ${periodEnd}`;
+
+  const { data, error } = await db
+    .from("settlement_imports")
+    .update(cambios)
+    .eq("id", id)
+    .eq("store_id", storeId)
+    .select()
+    .maybeSingle();
+  if (error) throw new Error(`updateSettlementImportCutoff: ${error.message}`);
+  if (!data) return null;
+
+  const control = await db
+    .from("boxful_file_controls")
+    .update({ cutoff_date: periodEnd, updated_at: new Date().toISOString() })
+    .eq("store_id", storeId)
+    .eq("import_id", id)
+    .eq("file_type", "liquidacion");
+  if (control.error) console.warn("[updateSettlementImportCutoff] control de archivos:", control.error.message);
+  return data as SettlementImport;
 }
 
 /**

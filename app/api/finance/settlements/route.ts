@@ -14,6 +14,7 @@ import {
   insertSettlementRows,
   listSettlementImports,
   listSettlementRows,
+  updateSettlementImportCutoff,
   updateSettlementImportMatchCounts,
   updateSettlementRowFields,
   upsertBoxfulFileControl,
@@ -22,6 +23,7 @@ import {
   type SettlementRow,
 } from "@/lib/finance";
 import { toFriendlyErrorMessage } from "@/lib/api-errors";
+import { columnasDeDineroFaltantes, montoDeCelda as money, montosDeFilaLiquidacion } from "@/lib/settlement-columns";
 import { getRequiredStoreConfig, getRequiredStoreFromSearchParams } from "@/lib/stores";
 import { refreshFinanceDatasetCache } from "@/app/api/finance/_shared/orders-dataset";
 
@@ -89,6 +91,17 @@ export async function POST(req: NextRequest) {
     const settlementRows = parseSettlementRows(workbook);
     if (!settlementRows.length) {
       return NextResponse.json({ error: "No se encontraron filas en la hoja Envios" }, { status: 400 });
+    }
+    // Un Excel con otros titulos entraria con todos los montos en 0 sin avisar
+    // (paso con el formato nuevo de Boxful, 05/11/2026). Mejor no importarlo.
+    const faltantes = columnasDeDineroFaltantes(settlementRows[0].raw);
+    if (faltantes.length) {
+      return NextResponse.json(
+        {
+          error: `El archivo no trae las columnas de dinero que Kairo conoce (${faltantes.join("; ")}). No se importó: avisa para agregar el formato nuevo.`,
+        },
+        { status: 400 }
+      );
     }
 
     const consolidated = parseConsolidated(workbook);
@@ -216,6 +229,30 @@ export async function PATCH(req: NextRequest) {
   const store = getRequiredStoreFromSearchParams(req.nextUrl.searchParams);
   if (!store) return missingStoreResponse();
   const body = await req.json().catch(() => null);
+
+  // Corregir la fecha de corte de una liquidacion: body { import_id, period_end }.
+  if (body?.import_id != null) {
+    const importId = Number(body.import_id);
+    const periodEnd = fechaDeCorte(body.period_end);
+    if (!Number.isInteger(importId) || importId <= 0) {
+      return NextResponse.json({ error: "Liquidación no válida" }, { status: 400 });
+    }
+    if (!periodEnd) {
+      return NextResponse.json({ error: "Indica una fecha de corte válida" }, { status: 400 });
+    }
+    try {
+      const updated = await updateSettlementImportCutoff(importId, store.id, periodEnd);
+      if (!updated) return NextResponse.json({ error: "Liquidación no encontrada" }, { status: 404 });
+      await refreshFinanceDatasetCache(store).catch((cacheErr) =>
+        console.warn("[finance/settlements PATCH cache]", cacheErr)
+      );
+      return NextResponse.json({ ok: true, import: updated });
+    } catch (err) {
+      const message = toFriendlyErrorMessage(err, "Error al corregir la fecha de corte");
+      return NextResponse.json({ error: message }, { status: 500 });
+    }
+  }
+
   const id = Number(body?.id);
   if (!id) return NextResponse.json({ error: "id de fila requerido" }, { status: 400 });
 
@@ -295,14 +332,8 @@ function parseSettlementRows(workbook: XLSX.WorkBook): ParsedSettlementRow[] {
         customer_phone: text(raw.Telefono),
         created_on: parseDate(text(raw["Creado en"])),
         courier: text(raw.Courier),
-        service_type: text(raw["Tipo de Servicio"]),
-        cod_amount: money(raw["Monto COD"]),
-        cod_commission: money(raw["Monto de comision COD"]),
-        card_commission: money(raw["Com. Tarjeta"]),
-        delivery_cost: money(raw["Costo de entrega"]),
-        pick_pack_cost: money(raw["Pick&Pack"]),
-        packaging_cost: money(raw.Empaque),
-        amount_to_liquidate: money(raw["A Liquidar"]),
+        // Boxful cambio los titulos de dinero: lib/settlement-columns.ts lee los dos formatos.
+        ...montosDeFilaLiquidacion(raw),
         settlement_status: settlementStatus,
         internal_status: mapSettlementStatus(settlementStatus),
       };
@@ -394,12 +425,6 @@ function text(value: unknown): string {
   return String(value ?? "").trim();
 }
 
-function money(value: unknown): number {
-  const raw = text(value);
-  if (!raw || raw === "-") return 0;
-  return Number(raw.replace(/,/g, "").replace(/[^0-9.-]/g, "")) || 0;
-}
-
 function parseDate(value: string): string | null {
   if (!value) return null;
   const parts = value.split(/[/-]/).map(Number);
@@ -409,6 +434,17 @@ function parseDate(value: string): string | null {
   }
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString().slice(0, 10);
+}
+
+/** "AAAA-MM-DD" de un dia que existe, entre 2020 y 2100; si no, null. */
+function fechaDeCorte(value: unknown): string | null {
+  const raw = typeof value === "string" ? value.trim() : "";
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!m) return null;
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (year < 2020 || year > 2100) return null;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day ? raw : null;
 }
 
 function nullableDate(value: string): string | null {
