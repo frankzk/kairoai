@@ -173,6 +173,7 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
         escalar: `CPA real de 3 días ≤ USD ${DECISION_RULES.targetCpaUsd} con ${DECISION_RULES.scaleMinRealOrders} o más pedidos reales`,
         bajar: `CPA real de 3 días sobre USD ${DECISION_RULES.targetCpaUsd} y hasta USD ${DECISION_RULES.lowerMaxCpaUsd}`,
         apagar: `CPA real de 3 días sobre USD ${DECISION_RULES.lowerMaxCpaUsd}, o USD ${DECISION_RULES.killNoOrdersSpendUsd} o más de gasto sin pedidos reales`,
+        frenos_para_bajar_o_apagar: `No se baja ni se apaga con menos de USD ${DECISION_RULES.cutMinSpendUsd} de gasto en los 3 días, ni cuando el CPA real de los últimos ${DECISION_RULES.confirmWindowDays} días completos está dentro de la meta (queda en "mantener")`,
         muestra_minima: `Un día o un producto se evalúa con ${t.evalMinRealOrders} o más pedidos reales, o con USD ${t.evalSpendMultiple * t.cpaUsd} de gasto`,
       },
       definiciones: DEFINICIONES,

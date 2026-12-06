@@ -1782,3 +1782,23 @@ viejos «desde anuncio» puede quedar corto (si el cliente tocó otro anuncio
 después de comprar, el anterior ya no está). Por contacto iComfly da el título y
 el enlace del anuncio, no su ID: se sabe que vino de un anuncio, no de qué
 campaña. El gasto se sigue separando solo por canal.
+
+## Marketing: frenos para bajar o apagar una campaña (2026-12-06)
+
+Las decisiones de campaña (`decideCampaign` en `lib/marketing-decisions.ts`:
+escalar, bajar, apagar) siguen leyendo el CPA real de los últimos 3 días
+completos, pero un corte (bajar o apagar) ahora pasa dos frenos:
+
+- **Muestra mínima:** con menos de 3 × el CPA objetivo de gasto en los 3 días
+  (`cutMinSpendUsd`, USD 25,50 con la meta de 8,50) no se baja ni se apaga:
+  uno o dos pedidos mueven el CPA de «apagar» a «escalar». El apagado por gasto
+  sin pedidos usa el mismo mínimo (antes 2 ×, USD 17).
+- **Los 7 días:** si el CPA real de los últimos 7 días completos (`row.days7`,
+  sin días faltantes y con pedidos) está dentro de la meta, los 3 días malos son
+  una racha: queda «Mantener» con las dos cifras en el detalle
+  (`window.cpaReal7`). Unos 7 días incompletos o sin pedidos no frenan nada.
+
+Los frenos solo evitan cortes: no convierten nada en «Escalar», y el gasto
+mínimo no frena un escalado. El aviso de «Hoy» conserva su umbral de 2 × la
+meta (`todayNoOrdersSpendUsd`) y sigue sin cambiar la acción. El conector MCP
+publica la regla en `reglas_de_decision.frenos_para_bajar_o_apagar`.

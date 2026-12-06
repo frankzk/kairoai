@@ -13,6 +13,11 @@
 //   sin detalle) en las últimas 72 h: "En aprendizaje".
 // - Se evalúa por campaña: las fuentes no traen métricas por conjunto de
 //   anuncios, así que una ABO también se evalúa entera (se anota).
+// - No se baja ni se apaga con poco gasto ni contra los 7 días (06/12/2026):
+//   con menos de 3 × el CPA objetivo de gasto en la ventana (USD 25,50) todavía
+//   no hay muestra, y si el CPA real de los últimos 7 días completos está
+//   dentro de la meta, los 3 días son una racha: se mantiene. Antes una
+//   campaña con USD 12 y un pedido (CPA 12) salía para apagar.
 // - Nunca se decide con promedios de desgloses (ubicaciones, edad, género):
 //   solo con el total de la campaña o del anuncio.
 // - "Pasar a COST CAP" (25/11/2026) es la única decisión que NO usa pedidos
@@ -43,8 +48,17 @@ export const DECISION_RULES = {
   reduceStep: 0.2,
   /** Sobre la meta y hasta aquí: bajar. Por encima: apagar. */
   lowerMaxCpaUsd: 11,
-  /** Gasto sin ningún pedido real que apaga (2 × CPA objetivo). */
-  killNoOrdersSpendUsd: 2 * MARKETING_TARGETS.cpaUsd,
+  /**
+   * Gasto mínimo de la ventana para bajar o apagar (3 × CPA objetivo): con
+   * menos, uno o dos pedidos cambian el CPA de "apagar" a "escalar".
+   */
+  cutMinSpendUsd: MARKETING_TARGETS.evalSpendMultiple * MARKETING_TARGETS.cpaUsd,
+  /** Días completos de la ventana larga que puede frenar un corte (hoy − 7 … ayer). */
+  confirmWindowDays: 7,
+  /** Gasto sin ningún pedido real que apaga: el mismo mínimo para cortar. */
+  killNoOrdersSpendUsd: MARKETING_TARGETS.evalSpendMultiple * MARKETING_TARGETS.cpaUsd,
+  /** Gasto de HOY sin pedidos reales que levanta el aviso (2 × CPA objetivo; solo avisa). */
+  todayNoOrdersSpendUsd: 2 * MARKETING_TARGETS.cpaUsd,
   /** COST CAP: desde estas compras reportadas por Meta del anuncio en la ventana… */
   costCapMinPurchases: 3,
   /** …y costo por compra (gasto ÷ compras de Meta) por debajo de esto. */
@@ -88,6 +102,11 @@ export interface DecisionWindow {
   partial: boolean;
   /** CPA con todos los pedidos creados (anulados incluidos); sin dato si no se pudo repartir. */
   cpaAll?: number | null;
+  /**
+   * CPA real de los últimos 7 días completos, cuando frenó un corte: los 3
+   * días decían bajar o apagar y los 7 están dentro de la meta.
+   */
+  cpaReal7?: number | null;
 }
 
 /**
@@ -277,6 +296,16 @@ function window3(row: CampaignActionRow): DecisionWindow {
   };
 }
 
+/**
+ * CPA real de los 7 días completos, solo si se puede leer entero: con gasto,
+ * con pedidos reales y sin días faltantes. Null = los 7 días no dicen nada.
+ */
+function cpaReal7(row: Pick<CampaignActionRow, "days7">): number | null {
+  const w = row.days7;
+  if (!w || w.partial || w.spendUsd == null || w.real == null) return null;
+  return w.spendUsd > 0 && w.real > 0 ? w.spendUsd / w.real : null;
+}
+
 /** Today's window raises a flag when it already looks like "apagar". */
 export function todayAlert(
   row: Pick<CampaignActionRow, "today">,
@@ -285,7 +314,7 @@ export function todayAlert(
   const { spendUsd, real } = row.today;
   if (spendUsd == null || real == null || spendUsd <= 0) return null;
   if (real === 0)
-    return spendUsd >= rules.killNoOrdersSpendUsd
+    return spendUsd >= rules.todayNoOrdersSpendUsd
       ? `Hoy: ${usd(spendUsd)} sin pedidos reales.`
       : null;
   const cpa = spendUsd / real;
@@ -420,6 +449,20 @@ export function decideCampaign(
     cpa = w.cpaReal;
   const target = rules.targetCpaUsd;
   if (spend <= 0) return out("mantener", "Sin gasto en los últimos 3 días.");
+  // Antes de bajar o apagar: que haya muestra y que los 7 días no digan lo contrario.
+  const wouldCut = (cpa != null && cpa > target) || (real === 0 && spend >= rules.killNoOrdersSpendUsd);
+  if (wouldCut && spend < rules.cutMinSpendUsd)
+    return out(
+      "mantener",
+      `${cpa != null ? `CPA real 3 días ${usd(cpa)} con` : "Solo"} ${usd(spend)} de gasto: no se baja ni se apaga con menos de ${usd(rules.cutMinSpendUsd)} en 3 días.`,
+    );
+  const cpa7 = wouldCut ? cpaReal7(row) : null;
+  if (cpa7 != null && cpa7 <= target)
+    return out(
+      "mantener",
+      `${cpa != null ? `CPA real 3 días ${usd(cpa)}` : `${usd(spend)} en 3 días sin pedidos reales`}, pero en 7 días va en ${usd(cpa7)}, dentro de la meta de ${usd(target)}: no se baja ni se apaga.`,
+      { window: { ...w, cpaReal7: cpa7 } },
+    );
   if (real === 0 && spend >= rules.killNoOrdersSpendUsd)
     return out(
       "apagar",

@@ -528,8 +528,11 @@ function ActionQueue({
         por compra menor a {usd(DECISION_RULES.costCapMaxCostPerPurchaseUsd)};
         el botón crea el anuncio en la COST CAP del mismo producto, siempre
         con confirmación. Por campaña (las fuentes no traen conjuntos de anuncios; una
-        ABO se evalúa entera). Pedidos con ≈: reparto por producto. Hoy solo
-        avisa. «Hecho» queda en el registro de cambios: un presupuesto tocado
+        ABO se evalúa entera). Pedidos con ≈: reparto por producto. No se
+        baja ni se apaga con menos de {usd(DECISION_RULES.cutMinSpendUsd)} de
+        gasto en los 3 días, ni cuando el CPA real de{" "}
+        {count(DECISION_RULES.confirmWindowDays)} días está dentro de la meta.
+        Hoy solo avisa. «Hecho» queda en el registro de cambios: un presupuesto tocado
         no se escala en {count(DECISION_RULES.learningHours)} h.
       </p>
       {moving && (
