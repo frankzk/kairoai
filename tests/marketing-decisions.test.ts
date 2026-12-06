@@ -116,12 +116,79 @@ describe("reglas de decisión (ventana de 3 días completos, CPA real)", () => {
       targetCpaUsd: 8.5,
       scaleMinRealOrders: 5,
       lowerMaxCpaUsd: 11,
-      killNoOrdersSpendUsd: 17,
+      // Para bajar o apagar hacen falta 3 × la meta de gasto en la ventana.
+      cutMinSpendUsd: 25.5,
+      killNoOrdersSpendUsd: 25.5,
+      todayNoOrdersSpendUsd: 17,
+      confirmWindowDays: 7,
       costCapMinPurchases: 3,
       costCapMaxCostPerPurchaseUsd: 7,
       learningHours: 72,
       scaleStep: 0.2,
       reduceStep: 0.2,
+    });
+  });
+
+  // 06/12/2026: con poco gasto uno o dos pedidos deciden el CPA, y una racha
+  // de 3 días no borra una semana buena. Antes ambas salían para apagar.
+  describe("no baja ni apaga con poca muestra ni contra los 7 días", () => {
+    const days7 = (spend: number, real: number, patch: Partial<Window> = {}) =>
+      days3(spend, real, patch);
+
+    it("con menos de USD 25,50 en 3 días no baja ni apaga, aunque el CPA sea alto", () => {
+      // CPA 12 (apagar) y CPA 10 (bajar), con muy poco gasto.
+      expect(decide(row({ days3: days3(12, 1) }))).toMatchObject({
+        action: "mantener",
+        detail:
+          "CPA real 3 días USD 12,00 con USD 12,00 de gasto: no se baja ni se apaga con menos de USD 25,50 en 3 días.",
+      });
+      expect(action(row({ days3: days3(20, 2) }))).toBe("mantener");
+      // Con la muestra completa, las mismas cifras cortan.
+      expect(action(row({ days3: days3(36, 3) }))).toBe("apagar");
+      expect(action(row({ days3: days3(30, 3) }))).toBe("bajar");
+    });
+
+    it("el gasto mínimo no frena un escalado", () => {
+      expect(action(row({ days3: days3(20, 5) }))).toBe("escalar");
+    });
+
+    it("si los 7 días están dentro de la meta, no baja ni apaga", () => {
+      // WSP Saw Palmetto: 3 días malos, 7 días en USD 7,74.
+      const d = decide(row({ days3: days3(60, 4), days7: days7(154.8, 20) }));
+      expect(d).toMatchObject({
+        action: "mantener",
+        detail:
+          "CPA real 3 días USD 15,00, pero en 7 días va en USD 7,74, dentro de la meta de USD 8,50: no se baja ni se apaga.",
+      });
+      expect(d?.window.cpaReal7).toBeCloseTo(7.74);
+      // También frena un "bajar" y un "apagar" por gasto sin pedidos.
+      expect(action(row({ days3: days3(30, 3), days7: days7(84, 10) }))).toBe("mantener");
+      expect(
+        decide(row({ days3: days3(30, 0), days7: days7(80, 10) })),
+      ).toMatchObject({
+        action: "mantener",
+        detail:
+          "USD 30,00 en 3 días sin pedidos reales, pero en 7 días va en USD 8,00, dentro de la meta de USD 8,50: no se baja ni se apaga.",
+      });
+    });
+
+    it("si los 7 días también están sobre la meta, corta como antes", () => {
+      expect(action(row({ days3: days3(60, 4), days7: days7(180, 20) }))).toBe("apagar");
+      expect(action(row({ days3: days3(30, 3), days7: days7(100, 10) }))).toBe("bajar");
+    });
+
+    it("unos 7 días incompletos o sin pedidos no frenan nada", () => {
+      expect(
+        action(row({ days3: days3(60, 4), days7: days7(154.8, 20, { partial: true }) })),
+      ).toBe("apagar");
+      expect(action(row({ days3: days3(60, 4), days7: days7(60, 0) }))).toBe("apagar");
+      expect(
+        action(row({ days3: days3(60, 4), days7: w({ spendUsd: null, real: null }) })),
+      ).toBe("apagar");
+    });
+
+    it("los 7 días buenos no convierten un corte en escalado", () => {
+      expect(action(row({ days3: days3(60, 4), days7: days7(100, 20) }))).toBe("mantener");
     });
   });
 
@@ -206,19 +273,19 @@ describe("reglas de decisión (ventana de 3 días completos, CPA real)", () => {
     });
   });
 
-  it("apaga con USD 17 o más en 3 días sin ningún pedido real", () => {
-    expect(decide(row({ days3: days3(17, 0) }))).toMatchObject({
+  it("apaga con USD 25,50 o más en 3 días sin ningún pedido real", () => {
+    expect(decide(row({ days3: days3(25.5, 0) }))).toMatchObject({
       action: "apagar",
       detail:
-        "USD 17,00 en 3 días sin pedidos reales (se apaga desde USD 17,00).",
+        "USD 25,50 en 3 días sin pedidos reales (se apaga desde USD 25,50).",
     });
-    expect(decide(row({ days3: days3(16.99, 0) }))).toMatchObject({
+    expect(decide(row({ days3: days3(25.49, 0) }))).toMatchObject({
       action: "mantener",
       detail:
-        "USD 16,99 en 3 días sin pedidos reales; se apaga desde USD 17,00.",
+        "USD 25,49 en 3 días sin pedidos reales; se apaga desde USD 25,50.",
     });
     // A fraction of an estimated order is still a CPA far above 11.
-    expect(action(row({ days3: days3(17, 0.2) }))).toBe("apagar");
+    expect(action(row({ days3: days3(26, 0.2) }))).toBe("apagar");
     expect(decide(row({ days3: days3(0, 0) }))).toMatchObject({
       action: "mantener",
       detail: "Sin gasto en los últimos 3 días.",
