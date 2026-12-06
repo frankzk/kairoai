@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 import { readWorkbook, sheetToJson } from "@/lib/xlsx";
-import { buildShopifyMatchIndex, findShopifyOrderForRow } from "@/lib/order-matching";
+import { buildShopifyMatchIndex, findOrderForSettlementRow } from "@/lib/order-matching";
 import {
   getPersistedShopifyOrderForMatch,
-  loadShopifyOrdersForMatching,
+  loadOrdersForMatching,
   settlementShopifyMatchFields,
   type MatchableShopifyOrder as ShopifySettlementOrder,
 } from "@/lib/finance-matching";
@@ -92,7 +92,7 @@ export async function POST(req: NextRequest) {
     }
 
     const consolidated = parseConsolidated(workbook);
-    const shopifyOrders = await loadShopifyOrdersForMatching(
+    const shopifyOrders = await loadOrdersForMatching(
       periodStart ?? inferEarliestDate(settlementRows),
       store.id
     );
@@ -102,7 +102,10 @@ export async function POST(req: NextRequest) {
     let matchedRows = 0;
 
     const pendingRows = settlementRows.map((row) => {
-      const shopify = findShopifyOrderForRow({ order_name: row.order_name }, matchIndex);
+      const shopify = findOrderForSettlementRow(
+        { order_name: row.order_name, guide_number: row.guide_number },
+        matchIndex
+      );
       if (shopify) matchedRows++;
 
       const status = statusSummary[row.settlement_status] ?? {

@@ -30,6 +30,7 @@ import { dropGroupToStatus, type DropResumen } from "@/lib/drop-pedidos";
 import { wynTransitPhase } from "./wyn-phase";
 import {
   buildShopifyMatchIndex,
+  findOrderForSettlementRow,
   extractExternalOrderCodesFromText,
   findShopifyOrderForRow,
   getOrderMatchKeys,
@@ -84,6 +85,8 @@ export interface ShopifyOrderSummary {
   line_items: ProductLineItem[];
   /** Pedido que existe solo en iComfly (lib/icomfly-pedidos.ts): su id y estado alla. */
   icomfly?: { id: string; estado: string };
+  /** Codigos con que el courier conoce el pedido (lib/icomfly-pedidos.ts, aliasesPedidoIcomfly). */
+  match_aliases?: string[];
 }
 
 export interface TrackableOrderRow {
@@ -1572,10 +1575,11 @@ export function enrichSettlementRowsWithShopify(
 
   const shopifyByMatchKey = buildShopifyMatchIndex(shopifyOrders);
   return rows.map((row) => {
-    const shopify = findShopifyOrderForRow(
+    const shopify = findOrderForSettlementRow(
       {
         order_name: row.order_name,
         shopify_order_name: row.shopify_order_name,
+        guide_number: row.guide_number,
       },
       shopifyByMatchKey
     );

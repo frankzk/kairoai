@@ -7,6 +7,14 @@ export interface MatchableShopifyOrderLike {
   order_number?: number | null;
   note?: string | null;
   note_attributes?: Array<{ name?: string | null; value?: string | null }>;
+  /**
+   * Otros numeros con los que el courier conoce el pedido. Los pedidos que
+   * estan solo en iComfly se llaman "IC-..." en Kairo, pero a Boxful llegan con
+   * el codigo de iComfly ("#1793328763068274494", "MANUAL-1793293677421-T5PIO").
+   */
+  match_aliases?: string[];
+  /** La guia del pedido: ultimo recurso para cruzar una liquidacion (findOrderForSettlementRow). */
+  tracking_number?: string | null;
 }
 
 export interface OrderMatchKeySource {
@@ -114,7 +122,24 @@ export function buildShopifyMatchIndex<T extends MatchableShopifyOrderLike>(
       if (!byKey.has(key)) byKey.set(key, order);
     }
   }
+  // Despues de los nombres: un alias nunca le quita el lugar al nombre de otro pedido.
+  for (const order of orders) {
+    for (const key of (order.match_aliases ?? []).map(normalizeMatchKey)) {
+      if (key && !byKey.has(key)) byKey.set(key, order);
+    }
+  }
+  // Las guias van con prefijo: nunca chocan con un nombre o un codigo de pedido.
+  for (const order of orders) {
+    const key = guideMatchKey(order.tracking_number);
+    if (key && !byKey.has(key)) byKey.set(key, order);
+  }
   return byKey;
+}
+
+// Una guia corta o vacia no identifica un pedido.
+function guideMatchKey(guide: string | null | undefined): string {
+  const key = normalizeMatchKey(guide ?? "");
+  return key.length >= 6 ? `guia:${key}` : "";
 }
 
 export function findShopifyOrderForRow<T extends MatchableShopifyOrderLike>(
@@ -126,6 +151,23 @@ export function findShopifyOrderForRow<T extends MatchableShopifyOrderLike>(
     if (order) return order;
   }
   return undefined;
+}
+
+/**
+ * El pedido de una fila de liquidacion: por el numero de orden (como
+ * findShopifyOrderForRow) y, si el courier lo llama distinto, por la guia.
+ * La guia solo se usa aqui: una liquidacion paga una guia concreta, asi que la
+ * misma guia es el mismo envio. Las filas de logistica siguen cruzando solo por
+ * numero de orden.
+ */
+export function findOrderForSettlementRow<T extends MatchableShopifyOrderLike>(
+  row: OrderMatchKeySource & { guide_number?: string | null },
+  index: Map<string, T>
+): T | undefined {
+  const porOrden = findShopifyOrderForRow(row, index);
+  if (porOrden) return porOrden;
+  const key = guideMatchKey(row.guide_number);
+  return key ? index.get(key) : undefined;
 }
 
 function uniqueMatchKeys(keys: string[]): string[] {

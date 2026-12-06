@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { buildShopifyMatchIndex, findShopifyOrderForRow } from "@/lib/order-matching";
+import { buildShopifyMatchIndex, findOrderForSettlementRow, findShopifyOrderForRow } from "@/lib/order-matching";
 import {
-  loadShopifyOrdersForMatching,
+  loadOrdersForMatching,
   settlementShopifyMatchFields,
   type MatchableShopifyOrder,
 } from "@/lib/finance-matching";
@@ -25,7 +25,8 @@ export const maxDuration = 60;
 const UPSERT_BATCH_SIZE = 500;
 
 // Re-corre el matching pedido<->Boxful/liquidacion de los imports YA cargados
-// contra la base persistida actual de shopify_orders, sin re-subir archivos.
+// contra la base persistida actual de pedidos (Shopify y los que estan solo en
+// iComfly, loadOrdersForMatching), sin re-subir archivos.
 // Resuelve el caso en que el Excel se importo antes de terminar el Sync Shopify:
 // el matching se materializa al importar y no se recalcula cuando llegan pedidos
 // nuevos, dejando filas con guia/estado pero "sin match".
@@ -42,7 +43,7 @@ export async function POST(req: NextRequest) {
 
     // Solo base persistida: el boton Sync Shopify mantiene shopify_orders; aqui
     // no llamamos a Shopify en vivo (seria lento y la base ya esta al dia).
-    const shopifyOrders = await loadShopifyOrdersForMatching(null, store.id, {
+    const shopifyOrders = await loadOrdersForMatching(null, store.id, {
       includeFreshShopify: false,
       fallbackToShopify: false,
     });
@@ -67,7 +68,10 @@ export async function POST(req: NextRequest) {
         tally(settlementByImport, row.import_id, true);
         return row;
       }
-      const shopify = findShopifyOrderForRow({ order_name: row.order_name }, matchIndex);
+      const shopify = findOrderForSettlementRow(
+        { order_name: row.order_name, guide_number: row.guide_number },
+        matchIndex
+      );
       tally(settlementByImport, row.import_id, Boolean(shopify));
       return applySettlementMatch(row, shopify);
     });
