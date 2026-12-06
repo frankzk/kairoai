@@ -8,6 +8,7 @@ import {
 import {
   listLogisticsRows,
   listSettlementRows,
+  releerMontosDeLiquidaciones,
   updateLogisticsImportMatchCounts,
   updateSettlementImportMatchCounts,
   upsertLogisticsRows,
@@ -48,6 +49,13 @@ export async function POST(req: NextRequest) {
       fallbackToShopify: false,
     });
     const matchIndex = buildShopifyMatchIndex(shopifyOrders);
+
+    // Antes de leer las filas: lo que sigue las vuelve a guardar completas y
+    // pisaria los montos recuperados. Es un extra: si falla, se re-empareja igual.
+    const montosCorregidos = await releerMontosDeLiquidaciones(store.id).catch((err) => {
+      console.warn("[finance/rematch] montos de liquidacion:", err instanceof Error ? err.message : "error");
+      return 0;
+    });
 
     const [logisticsRows, settlementRows] = await Promise.all([
       listLogisticsRows(undefined, store.id),
@@ -100,6 +108,7 @@ export async function POST(req: NextRequest) {
       shopify_base: shopifyOrders.length,
       logistics: summarize(logisticsRows.length, logisticsByImport),
       settlements: summarize(settlementRows.length, settlementByImport),
+      settlement_amounts_fixed: montosCorregidos,
     });
   } catch (err) {
     const message = toFriendlyErrorMessage(err, "Error al re-emparejar imports");
