@@ -13,6 +13,7 @@ import type {
   SegmentationPayload,
 } from "@/lib/marketing-insights-types";
 import { buildCampaignActionRows } from "@/lib/marketing-actions";
+import { useMarketingGoal } from "./GoalContext";
 import { assignedCampaigns } from "@/lib/marketing-real-cpa";
 import { shortDate } from "./format";
 import { InventoryDecision, useInventoryDecision } from "./InventoryDecision";
@@ -68,6 +69,7 @@ export interface MarketingAnalysisProps {
 /** "Análisis para decidir": the heavier modules (5–12), each with its own loading state. */
 export function MarketingAnalysis(props: MarketingAnalysisProps) {
   const { data, model, sources, settings, fx, actions, control } = props;
+  const { targets } = useMarketingGoal();
   // Campaign rows (status, recent spend, product) shared by the sections.
   const actionResult = useMemo(
     () =>
@@ -79,9 +81,10 @@ export function MarketingAnalysis(props: MarketingAnalysisProps) {
             settings,
             manualChanges: [],
             fx,
+            targets,
           })
         : null,
-    [actions.data, control.loading, control.data, data, settings, fx],
+    [actions.data, control.loading, control.data, data, settings, fx, targets],
   );
   const actionRows = useMemo(
     () => (actionResult ? [...actionResult.meta, ...actionResult.tiktok] : []),

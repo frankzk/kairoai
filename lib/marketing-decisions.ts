@@ -70,7 +70,34 @@ export const DECISION_RULES = {
     CampaignChange["kind"]
   >,
 } as const;
-export type DecisionRules = typeof DECISION_RULES;
+export type DecisionRules = {
+  -readonly [K in keyof typeof DECISION_RULES]: (typeof DECISION_RULES)[K] extends number
+    ? number
+    : (typeof DECISION_RULES)[K];
+};
+
+const round2 = (value: number) => Math.round(value * 100) / 100;
+
+/**
+ * Las reglas con la meta de CPA de la tienda (lib/marketing-cpa-target.ts).
+ * Lo que depende de la meta se mueve en la misma proporción: el tope para
+ * bajar (11 con la meta de 8,50), el gasto mínimo para cortar (3 × la meta) y
+ * el aviso de hoy (2 × la meta). El COST CAP (compras de Meta y costo por
+ * compra menor a 7) y la puja por defecto no cambian.
+ */
+export function decisionRulesFor(cpaUsd: number): DecisionRules {
+  const base = MARKETING_TARGETS.cpaUsd;
+  if (!Number.isFinite(cpaUsd) || cpaUsd <= 0 || cpaUsd === base) return DECISION_RULES;
+  const cut = round2(MARKETING_TARGETS.evalSpendMultiple * cpaUsd);
+  return {
+    ...DECISION_RULES,
+    targetCpaUsd: cpaUsd,
+    lowerMaxCpaUsd: round2((DECISION_RULES.lowerMaxCpaUsd * cpaUsd) / base),
+    cutMinSpendUsd: cut,
+    killNoOrdersSpendUsd: cut,
+    todayNoOrdersSpendUsd: round2(2 * cpaUsd),
+  };
+}
 
 export type DecisionAction =
   | "escalar"

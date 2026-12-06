@@ -9,6 +9,7 @@ import { count, money } from "./format";
 import s from "./dashboard.module.css";
 import { CampaignAssignment } from "./TeamReportCampaigns";
 import { useUsdMoney } from "./UsdContext";
+import { useMarketingGoal } from "./GoalContext";
 
 type Save = (key: string, body: Record<string, unknown>) => Promise<boolean>;
 export function CampaignWorkspace({
@@ -32,6 +33,7 @@ export function CampaignWorkspace({
   saved: string;
   fx?: UsdRate | null;
 }) {
+  const { targets: goal } = useMarketingGoal();
   const money = useUsdMoney();
   const [query, setQuery] = useState("");
   const [account, setAccount] = useState("");
@@ -290,7 +292,7 @@ export function CampaignWorkspace({
                             : count(campaign.purchases)}
                         </td>
                         <td
-                          className={`${s.numeric} ${campaign.currency === "USD" && (campaign.platformCpa ?? 0) > MARKETING_TARGETS.cpaUsd ? s.warn : ""}`}
+                          className={`${s.numeric} ${campaign.currency === "USD" && (campaign.platformCpa ?? 0) > goal.cpaUsd ? s.warn : ""}`}
                         >
                           {money(campaign.platformCpa, campaign.currency)}
                         </td>

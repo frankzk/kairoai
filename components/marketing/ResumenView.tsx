@@ -41,6 +41,8 @@ import { reportChannel } from "@/lib/marketing-team-report";
 import { buildPixelReport } from "@/lib/marketing-pixel";
 import { buildCancelReport } from "@/lib/marketing-cancellations";
 import { DECISION_RULES } from "@/lib/marketing-decisions";
+import { useMarketingGoal } from "./GoalContext";
+import { cpaTargetText } from "@/lib/marketing-cpa-target";
 import {
   buildBrokenItems,
   buildProductHighlights,
@@ -217,6 +219,8 @@ export function ResumenView({
   periodName?: string | null;
   onNavigate: (view: MarketingView, anchor?: string) => void;
 }) {
+  // Meta de CPA de la tienda (16 % del ticket de 30 días); sombra la fija del módulo.
+  const { targets: t, rules, cpa: cpaGoal } = useMarketingGoal();
   const today = marketingDate();
   const isToday = periodIsToday(data.period, today);
   const includesToday = periodIncludesToday(data.period, today);
@@ -258,6 +262,7 @@ export function ResumenView({
     realOrders: cpa.real,
     spendUsd: spend,
     cpaReal: cpa.cpaReal,
+    targets: t,
   });
   const pixelCpa =
     meta.spend != null && meta.purchases != null && meta.purchases > 0
@@ -377,8 +382,9 @@ export function ResumenView({
         fx,
         settingsReady: Boolean(settings),
         aligned,
+        t,
       }),
-    [data, model.campaigns, sources, fx, settings, aligned],
+    [data, model.campaigns, sources, fx, settings, aligned, t],
   );
 
   // Tendencia del CPA real: hoy y los 13 días anteriores (lo que ya cargan
@@ -387,9 +393,9 @@ export function ResumenView({
   const trend = useMemo(
     () =>
       control.data && actions.data
-        ? buildCpaTrend({ days: control.data.days, sources: actions.data, fx, today })
+        ? buildCpaTrend({ days: control.data.days, sources: actions.data, fx, today, t })
         : null,
-    [control.data, actions.data, fx, today],
+    [control.data, actions.data, fx, today, t],
   );
   const trendProducts = useMemo(
     () =>
@@ -401,8 +407,9 @@ export function ResumenView({
         settingsReady: Boolean(settings),
         aligned,
         limit: 500,
+        t,
       }),
-    [data, model.campaigns, fx, settings, aligned],
+    [data, model.campaigns, fx, settings, aligned, t],
   );
 
   // 4. Qué está roto.
@@ -570,6 +577,7 @@ export function ResumenView({
                 </Status>
               )}
             </div>
+            <small className={rs.note}>Meta: {cpaTargetText(cpaGoal)}</small>
             <small className={rs.note}>
               Gasto ÷ pedidos reales de iComfly (sin anulados)
               {hero.cpaApprox
@@ -660,7 +668,7 @@ export function ResumenView({
               value={counts?.escalar ?? null}
               loading={decisions.loading}
               label="Campañas para escalar"
-              detail={`CPA real ≤ ${usd(DECISION_RULES.targetCpaUsd)} y ${count(DECISION_RULES.scaleMinRealOrders)}+ pedidos reales`}
+              detail={`CPA real ≤ ${usd(rules.targetCpaUsd)} y ${count(rules.scaleMinRealOrders)}+ pedidos reales`}
               icon={<TrendingUp aria-hidden="true" />}
               tone="good"
               onClick={go("acciones", "decisiones-escalar")}
@@ -672,7 +680,7 @@ export function ResumenView({
               detail={
                 counts
                   ? `${count(counts.bajar)} bajar · ${count(counts.apagar)} apagar`
-                  : `CPA real sobre ${usd(DECISION_RULES.targetCpaUsd)}`
+                  : `CPA real sobre ${usd(rules.targetCpaUsd)}`
               }
               icon={<TrendingDown aria-hidden="true" />}
               tone="bad"
@@ -689,7 +697,7 @@ export function ResumenView({
               detail={
                 decisions.creativesStatus === "unavailable"
                   ? "Anuncios no disponibles"
-                  : `${count(DECISION_RULES.costCapMinPurchases)} compras de Meta o más y costo por compra < ${usd(DECISION_RULES.costCapMaxCostPerPurchaseUsd)}`
+                  : `${count(rules.costCapMinPurchases)} compras de Meta o más y costo por compra < ${usd(rules.costCapMaxCostPerPurchaseUsd)}`
               }
               icon={<Target aria-hidden="true" />}
               tone="neutral"
@@ -854,6 +862,7 @@ function ProductList({
   loading: boolean;
   max: number;
 }) {
+  const { targets: t } = useMarketingGoal();
   if (!rows.length)
     return <p className={rs.quiet}>Sin pedidos con producto en el período.</p>;
   return (

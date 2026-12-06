@@ -65,7 +65,15 @@ export const MARKETING_TARGETS = {
   trendSpendShift: 0.1, // ±10 % del gasto diario = gastaste más o menos
   paretoShare: 0.64, // los pocos productos que concentran el gasto sobre la meta
 } as const;
-export type MarketingTargets = typeof MARKETING_TARGETS;
+/**
+ * Los mismos campos con números cualquiera: la meta de CPA de cada tienda sale
+ * de su ticket promedio (lib/marketing-cpa-target.ts) y reemplaza a `cpaUsd`.
+ */
+export type MarketingTargets = {
+  -readonly [K in keyof typeof MARKETING_TARGETS]: (typeof MARKETING_TARGETS)[K] extends number
+    ? number
+    : (typeof MARKETING_TARGETS)[K];
+};
 
 /**
  * Tasas de referencia del equipo (documento, módulo 11). Las tasas aplicadas

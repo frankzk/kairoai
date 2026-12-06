@@ -7,6 +7,7 @@ import s from "./dashboard.module.css";
 import { useUsdMoney } from "./UsdContext";
 import { marketingStoreInfo } from "@/lib/marketing-stores";
 import { useMarketingStore } from "./MarketingStoreContext";
+import { useMarketingGoal } from "./GoalContext";
 type Save = (key: string, body: Record<string, unknown>) => Promise<boolean>;
 const planBody = (product: MarketingProductMetric) => ({
   kind: "plan",
@@ -147,6 +148,7 @@ export function ProductWorkspace({
   save: Save;
   replenishment?: boolean;
 }) {
+  const { targets: goal } = useMarketingGoal();
   const marketingStore = marketingStoreInfo(useMarketingStore());
   const money = useUsdMoney();
   const [query, setQuery] = useState("");
@@ -196,7 +198,7 @@ export function ProductWorkspace({
           </p>
         </div>
         <span className={s.badge}>
-          CPA máx. {money(MARKETING_TARGETS.cpaUsd)} · Stock: rojo &lt;{" "}
+          CPA máx. {money(goal.cpaUsd)} · Stock: rojo &lt;{" "}
           {MARKETING_TARGETS.stockRedDays} días, amarillo &lt;{" "}
           {MARKETING_TARGETS.stockYellowDays}
         </span>
@@ -369,7 +371,7 @@ export function ProductWorkspace({
                           {money(product.spend, product.currency)}
                         </td>
                         <td
-                          className={`${s.numeric} ${product.currency === "USD" && (product.cpa ?? 0) > MARKETING_TARGETS.cpaUsd ? s.warn : ""}`}
+                          className={`${s.numeric} ${product.currency === "USD" && (product.cpa ?? 0) > goal.cpaUsd ? s.warn : ""}`}
                         >
                           {product.cpa != null && !Number.isFinite(product.cpa)
                             ? "Sin pedidos reales"

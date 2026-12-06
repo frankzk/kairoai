@@ -19,7 +19,19 @@ import {
   trendReadingText,
 } from "./marketing-cpa-trend";
 import { marketingDate, marketingPeriod, periodQuery, shiftDate, type MarketingPeriod } from "./marketing-dates";
-import { buildCampaignDecisions, decisionChanges, DECISION_RULES } from "./marketing-decisions";
+import {
+  buildCampaignDecisions,
+  decisionChanges,
+  decisionRulesFor,
+  type DecisionRules,
+} from "./marketing-decisions";
+import {
+  cpaTargetOf,
+  cpaTargetText,
+  targetsWithCpa,
+  type CpaTarget,
+} from "./marketing-cpa-target";
+import type { MarketingTargets } from "./marketing-targets";
 import { buildMarketingIntelligence } from "./marketing-intelligence";
 import { periodGoals } from "./marketing-period-goals";
 import { cpaByBasis, cpaOrderBases, realCpa } from "./marketing-real-cpa";
@@ -90,6 +102,32 @@ async function fx(ctx: McpContext, store: McpStore): Promise<UsdRate | null> {
   } | null;
   return settings?.fx ?? null;
 }
+/**
+ * La meta de CPA de la tienda (16 % del ticket promedio de 30 días,
+ * lib/marketing-cpa-target.ts) con las metas y las reglas que salen de ella.
+ * Sin la ruta, la meta fija.
+ */
+async function goalOf(
+  ctx: McpContext,
+  store: McpStore,
+): Promise<{ cpa: CpaTarget; t: MarketingTargets; rules: DecisionRules }> {
+  const body = (await ctx.read(`/api/marketing/target?store=${store.code}`).catch(() => null)) as {
+    target?: CpaTarget | null;
+  } | null;
+  const cpa = body?.target ?? cpaTargetOf(null, null);
+  return { cpa, t: targetsWithCpa(cpa.cpaUsd), rules: decisionRulesFor(cpa.cpaUsd) };
+}
+
+function rulesText(rules: DecisionRules, t: MarketingTargets) {
+  return {
+    escalar: `CPA real de 3 días ≤ USD ${rules.targetCpaUsd} con ${rules.scaleMinRealOrders} o más pedidos reales`,
+    bajar: `CPA real de 3 días sobre USD ${rules.targetCpaUsd} y hasta USD ${rules.lowerMaxCpaUsd}`,
+    apagar: `CPA real de 3 días sobre USD ${rules.lowerMaxCpaUsd}, o USD ${rules.killNoOrdersSpendUsd} o más de gasto sin pedidos reales`,
+    frenos_para_bajar_o_apagar: `No se baja ni se apaga con menos de USD ${rules.cutMinSpendUsd} de gasto en los 3 días, ni cuando el CPA real de los últimos ${rules.confirmWindowDays} días completos está dentro de la meta (queda en "mantener")`,
+    muestra_minima: `Un día o un producto se evalúa con ${t.evalMinRealOrders} o más pedidos reales, o con USD ${r2(t.evalSpendMultiple * t.cpaUsd)} de gasto`,
+  };
+}
+
 const summaryOf = (ctx: McpContext, store: McpStore, period: MarketingPeriod) =>
   ctx.read(`/api/marketing/summary?${periodQuery(period, store.code)}`) as Promise<MarketingSummary>;
 const sourcesOf = (ctx: McpContext, store: McpStore, period: MarketingPeriod, scope: "basic" | "actions") =>
@@ -154,30 +192,29 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
     description:
       "Lista las tiendas disponibles en este conector, las metas de Marketing (CPA, pedidos y gasto por día) y cómo se calcula cada cifra. Úsala primero.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    run: async (_args, ctx) => ({
-      hoy: marketingDate(ctx.now),
-      zona_horaria_de_los_pedidos: "America/Costa_Rica",
-      tiendas: ctx.stores.map((s) => ({
-        tienda: s.code,
-        nombre: s.label,
-        pais: s.country,
-        moneda_de_venta: s.currency,
-      })),
-      metas: {
-        cpa_real_usd: t.cpaUsd,
-        pedidos_reales_por_dia: t.dailyOrders,
-        gasto_por_dia_usd: t.dailySpendUsd,
-        nota: "Las metas son las de Mireva Costa Rica; se usan igual en las demás tiendas.",
-      },
-      reglas_de_decision: {
-        escalar: `CPA real de 3 días ≤ USD ${DECISION_RULES.targetCpaUsd} con ${DECISION_RULES.scaleMinRealOrders} o más pedidos reales`,
-        bajar: `CPA real de 3 días sobre USD ${DECISION_RULES.targetCpaUsd} y hasta USD ${DECISION_RULES.lowerMaxCpaUsd}`,
-        apagar: `CPA real de 3 días sobre USD ${DECISION_RULES.lowerMaxCpaUsd}, o USD ${DECISION_RULES.killNoOrdersSpendUsd} o más de gasto sin pedidos reales`,
-        frenos_para_bajar_o_apagar: `No se baja ni se apaga con menos de USD ${DECISION_RULES.cutMinSpendUsd} de gasto en los 3 días, ni cuando el CPA real de los últimos ${DECISION_RULES.confirmWindowDays} días completos está dentro de la meta (queda en "mantener")`,
-        muestra_minima: `Un día o un producto se evalúa con ${t.evalMinRealOrders} o más pedidos reales, o con USD ${t.evalSpendMultiple * t.cpaUsd} de gasto`,
-      },
-      definiciones: DEFINICIONES,
-    }),
+    run: async (_args, ctx) => {
+      const goals = await Promise.all(ctx.stores.map((s) => goalOf(ctx, s)));
+      return {
+        hoy: marketingDate(ctx.now),
+        zona_horaria_de_los_pedidos: "America/Costa_Rica",
+        tiendas: ctx.stores.map((s, i) => ({
+          tienda: s.code,
+          nombre: s.label,
+          pais: s.country,
+          moneda_de_venta: s.currency,
+          meta_cpa_real_usd: goals[i].cpa.cpaUsd,
+          de_donde_sale_la_meta: cpaTargetText(goals[i].cpa),
+          reglas_de_decision: rulesText(goals[i].rules, goals[i].t),
+        })),
+        metas: {
+          cpa_real: "Cada tienda tiene la suya: el 16 % de su ticket promedio de los últimos 30 días completos, en USD (ver «tiendas»). Con pocos pedidos o sin tipo de cambio, USD 8.5 fija.",
+          pedidos_reales_por_dia: t.dailyOrders,
+          gasto_por_dia_usd: t.dailySpendUsd,
+          nota: "Pedidos y gasto por día son las metas de Mireva Costa Rica; se usan igual en las demás tiendas.",
+        },
+        definiciones: DEFINICIONES,
+      };
+    },
   },
   {
     name: "marketing_resumen",
@@ -193,10 +230,11 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
       const today = marketingDate(ctx.now);
       const store = storeOf(args, ctx);
       const period = periodOf(args, today);
-      const [data, sources, rate] = await Promise.all([
+      const [data, sources, rate, goal] = await Promise.all([
         summaryOf(ctx, store, period),
         sourcesOf(ctx, store, period, "basic"),
         fx(ctx, store),
+        goalOf(ctx, store),
       ]);
       const meta = reportChannel(sources, "meta", rate),
         tiktok = reportChannel(sources, "tiktok", rate);
@@ -204,7 +242,7 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
       const cpa = realCpa(spend, data.totals.generated, data.totals.annulled);
       const bases = cpaOrderBases(data.totals);
       const otros = cpaByBasis(spend, bases);
-      const goals = periodGoals({ period: data.period, today, realOrders: cpa.real, spendUsd: spend, cpaReal: cpa.cpaReal });
+      const goals = periodGoals({ period: data.period, today, realOrders: cpa.real, spendUsd: spend, cpaReal: cpa.cpaReal, targets: goal.t });
       const aligned = alignedOf(data, sources);
       const pixel = meta.purchases ?? meta.conversions;
       return {
@@ -225,7 +263,8 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
           pixel_de_meta: r2(meta.spend != null && pixel ? meta.spend / pixel : null),
         },
         metas: {
-          cpa_real_usd: t.cpaUsd,
+          cpa_real_usd: goal.cpa.cpaUsd,
+          de_donde_sale_la_meta: cpaTargetText(goal.cpa),
           cpa_sobre_la_meta: goals.cpa.over,
           pedidos_reales_meta: goals.orders.goal,
           pedidos_reales_avance_pct: pct(goals.orders.progress),
@@ -256,17 +295,18 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
       const today = marketingDate(ctx.now);
       const store = storeOf(args, ctx);
       const window = windowPeriod(today);
-      const [control, sources, rate] = await Promise.all([
+      const [control, sources, rate, goal] = await Promise.all([
         controlOf(ctx, store, window),
         sourcesOf(ctx, store, window, "actions"),
         fx(ctx, store),
+        goalOf(ctx, store),
       ]);
-      const days = buildCpaTrend({ days: control.days, sources, fx: rate, today });
-      const reading = readCpaTrend(days);
-      const text = trendReadingText(reading);
+      const days = buildCpaTrend({ days: control.days, sources, fx: rate, today, t: goal.t });
+      const reading = readCpaTrend(days, goal.t);
+      const text = trendReadingText(reading, goal.t);
       return {
         tienda: store.code,
-        meta_cpa_real_usd: t.cpaUsd,
+        meta_cpa_real_usd: goal.cpa.cpaUsd,
         lectura: {
           titulo: text.title,
           detalle: text.detail,
@@ -312,13 +352,14 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
       const today = marketingDate(ctx.now);
       const store = storeOf(args, ctx);
       const period = periodOf(args, today);
-      const [data, sources, settings, rate] = await Promise.all([
+      const [data, sources, settings, rate, goal] = await Promise.all([
         summaryOf(ctx, store, period),
         sourcesOf(ctx, store, period, "basic"),
         settingsOf(ctx, store),
         fx(ctx, store),
+        goalOf(ctx, store),
       ]);
-      const model = buildMarketingIntelligence(data, sources, settings);
+      const model = buildMarketingIntelligence(data, sources, settings, goal.cpa.cpaUsd);
       const products = buildProductHighlights({
         summary: data,
         campaigns: model.campaigns,
@@ -327,12 +368,13 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
         settingsReady: Boolean(settings),
         aligned: alignedOf(data, sources),
         limit: 500,
+        t: goal.t,
       });
-      const overspend = buildOverspend(products);
+      const overspend = buildOverspend(products, goal.t);
       return {
         tienda: store.code,
         periodo: { desde: period.from, hasta: period.to, dias: period.days },
-        meta_cpa_real_usd: t.cpaUsd,
+        meta_cpa_real_usd: goal.cpa.cpaUsd,
         campanas_sin_producto_asignado: model.unmapped,
         productos: products.map((p) => ({
           producto: p.name,
@@ -401,7 +443,7 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
       const today = marketingDate(ctx.now);
       const store = storeOf(args, ctx);
       const window = windowPeriod(today);
-      const [data, sources, control, settings, changes, rate] = await Promise.all([
+      const [data, sources, control, settings, changes, rate, goal] = await Promise.all([
         summaryOf(ctx, store, window),
         sourcesOf(ctx, store, window, "actions"),
         controlOf(ctx, store, window),
@@ -410,6 +452,7 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
           changes?: ManualCampaignChange[];
         } | null>,
         fx(ctx, store),
+        goalOf(ctx, store),
       ]);
       const manual = changes?.changes ?? [];
       const built = buildCampaignActionRows({
@@ -420,14 +463,18 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
         manualChanges: manual,
         fx: rate,
         now: new Date(control.generatedAt),
+        targets: goal.t,
       });
       const rows: CampaignActionRow[] = [...built.meta, ...built.tiktok];
       const decisions = buildCampaignDecisions({
         rows,
         changes: decisionChanges(sources.meta.data?.accounts ?? [], manual),
         now: new Date(control.generatedAt),
+        rules: goal.rules,
       });
-      const queue = new Map(buildActionQueue({ campaigns: decisions, creatives: null }).map((i) => [i.key, i]));
+      const queue = new Map(
+        buildActionQueue({ campaigns: decisions, creatives: null, rules: goal.rules }).map((i) => [i.key, i]),
+      );
       const byKey = new Map(decisions.map((d) => [d.key, d]));
       const soloConGasto = args.solo_con_gasto !== false;
       const plataforma = args.plataforma === "meta" || args.plataforma === "tiktok" ? args.plataforma : null;
@@ -441,6 +488,8 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
         tienda: store.code,
         calculado: control.generatedAt,
         ventana: { desde: window.from, hasta: window.to },
+        meta_cpa_real_usd: goal.cpa.cpaUsd,
+        reglas_de_decision: rulesText(goal.rules, goal.t),
         campanas_totales: rows.length,
         campanas_que_cumplen_el_filtro: visibles.length,
         campanas: visibles.slice(0, limite).map((row) => {

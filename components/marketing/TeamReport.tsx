@@ -45,6 +45,7 @@ import { useInventoryDecision } from "./InventoryDecision";
 import { useCampaignActions } from "./useCampaignActions";
 import { useMarketingStore } from "./MarketingStoreContext";
 import { marketingStoreInfo, summaryClockZones } from "@/lib/marketing-stores";
+import { useMarketingGoal } from "./GoalContext";
 
 type Save = (key: string, body: Record<string, unknown>) => Promise<boolean>;
 type Resource<T> = { data: T | null; loading: boolean; error: string };
@@ -127,6 +128,7 @@ export function TeamReport({
   /** Name of the top filter preset ("Este mes", "Últimos 7 días"); null for a custom range. */
   periodName?: string | null;
 }) {
+  const { targets: t } = useMarketingGoal();
   const store = useMarketingStore();
   const [query, setQuery] = useState("");
   const [ascending, setAscending] = useState(false);
@@ -172,16 +174,16 @@ export function TeamReport({
     [budgets.data, sources],
   );
   const campaignModel = useMemo(
-    () => buildMarketingIntelligence(data, campaignSources, settings),
-    [data, campaignSources, settings],
+    () => buildMarketingIntelligence(data, campaignSources, settings, t.cpaUsd),
+    [data, campaignSources, settings, t.cpaUsd],
   );
   const comparisons = useMemo(
     () => productComparison(data, recent.data, settings, fx),
     [data, recent.data, settings, fx],
   );
   const recentModel = useMemo(
-    () => buildMarketingIntelligence(data, recent.data, settings),
-    [data, recent.data, settings],
+    () => buildMarketingIntelligence(data, recent.data, settings, t.cpaUsd),
+    [data, recent.data, settings, t.cpaUsd],
   );
   const keywordIndex = useMemo(
     () =>
