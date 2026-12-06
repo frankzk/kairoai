@@ -14,6 +14,8 @@ import { getCurrencySymbol, getStoreRegions } from "@/lib/store-config";
 import { getVendedoraId, setVendedoraId as persistVendedoraId, vendedoraBloqueada } from "@/lib/vendedora";
 import { ClienteHistorialChip } from "@/components/ClienteHistorialChip";
 import { RiesgoEntregaAviso } from "@/components/RiesgoEntregaAviso";
+import { HuellaRedAviso } from "@/components/HuellaRed";
+import type { HuellaRed } from "@/lib/icomfly-huella";
 import type { ClienteHistorial } from "@/lib/cliente-historial";
 
 const norm = (s: string) =>
@@ -52,6 +54,7 @@ export default function CreateOrderPanel({
   store,
   destino = "icomfly",
   historialEntregas = null,
+  huellaRed = null,
   onCreated,
 }: {
   lead: LeadLike;
@@ -63,6 +66,8 @@ export default function CreateOrderPanel({
    * ficha. Si devuelve seguido se avisa antes de crear; no se bloquea.
    */
   historialEntregas?: ClienteHistorial | null;
+  /** Huella del cliente en la red de iComfly (otras tiendas); null si no hay. */
+  huellaRed?: HuellaRed | null;
   onCreated: (orderName: string) => void;
 }) {
   const plataforma = destino === "icomfly" ? "iComfly" : "Shopify";
@@ -479,6 +484,7 @@ export default function CreateOrderPanel({
         {/* Justo antes de crear: si el cliente devuelve seguido, se avisa. No
             bloquea; la decision es de supervision. */}
         <RiesgoEntregaAviso historial={historialEntregas} className="mb-3" />
+        <HuellaRedAviso huella={huellaRed} className="mb-3" />
         <div className="mb-3 flex items-center justify-between text-sm">
           <span className="text-muted-foreground">
             Total{validLines.length > 1 ? ` · ${validLines.length} productos` : ""}

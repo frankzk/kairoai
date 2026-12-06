@@ -10,6 +10,8 @@ import LeadHistory from "@/components/LeadHistory";
 import GestionBar from "@/components/GestionBar";
 import { ClienteHistorialChip } from "@/components/ClienteHistorialChip";
 import { RiesgoEntregaAviso } from "@/components/RiesgoEntregaAviso";
+import { HuellaRedAviso, HuellaRedLinea } from "@/components/HuellaRed";
+import type { HuellaRed } from "@/lib/icomfly-huella";
 import type { ClienteHistorial } from "@/lib/cliente-historial";
 import {
   groupOrdersByState,
@@ -105,6 +107,7 @@ export default function CustomerPanel({
   historyKey,
   onGestionDone,
   onHistorial,
+  onHuella,
 }: {
   leadId: number;
   store: string;
@@ -116,6 +119,8 @@ export default function CustomerPanel({
    * los pedidos, asi la ficha no pide nada de mas.
    */
   onHistorial?: (historial: ClienteHistorial | null) => void;
+  /** Huella del cliente en la red de iComfly (otras tiendas), cuando llega. */
+  onHuella?: (huella: HuellaRed | null) => void;
 }) {
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
   const [summary, setSummary] = useState<CustomerSummary | null>(null);
@@ -124,6 +129,9 @@ export default function CustomerPanel({
   // motivo para volver a pedir los pedidos.
   const onHistorialRef = useRef(onHistorial);
   onHistorialRef.current = onHistorial;
+  const onHuellaRef = useRef(onHuella);
+  onHuellaRef.current = onHuella;
+  const [huella, setHuella] = useState<HuellaRed | null>(null);
   const [lastAddress, setLastAddress] = useState("");
   const [loading, setLoading] = useState(true);
   const [carts, setCarts] = useState<CartRow[]>([]);
@@ -184,6 +192,32 @@ export default function CustomerPanel({
   useEffect(() => {
     load();
   }, [load, historyKey]);
+
+  // La huella en la red de iComfly va aparte y solo si el cliente ya tiene un
+  // pedido en la tienda: iComfly no responde por otros teléfonos y cuenta las
+  // consultas. Si no llega, la ficha se ve igual.
+  const tienePedidos = (summary?.orders ?? 0) > 0 || (historial?.total ?? 0) > 0;
+  useEffect(() => {
+    if (!tienePedidos) {
+      setHuella(null);
+      onHuellaRef.current?.(null);
+      return;
+    }
+    let alive = true;
+    fetch(`/api/leads/${leadId}/huella?store=${store}`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { huella?: HuellaRed | null } | null) => {
+        if (!alive) return;
+        setHuella(data?.huella ?? null);
+        onHuellaRef.current?.(data?.huella ?? null);
+      })
+      .catch(() => {
+        /* sin huella la ficha se ve igual */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [leadId, store, tienePedidos, historyKey]);
 
   // Los carritos van aparte: dependen de un scope de Shopify que puede faltar
   // y no deben retrasar el historial de pedidos.
@@ -270,6 +304,14 @@ export default function CustomerPanel({
             </div>
             <RiesgoEntregaAviso historial={historial} className="mt-1.5" />
           </div>
+        )}
+        {/* Lo que pasó con este teléfono en otras tiendas de iComfly: Kairo solo
+            cuenta los pedidos de esta. */}
+        {!loading && (
+          <>
+            <HuellaRedLinea huella={huella} className="mt-2" />
+            <HuellaRedAviso huella={huella} className="mt-1.5" />
+          </>
         )}
       </section>
 
