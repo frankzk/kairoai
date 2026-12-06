@@ -50,6 +50,7 @@ import {
   X,
 } from "lucide-react";
 import { normalizeSearchText } from "@/lib/order-matching";
+import { BOXFUL_ENV_PREFIX } from "@/lib/boxful";
 import {
   DIAS_ULTIMO_INTENTO,
   PLAZOS,
@@ -1736,6 +1737,7 @@ function LegacyFinancePage() {
                 rematching={rematching}
                 rematchMessage={rematchMessage}
                 onRematch={rematchImports}
+                onBoxfulImported={refresh}
               />
             )}
             {tab === "planilla" && verFinanzas && <PlanillaTab key={selectedStore.code} storeCode={selectedStore.code} />}
@@ -5299,6 +5301,7 @@ function SettlementsTab({
   rematching,
   rematchMessage,
   onRematch,
+  onBoxfulImported,
 }: {
   storeCode: FinanceStoreCode;
   imports: SettlementImport[];
@@ -5309,6 +5312,8 @@ function SettlementsTab({
   rematching: boolean;
   rematchMessage: string;
   onRematch: () => void;
+  /** Después de traer liquidaciones de Boxful: recargar la lista. */
+  onBoxfulImported: () => Promise<void>;
 }) {
   const [selectedImportId, setSelectedImportId] = useState<number | null>(imports[0]?.id ?? null);
   const [importSort, setImportSort] = useState<SettlementImportSort>("recent");
@@ -5559,6 +5564,7 @@ function SettlementsTab({
               {importing ? "Importando..." : "Subir liquidacion"}
             </Button>
           </form>
+          {BOXFUL_ENV_PREFIX[storeCode] && <BoxfulSync storeCode={storeCode} onImported={onBoxfulImported} />}
           <div className="mt-5 border-t border-border pt-4">
             <div className="mb-3 flex items-center justify-between gap-3">
               <p className="text-xs font-medium text-muted-foreground">Liquidaciones importadas</p>
@@ -10109,6 +10115,78 @@ function CobroLiquidacion({
       )}
 
       {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+    </div>
+  );
+}
+
+// "Traer de Boxful" (Honduras): lo mismo que el cron diario, a pedido
+// (lib/boxful-sync.ts). Importa las liquidaciones de los últimos 45 días que
+// falten en Kairo, solo si cuadran con lo que Boxful pagó.
+function BoxfulSync({
+  storeCode,
+  onImported,
+}: {
+  storeCode: FinanceStoreCode;
+  onImported: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [lines, setLines] = useState<string[]>([]);
+
+  async function traer() {
+    setBusy(true);
+    setMessage("Leyendo las liquidaciones de Boxful…");
+    setLines([]);
+    try {
+      const res = await fetch(withStore("/api/finance/boxful-sync", storeCode), { method: "POST" });
+      const json = await readApiJson(res);
+      if (!res.ok || json.ok === false) throw new Error(json.error ?? "No se pudo leer Boxful");
+      const items = (json.liquidaciones ?? []) as Array<{
+        confirmacion: string;
+        fecha: string | null;
+        estado: string;
+        detalle: string;
+      }>;
+      const importadas = Number(json.importadas ?? 0);
+      const problemas = items.filter((i) => i.estado === "no_cuadra" || i.estado === "error" || i.estado === "sin_tiempo");
+      setMessage(
+        importadas
+          ? `Se ${importadas === 1 ? "importó 1 liquidación" : `importaron ${importadas} liquidaciones`} de Boxful.`
+          : problemas.length
+            ? "No se importó ninguna: revisa el detalle."
+            : "Ya estaban todas las liquidaciones de los últimos 45 días.",
+      );
+      setLines(
+        items
+          .filter((i) => i.estado !== "ya_estaba")
+          .map((i) => `${i.fecha ? formatDate(i.fecha) : "Sin fecha"} · ${i.confirmacion}: ${i.detalle}`),
+      );
+      if (importadas) await onImported();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "No se pudo leer Boxful");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-3 border-t border-border pt-3">
+      <Button type="button" variant="outline" size="sm" disabled={busy} onClick={traer} className="w-full gap-2">
+        {busy ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+        {busy ? "Trayendo de Boxful…" : "Traer de Boxful"}
+      </Button>
+      <p className="mt-1.5 text-xs text-muted-foreground" aria-live="polite">
+        {message || "Kairo las trae solo cada día a las 9:26. Con este botón, ahora."}
+      </p>
+      {lines.length > 0 && (
+        <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+          {lines.map((line) => (
+            <li key={line} className="break-words">
+              {line}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

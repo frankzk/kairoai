@@ -3,7 +3,8 @@
 // están, si el inicio de sesión funciona (o pide un código) y la FORMA de la
 // lista de liquidaciones de los últimos 45 días: sus campos, para armar la
 // importación automática. Sin datos de clientes ni el token (lib/boxful.ts,
-// formaDe).
+// formaDe). Con ?simular=1, qué liquidaciones importaría y cómo se comparan
+// con las ya subidas a mano.
 import { NextRequest, NextResponse } from "next/server";
 import {
   BOXFUL_ENV_PREFIX,
@@ -14,6 +15,7 @@ import {
   faltanEnvBoxful,
   formaDe,
 } from "@/lib/boxful";
+import { syncBoxfulSettlements } from "@/lib/boxful-sync";
 import { getRequiredStoreFromSearchParams } from "@/lib/stores";
 
 export const runtime = "nodejs";
@@ -64,6 +66,11 @@ export async function GET(req: NextRequest) {
     };
   } catch (e) {
     out.liquidaciones = fallo(e);
+  }
+  // ?simular=1: qué haría la importación automática, sin guardar nada.
+  if (req.nextUrl.searchParams.get("simular") === "1") {
+    const sim = await syncBoxfulSettlements(store, { simulacion: true });
+    out.simulacion = { ok: sim.ok, error: sim.error, liquidaciones: sim.liquidaciones };
   }
   return NextResponse.json(out, { headers: NO_STORE });
 }

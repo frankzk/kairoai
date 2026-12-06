@@ -1854,6 +1854,30 @@ El botón de descarga del Excel no consulta nada más: arma el archivo con esa l
   `usuarios`): variables, inicio de sesión (o si pide un código) y la forma de la
   lista de los últimos 45 días (`formaDe`: campos y tipos, fechas, estados y
   montos de la liquidación; nunca nombres, teléfonos ni tokens).
-- Pendiente: con la forma real, la importación semanal automática a
-  `settlement_imports` / `settlement_rows`. Si Boxful cambia su página puede
-  dejar de funcionar; la subida manual del Excel queda igual.
+- Comprobado el 06/12/2026 con la cuenta de Honduras: inicia sesión sin código
+  (≈ 0,3 s) y la lista trae cada liquidación con todos sus envíos
+  (`shipments`), sus totales (`codAmount`, `comissionAmount`, `shipmentAmount`,
+  `pickAndPackCostAmount`, `packingCostAmount`, `storageAmount`, `total` = lo
+  pagado) y `confirmationNumber` / `createdAt`.
+
+### Importación automática (`lib/boxful-sync.ts`)
+
+- Cron `/api/cron/boxful` una vez al día (15:26 UTC, 09:26 en CR y HN) y el botón
+  «Traer de Boxful» de Liquidaciones (`POST /api/finance/boxful-sync`,
+  permiso finanzas). El diagnóstico con `?simular=1` dice qué haría sin guardar.
+- Lee los últimos 45 días. Una liquidación ya está en Kairo si un archivo tiene
+  su número de confirmación en el nombre (`esLaMismaLiquidacion`, «(1)»
+  incluido) o si la mitad o más de sus guías ya está liquidada. Se importa con
+  nombre `Liquidación <confirmación>.xlsx`, corte = día de `createdAt` en la hora
+  de la tienda, por `importSettlement` (`lib/settlement-import.ts`, el mismo
+  guardado que el Excel subido a mano).
+- **Cuadre** (`lib/boxful-settlements.ts`, `cuadreDe`): cada columna del Excel
+  sale del campo del envío cuya suma da el total de la liquidación (Colectado →
+  `codAmount` de los entregados; Com. Colectado, Tarifa, Pick&Pack y Empaque
+  entre sus candidatos), y lo liquidado por envío menos lo que Boxful descuenta
+  aparte (almacenamiento, extras, préstamos, créditos) tiene que dar lo pagado.
+  Si algo no cuadra la liquidación no se importa («no cuadra») y queda la
+  subida manual.
+- Cada fila guarda en `raw_row` las columnas con los nombres del Excel nuevo
+  (`Origen: Boxful (lectura automática)`), para que Re-emparejar y los informes
+  la lean igual.

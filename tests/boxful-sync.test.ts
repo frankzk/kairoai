@@ -1,0 +1,147 @@
+// La importación automática de liquidaciones de Boxful: qué importa y qué no.
+//
+// POR QUE ESTE TEST EXISTE: corre sola cada día y guarda dinero en
+// Liquidaciones. No puede importar dos veces la misma liquidación (ni la que
+// ya se subió a mano) ni una que no cuadra con lo que Boxful pagó.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const importSettlement = vi.fn();
+const listSettlementImports = vi.fn();
+const listSettlementRows = vi.fn();
+let guiasGuardadas: string[] = [];
+
+vi.mock("../lib/settlement-import", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/settlement-import")>()),
+  importSettlement: (...args: unknown[]) => importSettlement(...args),
+}));
+vi.mock("../lib/finance", () => ({
+  listSettlementImports: (...args: unknown[]) => listSettlementImports(...args),
+  listSettlementRows: (...args: unknown[]) => listSettlementRows(...args),
+}));
+vi.mock("../lib/db", () => ({
+  getDB: () => ({
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          in: async (_col: string, values: string[]) => ({
+            data: values.filter((g) => guiasGuardadas.includes(g)).map((g) => ({ guide_number: g })),
+            error: null,
+          }),
+        }),
+      }),
+    }),
+  }),
+}));
+
+import { syncBoxfulSettlements } from "../lib/boxful-sync";
+
+const STORE = { id: 2, code: "mireva-hn" as const, timezone: "America/Tegucigalpa" };
+const envio = (guia: string, settle: number, patch: Record<string, unknown> = {}) => ({
+  shipmentNumber: guia,
+  orderNumber: "#1",
+  statusDescription: "Entregado",
+  createdAt: "2026-11-20T15:00:00.000Z",
+  codAmount: 1000,
+  codComissionAmount: 45,
+  shippingCost: 109,
+  pickAndPackLocalCost: 31.5,
+  bagPerOrderLocalCost: 0,
+  settlementAmount: settle,
+  ...patch,
+});
+const liq = (conf: string, fecha: string, guias: string[], total?: number) => {
+  const shipments = guias.map((g) => envio(g, 814.5));
+  return {
+    confirmationNumber: conf,
+    createdAt: `${fecha}T16:00:00.000Z`,
+    codAmount: 1000 * guias.length,
+    comissionAmount: 45 * guias.length,
+    shipmentAmount: 109 * guias.length,
+    pickAndPackCostAmount: 31.5 * guias.length,
+    packingCostAmount: 0,
+    storageAmount: 0,
+    total: total ?? 814.5 * guias.length,
+    shipments,
+  };
+};
+
+function boxful(settlements: unknown[]) {
+  return (async (url: string) =>
+    String(url).endsWith("/auth/client")
+      ? new Response(JSON.stringify({ accessToken: "token-de-prueba-123" }), { status: 200 })
+      : new Response(JSON.stringify({ status: "success", settlements }), { status: 200 })) as unknown as typeof fetch;
+}
+
+describe("traer liquidaciones de Boxful", () => {
+  beforeEach(() => {
+    process.env.BOXFUL_HN_EMAIL = "equipo@ejemplo.com";
+    process.env.BOXFUL_HN_PASSWORD = "x";
+    guiasGuardadas = [];
+    listSettlementImports.mockResolvedValue([
+      { id: 28, file_name: "Liquidación 2357651-2357652 (1).xlsx", period_end: "2026-11-11" },
+    ]);
+    listSettlementRows.mockResolvedValue([]);
+    importSettlement.mockImplementation(async (_store: number, input: { fileName: string }) => ({
+      settlementImport: { id: 99, file_name: input.fileName },
+      matchedRows: 2,
+      statusSummary: {},
+    }));
+  });
+  afterEach(() => {
+    vi.clearAllMocks();
+    delete process.env.BOXFUL_HN_EMAIL;
+    delete process.env.BOXFUL_HN_PASSWORD;
+  });
+
+  it("importa solo la que falta y cuadra, con su nombre y fecha de Boxful", async () => {
+    guiasGuardadas = ["FD3"];
+    const out = await syncBoxfulSettlements(STORE, {
+      fetcher: boxful([
+        liq("2374781-2377660", "2026-12-04", ["FD1", "FD2"]),
+        liq("2357651-2357652", "2026-11-11", ["FD3"]),
+        liq("2363459-2364290", "2026-11-18", ["FD4", "FD5"], 1),
+      ]),
+    });
+    expect(out.ok).toBe(true);
+    expect(out.importadas).toBe(1);
+    // De la más vieja a la más nueva.
+    expect(out.liquidaciones.map((l) => [l.confirmacion, l.estado])).toEqual([
+      ["2357651-2357652", "ya_estaba"],
+      ["2363459-2364290", "no_cuadra"],
+      ["2374781-2377660", "importada"],
+    ]);
+    expect(importSettlement).toHaveBeenCalledTimes(1);
+    expect(importSettlement.mock.calls[0][1]).toMatchObject({
+      fileName: "Liquidación 2374781-2377660.xlsx",
+      periodEnd: "2026-12-04",
+      periodLabel: "Corte 2026-12-04",
+      totalCollected: 2000,
+      totalToLiquidate: 1629,
+    });
+  });
+
+  it("si las guías ya están en otra liquidación, no la importa de nuevo", async () => {
+    guiasGuardadas = ["FD1", "FD2"];
+    const out = await syncBoxfulSettlements(STORE, { fetcher: boxful([liq("999-888", "2026-12-04", ["FD1", "FD2"])]) });
+    expect(out.liquidaciones[0]).toMatchObject({ estado: "ya_estaba", detalle: "2 de 2 guías ya están en otra liquidación" });
+    expect(importSettlement).not.toHaveBeenCalled();
+  });
+
+  it("en simulación no guarda nada", async () => {
+    const out = await syncBoxfulSettlements(STORE, {
+      simulacion: true,
+      fetcher: boxful([liq("2374781-2377660", "2026-12-04", ["FD1"])]),
+    });
+    expect(out.liquidaciones[0]).toMatchObject({ estado: "por_importar", detalle: "Cuadra con lo que Boxful pagó: se importaría" });
+    expect(importSettlement).not.toHaveBeenCalled();
+  });
+
+  it("sin variables o con Boxful caído, no importa y lo dice", async () => {
+    delete process.env.BOXFUL_HN_PASSWORD;
+    expect(await syncBoxfulSettlements(STORE, { fetcher: boxful([]) })).toMatchObject({ ok: false, importadas: 0 });
+    process.env.BOXFUL_HN_PASSWORD = "x";
+    const caido = (async () => new Response("", { status: 503 })) as unknown as typeof fetch;
+    const out = await syncBoxfulSettlements(STORE, { fetcher: caido });
+    expect(out).toMatchObject({ ok: false, error: "Boxful respondió 503" });
+  });
+});
