@@ -52,9 +52,38 @@ const chunks = <T,>(list: T[], size: number): T[][] => {
 // ─── Lecturas de Marketing ───────────────────────────────────────────────────
 
 /**
+ * ¿iComfly entrega el anuncio por contacto en esta tienda? Se comprobó el
+ * 06/12/2026 que en Honduras no: contactos cuyo pedido del bot SÍ tiene anuncio
+ * confirmado responden "sin anuncio" (0 de 60 pedidos de Leads, y 3 de 3
+ * controles). Ahí un "no trae anuncio" no significa nada.
+ *
+ * La regla: mientras la tienda no tenga NI UN contacto con anuncio guardado, sus
+ * "sin anuncio" no se usan (quedan sin dato). La señal de la página web sí vale:
+ * sale de Kairo (carrito y primer mensaje), no de iComfly.
+ */
+async function storeGivesReferrals(storeId: number): Promise<boolean> {
+  const { data, error } = await getDB()
+    .from(LEAD_ORIGIN_TABLE)
+    .select("icomfly_order_id")
+    .eq("store_id", storeId)
+    .eq("has_referral", true)
+    .limit(1);
+  return !error && (data?.length ?? 0) > 0;
+}
+
+/** Deja fuera los "sin anuncio" de una tienda cuyo conector no entrega anuncios. */
+async function trusted(storeId: number, origins: Map<string, LeadOrderOrigin>): Promise<Map<string, LeadOrderOrigin>> {
+  if (!Array.from(origins.values()).includes("sin_anuncio")) return origins;
+  if (await storeGivesReferrals(storeId)) return origins;
+  return new Map(Array.from(origins).filter(([, origin]) => origin !== "sin_anuncio"));
+}
+
+/**
  * Origen del lead de los pedidos creados en [from, to). Solo los ya revisados:
- * uno sin revisar (o con error) no está en el mapa. Fail-soft: sin la tabla o
- * con un error, mapa vacío y esos pedidos se ven "Leads · sin revisar".
+ * uno sin revisar (o con error) no está en el mapa, ni los "sin anuncio" de una
+ * tienda cuyo conector no entrega anuncios (`storeGivesReferrals`). Fail-soft:
+ * sin la tabla o con un error, mapa vacío y esos pedidos se ven "Leads · sin
+ * dato de anuncio".
  */
 export async function readLeadOrderOriginsByRange(storeId: number, from: string, to: string): Promise<Map<string, LeadOrderOrigin>> {
   const out = new Map<string, LeadOrderOrigin>();
@@ -75,8 +104,9 @@ export async function readLeadOrderOriginsByRange(storeId: number, from: string,
       }
       if (data.length < 1000) break;
     }
+    return await trusted(storeId, out);
   } catch {
-    // Sin la tabla: todo queda "sin revisar".
+    // Sin la tabla: todo queda sin dato.
   }
   return out;
 }
@@ -98,6 +128,7 @@ export async function readLeadOrderOriginsByIds(storeId: number, ids: string[]):
         if (origin) out.set(String(row.icomfly_order_id), origin);
       }
     }
+    return await trusted(storeId, out);
   } catch {
     // idem
   }

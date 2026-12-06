@@ -148,7 +148,7 @@ describe("Marketing: canal y fuente de los pedidos de Leads", () => {
     expect(SALE_ORIGIN_LABEL.leads_anuncio).toBe("Leads · desde anuncio");
     expect(SALE_ORIGIN_LABEL.leads_web).toBe("Leads · desde la página web");
     expect(SALE_ORIGIN_LABEL.leads_sin_anuncio).toBe("Leads · sin anuncio registrado");
-    expect(SALE_ORIGIN_LABEL.conector_ia).toBe("Leads · sin revisar");
+    expect(SALE_ORIGIN_LABEL.conector_ia).toBe("Leads · sin dato de anuncio");
   });
 
   it("fuente del tráfico: el de anuncio es Meta; los demás no guardan la fuente", () => {

@@ -1751,7 +1751,8 @@ sin anuncio (36 %); 15 con el mensaje del botón de WhatsApp de la página (13 %
 3. `sin_anuncio`: lo demás → «Leads · sin anuncio registrado», canal WhatsApp.
    Los chats con saludo de anuncio sin anuncio registrado caen aquí: no se dan
    por orgánicos ni por anuncio.
-Sin revisar todavía: «Leads · sin revisar» (clave interna `conector_ia`).
+Sin revisar todavía, o sin dato del conector: «Leads · sin dato de anuncio»
+(clave interna `conector_ia`).
 
 **Cómo se llena** (`lib/lead-order-origin-db.ts`, tabla `lead_order_origins`):
 un segundo paso del cron `icomfly-whatsapp-ads` lee los recibos de pedidos
@@ -1760,6 +1761,18 @@ al conector por el contacto del lead (≤ 30 por tienda cada 10 min) y guarda el
 anuncio (enlace, título, fecha) junto con las señales del lead en ese momento
 (carrito y clase del primer mensaje; el texto no se guarda). Un fallo se
 reintenta hasta 3 veces y no se guarda como «sin anuncio».
+
+**Honduras (comprobado el 06/12/2026):** ahí el conector no entrega el anuncio
+por contacto. Contactos cuyo pedido del bot sí tiene anuncio confirmado responden
+«sin anuncio» (0 de 60 pedidos de Leads y 3 de 3 controles). Por eso, mientras
+una tienda no tenga ni un contacto con anuncio guardado, sus «sin anuncio» no se
+usan: esos pedidos se ven «Leads · sin dato de anuncio» (`storeGivesReferrals`).
+La señal de la página web sí vale en cualquier tienda, porque sale de Kairo.
+
+En Costa Rica un «sin anuncio» tampoco es prueba: de 6 contactos con anuncio
+confirmado en su pedido del bot, 2 respondieron sin anuncio (posiblemente el chat
+está en otro contacto del mismo cliente). «Desde anuncio» es un piso, no un
+conteo exacto; por eso la otra fila dice «sin anuncio *registrado*».
 
 **Límites:** el contacto guarda solo su último anuncio, así que en pedidos
 viejos «desde anuncio» puede quedar corto (si el cliente tocó otro anuncio
