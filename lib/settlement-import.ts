@@ -51,6 +51,11 @@ export interface SettlementImportInput {
   /** Totales del archivo (0 = sumar las filas). */
   totalCollected: number;
   totalToLiquidate: number;
+  /**
+   * Pedidos para el cruce ya leídos (varias liquidaciones seguidas, p. ej. el
+   * historial de Boxful): sin esto, cada una los vuelve a leer.
+   */
+  orders?: ShopifySettlementOrder[];
 }
 
 export async function importSettlement(
@@ -65,10 +70,12 @@ export async function importSettlement(
   const settlementRows = input.rows;
   const consolidated = { total_collected: input.totalCollected, total_to_liquidate: input.totalToLiquidate };
   const store = { id: storeId };
-    const shopifyOrders = await loadOrdersForMatching(
+  const shopifyOrders =
+    input.orders ??
+    (await loadOrdersForMatching(
       periodStart ?? inferEarliestDate(settlementRows),
       store.id
-    );
+    ));
     const matchIndex = buildShopifyMatchIndex(shopifyOrders);
 
     const statusSummary: Record<string, { count: number; amount_to_liquidate: number }> = {};

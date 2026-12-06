@@ -183,3 +183,20 @@ describe("comparación con la liquidación subida a mano", () => {
     });
   });
 });
+
+describe("colectado cuando el monto a cobrar no da lo colectado", () => {
+  it("lo saca de la propia fila: liquidado + comisión + tarifa + pick&pack", () => {
+    // Liquidación del 18/11/2026: el monto a cobrar de un envío no era lo colectado.
+    const base = liquidacion();
+    const ships = [...(base.shipments ?? [])];
+    // Entregado con cobro parcial: el envío dice 1 110, pero se colectaron 1 000.
+    ships[1] = { ...ships[1], codAmount: 1110, settlementAmount: 809.55, codComissionAmount: 49.95 };
+    const s = liquidacion({ shipments: ships, codAmount: 4339, total: 3685.75 });
+    const c = cuadreDe(s);
+    expect(c.ok).toBe(true);
+    expect(c.campos.cod_amount).toBe("derivado");
+    const filas = filasDeLiquidacion(s, c.campos, TZ);
+    // Las filas normales siguen con su monto a cobrar exacto.
+    expect(filas.map((f) => f.cod_amount)).toEqual([3339, 1000, 0]);
+  });
+});
