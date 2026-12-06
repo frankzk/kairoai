@@ -800,6 +800,7 @@ describe("CPA por producto y canal", () => {
     expect(a.origins!.landing).toEqual([
       { origin: "formulario", orders: 3, units: 5, share: 0.75 },
       { origin: "carrito", orders: 1, units: 2, share: 0.25 },
+      { origin: "leads_web", orders: 0, units: 0, share: 0 },
       { origin: "shopify", orders: 0, units: 0, share: 0 },
     ]);
     // The payload carries the legacy "bot" (before 27/11/2026): it reads as
@@ -808,7 +809,10 @@ describe("CPA por producto y canal", () => {
       { origin: "bot_anuncio", orders: 0, units: 0, share: 0 },
       { origin: "bot_organico", orders: 0, units: 0, share: 0 },
       { origin: "bot_sin_revisar", orders: 1, units: 1, share: 1 },
-      { origin: "conector_ia", orders: 0, units: 0, share: 0 },
+      // Leads en Kairo, split by how the lead was born (06/12/2026); "sin
+      // revisar" (conector_ia) is listed only when it has orders.
+      { origin: "leads_anuncio", orders: 0, units: 0, share: 0 },
+      { origin: "leads_sin_anuncio", orders: 0, units: 0, share: 0 },
       { origin: "asesora", orders: 0, units: 0, share: 0 },
       { origin: "manual", orders: 0, units: 0, share: 0 },
     ]);
@@ -838,8 +842,15 @@ describe("CPA por producto y canal", () => {
       }
     };
     for (const row of [...result.rows, result.totals]) sums(row);
-    expect(result.totals.origins!.whatsapp.map((o) => o.orders)).toEqual([
-      0, 0, 1, 1, 1, 0,
+    expect(result.totals.origins!.whatsapp.map((o) => [o.origin, o.orders])).toEqual([
+      ["bot_anuncio", 0],
+      ["bot_organico", 0],
+      ["bot_sin_revisar", 1],
+      ["leads_anuncio", 0],
+      ["leads_sin_anuncio", 0],
+      ["conector_ia", 1],
+      ["asesora", 1],
+      ["manual", 0],
     ]);
   });
 
@@ -874,7 +885,7 @@ describe("CPA por producto y canal", () => {
     );
     expect(
       checked.rows.find((r) => r.key === keyA)!.origins!.whatsapp.map((o) => o.origin),
-    ).toEqual(["bot_anuncio", "bot_organico", "conector_ia", "asesora", "manual"]);
+    ).toEqual(["bot_anuncio", "bot_organico", "leads_anuncio", "leads_sin_anuncio", "asesora", "manual"]);
   });
 
   it("origin 'otro', old payloads and unknown channels", () => {
@@ -1222,6 +1233,7 @@ describe("búsqueda por producto", () => {
     expect(sum.landing.map((c) => [c.origin, c.orders, c.share])).toEqual([
       ["formulario", 4, 0.8],
       ["carrito", 1, 0.2],
+      ["leads_web", 0, 0],
       ["shopify", 0, 0],
     ]);
     // Old cells with "bot" add up as "Bot · sin revisar".
@@ -1229,6 +1241,8 @@ describe("búsqueda por producto", () => {
       ["bot_anuncio", 0],
       ["bot_organico", 0],
       ["bot_sin_revisar", 3],
+      ["leads_anuncio", 0],
+      ["leads_sin_anuncio", 0],
       ["conector_ia", 1],
       ["asesora", 1],
       ["manual", 0],

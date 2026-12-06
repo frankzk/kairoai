@@ -5,7 +5,9 @@
 // (27/11/2026): desde anuncio, orgánico o sin revisar (`row.whatsappAd`).
 // Cada pedido lleva además la fuente del tráfico (27/11/2026: Meta, TikTok,
 // orgánico…; lib/marketing-traffic-source.ts), de la UTM o del anuncio de
-// WhatsApp que esas mismas filas ya traen.
+// WhatsApp que esas mismas filas ya traen. Los pedidos creados desde Leads en
+// Kairo se separan por cómo nació el lead (06/12/2026, `row.leadOrigin`): desde
+// anuncio, sin anuncio registrado o desde la página web, que cambia de canal.
 //
 // Los pedidos y sus productos salen del dataset de Finanzas (los mismos que
 // cuentan el CPA general por producto); el canal sale del pedido de iComfly
@@ -82,7 +84,14 @@ export function rowSaleOrigin(
   });
   // A "MANUAL-…" without creator that Kairo created from Leads (it has a
   // receipt): iComfly lost the "Conector IA" creator, not the origin.
-  return origin === "manual" && row.kairoLead ? "conector_ia" : origin;
+  const fromLeads = origin === "manual" && row.kairoLead ? "conector_ia" : origin;
+  if (fromLeads !== "conector_ia") return fromLeads;
+  // How the lead was born (06/12/2026): from an ad, from the web page (which
+  // moves the order to the Página web channel) or without a registered ad.
+  if (row.leadOrigin === "anuncio") return "leads_anuncio";
+  if (row.leadOrigin === "web") return "leads_web";
+  if (row.leadOrigin === "sin_anuncio") return "leads_sin_anuncio";
+  return "conector_ia";
 }
 
 /**

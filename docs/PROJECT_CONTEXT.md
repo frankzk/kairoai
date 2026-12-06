@@ -1723,3 +1723,46 @@ dos devoluciones eran de **otras tiendas** de la red de iComfly.
   saber) y tiene un tope de consultas por hora y por día. Por eso cada huella se
   guarda 6 horas por instancia y un «sin huella» 5 minutos; si iComfly no
   responde, la ficha se ve como antes.
+
+## Marketing: de dónde nació el lead de cada pedido creado desde Leads (2026-12-06)
+
+En «De dónde salieron los pedidos», los pedidos creados desde Leads en Kairo
+estaban todos juntos en WhatsApp («Desde Leads en Kairo»). Un lead no aparece de
+la nada: llegó por un anuncio de WhatsApp, por la página web o escribió solo.
+
+**Por qué no se sabía:** el cron `icomfly-whatsapp-ads` pregunta a iComfly por
+pedido (`/orders/{id}/whatsapp-ad-origin`), y para un pedido creado por el
+conector iComfly no enlaza el chat: respondía «sin anuncio» en el 100 % de los
+de Leads. El anuncio sí está guardado en el **contacto** del chat (herramienta
+`producto_del_anuncio_de_contacto` del conector de la tienda).
+
+**Medición del 1 al 5/12/2026 (Costa Rica, 117 pedidos de Leads):** 39 con
+anuncio de Meta en el contacto (33 %); 42 con carrito o formulario de la página
+sin anuncio (36 %); 15 con el mensaje del botón de WhatsApp de la página (13 %);
+15 con saludo típico de anuncio pero sin anuncio registrado (13 %); 6 sin señal.
+
+**Reglas** (`lib/lead-order-origin.ts`), en orden:
+1. `anuncio`: el contacto trae un anuncio que llegó antes del pedido y hasta 30
+   días antes → «Leads · desde anuncio», canal WhatsApp, fuente Meta.
+2. `web`: sin anuncio, y el lead traía carrito/formulario de la página o su
+   primer mensaje es el del botón de la página («Quiero más información acerca
+   de…», «Tengo una consulta…») → «Leads · desde la página web», **canal Página
+   web** (la pauta que lo trajo fue hacia la página). Fuente: sin dato.
+3. `sin_anuncio`: lo demás → «Leads · sin anuncio registrado», canal WhatsApp.
+   Los chats con saludo de anuncio sin anuncio registrado caen aquí: no se dan
+   por orgánicos ni por anuncio.
+Sin revisar todavía: «Leads · sin revisar» (clave interna `conector_ia`).
+
+**Cómo se llena** (`lib/lead-order-origin-db.ts`, tabla `lead_order_origins`):
+un segundo paso del cron `icomfly-whatsapp-ads` lee los recibos de pedidos
+creados desde Leads de los últimos 45 días (`lead_icomfly_receipts`), pregunta
+al conector por el contacto del lead (≤ 30 por tienda cada 10 min) y guarda el
+anuncio (enlace, título, fecha) junto con las señales del lead en ese momento
+(carrito y clase del primer mensaje; el texto no se guarda). Un fallo se
+reintenta hasta 3 veces y no se guarda como «sin anuncio».
+
+**Límites:** el contacto guarda solo su último anuncio, así que en pedidos
+viejos «desde anuncio» puede quedar corto (si el cliente tocó otro anuncio
+después de comprar, el anterior ya no está). Por contacto iComfly da el título y
+el enlace del anuncio, no su ID: se sabe que vino de un anuncio, no de qué
+campaña. El gasto se sigue separando solo por canal.

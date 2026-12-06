@@ -12,6 +12,17 @@ Reglas:
 
 Estado actual:
 
+Origen del lead de los pedidos creados desde Leads: `20261206120000_lead_order_origins.sql`.
+PENDIENTE de aplicar. Sin ella el paso del cron responde ok con `pendiente` sin
+llamar a iComfly y Marketing muestra esos pedidos como "Leads · sin revisar", en
+WhatsApp, igual que antes. Crea `lead_order_origins` (una fila por pedido creado
+desde Leads: lead, fecha del pedido, si el contacto trae un anuncio con su
+enlace, título y fecha, si el lead traía carrito de la página y la clase de su
+primer mensaje; PK `(store_id, icomfly_order_id)`, índice
+`(store_id, order_created_at)`), con FK a `stores(id)` y RLS sin políticas: solo
+service role. No guarda datos del cliente ni el texto de sus mensajes.
+Re-ejecutable.
+
 Claves del conector MCP: `20261204120000_kairo_mcp_keys.sql`.
 Aplicada el 04/12/2026. Sin ella, Usuarios y accesos › Claves para asistentes dice
 "pendiente" y no deja crear claves; el conector MCP sigue funcionando solo con la

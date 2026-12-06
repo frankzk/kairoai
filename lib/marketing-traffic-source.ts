@@ -14,7 +14,9 @@
 //    Shopify) y el bot cuyo chat no vino de un anuncio son "Orgánico /
 //    directo"; el bot sin revisar y los pedidos que creó el equipo (Leads en
 //    Kairo, asesoras, MANUAL sin creador) o de origen no claro quedan "Sin
-//    dato de fuente": no guardan de dónde llegó el cliente.
+//    dato de fuente": no guardan de dónde llegó el cliente. Un pedido de
+//    Leads cuyo chat vino de un anuncio (06/12/2026) es Meta; el que llegó
+//    por la página web queda "Sin dato": su carrito no guarda la UTM.
 // 3. Datos del mismo pedido que nombran plataformas distintas: "Sin dato".
 //
 // Como el origen, la fuente solo muestra pedidos, unidades y %: el gasto se
@@ -53,14 +55,14 @@ export const TRAFFIC_SOURCE_LABEL: Record<TrafficSource, string> = {
 };
 
 export const TRAFFIC_SOURCE_HINT: Record<TrafficSource, string> = {
-  meta: "UTM o click id de Meta en la página web, o anuncio de Meta que abrió el chat de WhatsApp",
+  meta: "UTM o click id de Meta en la página web, o anuncio de Meta que abrió el chat de WhatsApp (ventas del bot y pedidos creados desde Leads)",
   tiktok: "UTM o click id de TikTok en la página web",
   google: "UTM o click id de Google en la página web",
   otra: "Una UTM o referencia que no es Meta, TikTok ni Google (por ejemplo chatgpt.com)",
   organico:
     "Página web sin UTM ni click id, o chat del bot que no vino de un anuncio",
   sin_dato:
-    "Pedidos creados por el equipo (Leads en Kairo, asesoras, MANUAL) y bot sin revisar: no guardan de dónde llegó el cliente",
+    "Pedidos creados por el equipo sin anuncio registrado (Leads en Kairo, asesoras, MANUAL), leads que llegaron por la página web (su carrito no guarda la UTM) y bot o leads sin revisar",
 };
 
 /** Sources listed even with 0 orders; the rest only when they have orders. */
@@ -98,7 +100,7 @@ export function orderTrafficSource(
   }
   if (ORGANIC.has(origin)) return "organico";
   // iComfly said the chat came from an ad (always a Meta Click-to-WhatsApp).
-  if (origin === "bot_anuncio") return "meta";
+  if (origin === "bot_anuncio" || origin === "leads_anuncio") return "meta";
   return "sin_dato";
 }
 

@@ -11,6 +11,10 @@ import {
   readWhatsappAdChecksByIds,
   readWhatsappAdChecksByRange,
 } from "./icomfly-whatsapp-ad-db";
+import {
+  readLeadOrderOriginsByIds,
+  readLeadOrderOriginsByRange,
+} from "./lead-order-origin-db";
 import { filtrosPedidoIcomfly } from "./zadarma-calls";
 
 const columns =
@@ -169,7 +173,7 @@ export async function listMarketingOrigins(
   const upper = new Date(Date.parse(to) + 86400000).toISOString().slice(0, 10);
   // Un período posterior al cierre de Shopify no tiene nada en sus tablas.
   const conShopify = lower < SHOPIFY_SIN_PEDIDOS_DESDE;
-  const [native, saved, archive, inherited, catalog, kairoLeads, whatsapp] = await Promise.all([
+  const [native, saved, archive, inherited, catalog, kairoLeads, whatsapp, leadOrigins] = await Promise.all([
     pages((start) =>
       getDB()
         .from("icomfly_order_payloads")
@@ -211,6 +215,8 @@ export async function listMarketingOrigins(
     // The WhatsApp ad of the chat of each order of the period (one indexed
     // query by creation range; fail-soft).
     readWhatsappAdChecksByRange(storeId, lower, upper),
+    // How the lead of each order created from Leads was born (fail-soft).
+    readLeadOrderOriginsByRange(storeId, lower, upper),
   ]);
   // Upsell originals can be older than the period: by primary key.
   const missing = inherited
@@ -221,6 +227,14 @@ export async function listMarketingOrigins(
       await readWhatsappAdChecksByIds(storeId, missing),
     ))
       whatsapp.set(id, check);
+  const missingLeads = inherited
+    .map((r) => String(r.originalIcomflyId ?? ""))
+    .filter((id) => id && kairoLeads.has(id) && !leadOrigins.has(id));
+  if (missingLeads.length)
+    for (const [id, origin] of Array.from(
+      await readLeadOrderOriginsByIds(storeId, missingLeads),
+    ))
+      leadOrigins.set(id, origin);
   return [
     ...(native as unknown as MarketingOriginRow[]).map((r) => ({
       ...r,
@@ -244,6 +258,9 @@ export async function listMarketingOrigins(
     return {
       ...row,
       kairoLead: ownId != null && kairoLeads.has(String(ownId)),
+      ...(ownId != null && leadOrigins.has(String(ownId))
+        ? { leadOrigin: leadOrigins.get(String(ownId)) }
+        : {}),
       ...(whatsappAd !== undefined ? { whatsappAd } : {}),
       resolvedOrigin: origin ? resolveOriginCampaign(origin, catalog) : null,
     };
