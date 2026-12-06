@@ -1838,3 +1838,22 @@ ticket de todos los pedidos generados, como el «Ticket promedio» del Panel):
 
 Pedidos por día (200) y gasto por día (USD 1 700) siguen siendo las metas de
 Costa Rica para todas las tiendas.
+
+## Boxful: lectura de liquidaciones con la cuenta de la tienda (2026-12-06)
+
+Boxful no publica una API de liquidaciones; `lib/boxful.ts` usa la misma que su
+página (vista en sus scripts públicos): `POST https://api-web.goboxful.com/auth/client`
+con correo y contraseña → `accessToken`, y `GET /settlement/client?begin&end&search=`
+con `Authorization: Bearer` (y el encabezado `x-frontend-source` de la página).
+El botón de descarga del Excel no consulta nada más: arma el archivo con esa lista.
+
+- Variables: `BOXFUL_HN_EMAIL` y `BOXFUL_HN_PASSWORD` (Sensitive) en el proyecto
+  de Kairo; `BOXFUL_ENV_PREFIX` suma otras tiendas. Nunca se escriben en logs ni
+  respuestas, tampoco el token.
+- Diagnóstico: `GET /api/boxful/diagnostico?store=mireva-hn` (permisos `config` o
+  `usuarios`): variables, inicio de sesión (o si pide un código) y la forma de la
+  lista de los últimos 45 días (`formaDe`: campos y tipos, fechas, estados y
+  montos de la liquidación; nunca nombres, teléfonos ni tokens).
+- Pendiente: con la forma real, la importación semanal automática a
+  `settlement_imports` / `settlement_rows`. Si Boxful cambia su página puede
+  dejar de funcionar; la subida manual del Excel queda igual.
