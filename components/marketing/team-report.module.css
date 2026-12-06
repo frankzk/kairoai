@@ -1602,13 +1602,64 @@
   margin: 10px 0 0;
   color: var(--mk-subtle);
 }
-/* Página web, WhatsApp and, to their right, the traffic source (27/11/2026);
-   the source wraps under the channels when the three do not fit. */
+/* Página web, WhatsApp and the traffic source. The layout follows the width
+   the three really have (a container query: the summary and a product's
+   detail are not the same width), in three steps:
+     narrow  one under the other;
+     medium  the two channels side by side, the source under them with its
+             note to the right, on the same two columns;
+     wide    the three side by side.
+   Before (27/11/2026) an auto-fit grid put three 350px columns in 1100px: a
+   table never gets narrower than its content, so with the long "Leads · …"
+   labels each one spilled over the next (06/12/2026). */
+.originWrap {
+  container-type: inline-size;
+}
 .originGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
-  gap: 14px 22px;
+  gap: 20px 28px;
+}
+.originSourceBlock {
+  min-width: 0;
+}
+.report .originSourceBlock > p.originExplain {
+  max-width: 62ch;
+  margin: 10px 0 0;
+  color: var(--mk-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+@container (min-width: 640px) {
+  .originGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .originSourceBlock {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: subgrid;
+    column-gap: 28px;
+    align-items: start;
+  }
+  .report .originSourceBlock > p.originExplain {
+    margin: 0;
+    padding-top: 1px;
+  }
+}
+@container (min-width: 1240px) {
+  .originGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .originSourceBlock {
+    grid-column: auto;
+    display: block;
+  }
+  .report .originSourceBlock > p.originExplain {
+    margin: 10px 0 0;
+    padding-top: 0;
+  }
 }
 .report table.originTable {
   font-size: 12px;
@@ -1619,18 +1670,6 @@
 }
 .report table.originSource {
   --origin-color: var(--mk-series-3);
-}
-/* "Meta (Facebook / Instagram)" may wrap so the three tables fit. */
-.report table.originSource tbody th {
-  white-space: normal;
-}
-.originExplain {
-  display: block;
-  padding: 6px 0 0;
-  color: var(--mk-muted);
-  font-size: 11px;
-  line-height: 1.4;
-  white-space: normal;
 }
 .originTable caption {
   text-align: left;
@@ -1674,9 +1713,13 @@
 .report .originTable th {
   min-width: 0;
 }
+/* A long origin wraps inside its own column instead of widening the table. */
 .report .originTable tbody th {
   color: var(--mk-text);
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  line-height: 1.35;
 }
 .report .originTable tbody tr:hover {
   background: none;
@@ -1757,9 +1800,6 @@
 @media (max-width: 700px) {
   .originSummary {
     padding: 14px 14px 12px;
-  }
-  .originGrid {
-    grid-template-columns: minmax(0, 1fr);
   }
   .originDetail {
     left: 10px;
