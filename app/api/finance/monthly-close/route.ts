@@ -9,6 +9,8 @@ import {
   type MonthlyCloseRow,
 } from "@/lib/finance-orders";
 import { getOrdersDataset } from "../_shared/orders-dataset";
+import { applyAutoAds, manualAdsMonths } from "@/lib/finance-ads-auto";
+import { readMonthlyAdSpend } from "@/lib/finance-ads-auto-server";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -16,7 +18,12 @@ export const maxDuration = 60;
 // Cache simple por tienda (TTL ~30s) del cierre mensual + centro de control. El
 // dataset ya cachea su ensamblado; este evita recomputar en rafagas.
 const MONTHLY_CLOSE_TTL_MS = 30_000;
-type MonthlyClosePayload = { rows: MonthlyCloseRow[]; control: FinanceControlCenter };
+type MonthlyClosePayload = {
+  rows: MonthlyCloseRow[];
+  control: FinanceControlCenter;
+  /** Fuentes de Ads que no se pudieron leer (el cierre sigue sin ellas). */
+  adsErrors: string[];
+};
 const monthlyCloseCache = new Map<string, { at: number; data: MonthlyClosePayload }>();
 
 export async function GET(req: NextRequest) {
@@ -55,9 +62,22 @@ export async function GET(req: NextRequest) {
       settlementTraceByKey
     );
 
+    // Ads: lo cargado a mano en Gastos manda; los meses sin nada toman el
+    // gasto real de Meta + TikTok (lib/finance-ads-auto.ts).
+    const baseRows = buildMonthlyCloseRows(control.orders, expenses);
+    const manual = manualAdsMonths(expenses);
+    const autoMonths = baseRows
+      .map((row) => row.month)
+      .filter((month) => /^\d{4}-\d{2}$/.test(month) && !manual.has(month))
+      .sort();
+    const auto = autoMonths.length
+      ? await readMonthlyAdSpend(store, autoMonths[0]).catch(() => null)
+      : null;
+    const adsErrors = auto ? auto.errors : autoMonths.length ? ["No se pudo leer el gasto de Ads."] : [];
     const data: MonthlyClosePayload = {
-      rows: buildMonthlyCloseRows(control.orders, expenses),
+      rows: applyAutoAds(baseRows, auto, manual, adsErrors),
       control,
+      adsErrors,
     };
     monthlyCloseCache.set(store.code, { at: Date.now(), data });
     return NextResponse.json(data);
