@@ -16,6 +16,7 @@ import { count, dateTimeCr, money } from "./format";
 import r from "./team-report.module.css";
 import { marketingStoreInfo } from "@/lib/marketing-stores";
 import { useMarketingStore } from "./MarketingStoreContext";
+import { useMarketingGoal } from "./GoalContext";
 
 type Save = (key: string, body: Record<string, unknown>) => Promise<boolean>;
 type Result = ReturnType<typeof buildCampaignActionRows>;
@@ -648,6 +649,7 @@ function AccountLabels({
 }
 
 function Rules() {
+  const { targets: goal } = useMarketingGoal();
   const pen = (value: number) => money(value, "PEN");
   const rules: Array<[string, string]> = [
     [
@@ -664,11 +666,11 @@ function Rules() {
       "Pasó la prueba",
     ],
     [
-      `CPA real de 3 días > ${usd(t.cpaUsd)}, o ${usd(t.cpaUsd)} o más de gasto sin pedidos reales`,
+      `CPA real de 3 días > ${usd(goal.cpaUsd)}, o ${usd(goal.cpaUsd)} o más de gasto sin pedidos reales`,
       "CPA alto",
     ],
     [
-      `CPA real de 3 días ≤ ${usd(t.cpaUsd)} y último cambio hace ${t.holdHours} h o más`,
+      `CPA real de 3 días ≤ ${usd(goal.cpaUsd)} y último cambio hace ${t.holdHours} h o más`,
       `Escalar +${Math.round(t.scaleStep * 100)}% (con la fecha en que toca)`,
     ],
     [

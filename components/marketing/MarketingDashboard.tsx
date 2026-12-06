@@ -22,6 +22,7 @@ import {
   type RateCurrency,
 } from "@/lib/marketing-account-status";
 import type { CharlieSettings } from "@/lib/marketing-charlie-types";
+import { MarketingGoalProvider } from "./GoalContext";
 import { UsdProvider } from "./UsdContext";
 import {
   CharlieCurrency,
@@ -265,6 +266,8 @@ function Dashboard({ store }: { store: FinanceStoreCode }) {
     : api.summary.loading || api.settings.loading || api.periodControl.loading
       ? ("loading" as const)
       : ("unavailable" as const);
+  // CPA target of the store (16 % of the 30-day ticket); the fixed one while it loads.
+  const goalCpa = api.target.data?.target.cpaUsd ?? MARKETING_TARGETS.cpaUsd;
   const charlieModel = useMemo(
     () =>
       period
@@ -277,9 +280,11 @@ function Dashboard({ store }: { store: FinanceStoreCode }) {
             frequencyDay,
             undefined,
             realOrders,
+            goalCpa,
           )
         : null,
     [
+      goalCpa,
       data,
       period,
       charlie.business.data,
@@ -293,9 +298,9 @@ function Dashboard({ store }: { store: FinanceStoreCode }) {
   const model = useMemo(
     () =>
       data
-        ? buildMarketingIntelligence(data, api.sources.data, api.settings.data)
+        ? buildMarketingIntelligence(data, api.sources.data, api.settings.data, goalCpa)
         : null,
-    [data, api.sources.data, api.settings.data],
+    [data, api.sources.data, api.settings.data, goalCpa],
   );
   const missing = (
     [
@@ -340,6 +345,7 @@ function Dashboard({ store }: { store: FinanceStoreCode }) {
   }
   return (
     <UsdProvider fx={charlie.settings.data?.fx ?? null}>
+      <MarketingGoalProvider cpa={api.target.data?.target ?? null}>
       <main className={s.workspace}>
         <header className={s.header}>
           <div>
@@ -799,7 +805,7 @@ function Dashboard({ store }: { store: FinanceStoreCode }) {
                     Productos prioritarios
                   </button>
                   <span className={s.muted}>
-                    CPA máximo {money(MARKETING_TARGETS.cpaUsd)} · Stock: rojo
+                    CPA máximo {money(goalCpa)} · Stock: rojo
                     &lt; {MARKETING_TARGETS.stockRedDays} días, amarillo &lt;{" "}
                     {MARKETING_TARGETS.stockYellowDays} días
                   </span>
@@ -879,6 +885,7 @@ function Dashboard({ store }: { store: FinanceStoreCode }) {
           )}
         </footer>
       </main>
+      </MarketingGoalProvider>
     </UsdProvider>
   );
 }

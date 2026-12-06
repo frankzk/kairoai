@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cpaTargetOf, type CpaTarget } from "../lib/marketing-cpa-target";
 import { NextRequest } from "next/server";
 import {
   handleMcpBody,
@@ -154,6 +155,9 @@ const fx = {
   pen: { rate: 3.5, date: TODAY, source: "bcrp" },
 };
 
+// Meta de CPA que devuelve /api/marketing/target; null = la ruta falla (meta fija).
+let storeTarget: CpaTarget | null = null;
+
 function ctxOf(seen: string[] = []): McpContext {
   return {
     now,
@@ -174,6 +178,9 @@ function ctxOf(seen: string[] = []): McpContext {
           return { status: "ok", changes: [] };
         case "/api/marketing/charlie-settings":
           return { fx };
+        case "/api/marketing/target":
+          if (!storeTarget) throw new Error("sin meta");
+          return { target: storeTarget };
         default:
           throw new Error(`ruta inesperada ${url.pathname}`);
       }
@@ -479,16 +486,47 @@ describe("herramientas de Marketing", () => {
     }
   });
 
-  it("kairo_tiendas: tiendas, metas y definiciones, sin leer nada", async () => {
+  it("kairo_tiendas: tiendas con su meta de CPA, metas y definiciones", async () => {
     const seen: string[] = [];
     const out = (await call("kairo_tiendas", {}, ctxOf(seen))).data;
-    expect(seen).toEqual([]);
+    // Solo lee la meta de cada tienda.
+    expect(seen).toEqual(["/api/marketing/target?store=mireva-cr"]);
     expect(out.hoy).toBe(TODAY);
     expect(out.tiendas).toEqual([
-      { tienda: "mireva-cr", nombre: "Mireva Costa Rica", pais: "Costa Rica", moneda_de_venta: "CRC" },
+      expect.objectContaining({
+        tienda: "mireva-cr",
+        nombre: "Mireva Costa Rica",
+        pais: "Costa Rica",
+        moneda_de_venta: "CRC",
+        // Sin la ruta, la meta fija.
+        meta_cpa_real_usd: 8.5,
+      }),
     ]);
-    expect(out.metas).toMatchObject({ cpa_real_usd: 8.5, pedidos_reales_por_dia: 200, gasto_por_dia_usd: 1700 });
+    expect(out.tiendas[0].reglas_de_decision.escalar).toMatch(/≤ USD 8.5 /);
+    expect(out.metas).toMatchObject({ pedidos_reales_por_dia: 200, gasto_por_dia_usd: 1700 });
+    expect(out.metas.cpa_real).toMatch(/16 %/);
     expect(out.definiciones.cpa_real).toMatch(/pedidos reales/);
+  });
+
+  it("con la meta por ticket de la tienda, las reglas usan esa meta", async () => {
+    storeTarget = cpaTargetOf(
+      { from: "2026-11-06", to: "2026-12-05", orders: 3200, ticket: 24865.68, currency: "CRC" },
+      { rate: 505, date: "2026-12-05", source: "hacienda", checkedAt: "x", message: "" },
+    );
+    try {
+      const out = (await call("kairo_tiendas")).data;
+      expect(out.tiendas[0].meta_cpa_real_usd).toBe(7.88);
+      expect(out.tiendas[0].de_donde_sale_la_meta).toMatch(/^16 % del ticket promedio de 30 días/);
+      expect(out.tiendas[0].reglas_de_decision.bajar).toBe(
+        "CPA real de 3 días sobre USD 7.88 y hasta USD 10.2",
+      );
+      const campanas = (await call("marketing_campanas")).data;
+      expect(campanas.meta_cpa_real_usd).toBe(7.88);
+      const resumen = (await call("marketing_resumen", { desde: dates[0], hasta: TODAY })).data;
+      expect(resumen.metas.cpa_real_usd).toBe(7.88);
+    } finally {
+      storeTarget = null;
+    }
   });
 
   it("marketing_resumen: pedidos, gasto y los tres CPA del período", async () => {

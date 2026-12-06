@@ -47,6 +47,7 @@ import {
 import { MARKETING_TARGETS } from "@/lib/marketing-targets";
 import { count, money, percentage } from "./format";
 import r from "./team-report.module.css";
+import { useMarketingGoal } from "./GoalContext";
 
 const t = MARKETING_TARGETS;
 const PAGE = 8;
@@ -63,6 +64,7 @@ function Cells({
   channel: SaleChannel | null;
   loading: boolean;
 }) {
+  const { targets: t } = useMarketingGoal();
   if (loading)
     return (
       <>

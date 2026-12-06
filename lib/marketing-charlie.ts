@@ -64,6 +64,8 @@ export function buildCharlieModel(
   now = new Date(),
   /** Real orders per ad and day (UTM + share by product); without it the reasons use the pixel. */
   real?: AdRealOrders | null,
+  /** CPA ceiling: the store's CPA target (lib/marketing-cpa-target.ts); the fixed one without it. */
+  ceiling: number = CHARLIE_CPA_CEILING,
 ) {
   const end = summary.period.to,
     start = summary.period.from,
@@ -103,7 +105,7 @@ export function buildCharlieModel(
   const profitVolume =
     revenueUsd != null && spendUsd != null ? revenueUsd - spendUsd : null;
   const gpt = aov != null && cpa != null ? aov - cpa : null;
-  const headroom = cpa == null ? null : CHARLIE_CPA_CEILING - cpa;
+  const headroom = cpa == null ? null : ceiling - cpa;
   const decision =
     (count === 0 && (spendUsd ?? 0) > 0) ||
     (headroom != null && headroom < 0) ||
@@ -199,18 +201,18 @@ export function buildCharlieModel(
             : null;
         const reasons: string[] = [];
         if (dayReal) {
-          if (dayRealCpa != null && dayRealCpa > CHARLIE_CPA_CEILING)
+          if (dayRealCpa != null && dayRealCpa > ceiling)
             reasons.push(
-              `CPA real del día sobre ${moneyText(CHARLIE_CPA_CEILING)}`,
+              `CPA real del día sobre ${moneyText(ceiling)}`,
             );
-          if (dayReal.orders === 0 && (daySpend ?? 0) >= CHARLIE_CPA_CEILING)
+          if (dayReal.orders === 0 && (daySpend ?? 0) >= ceiling)
             reasons.push("Gasto del día sin pedidos reales");
         } else {
-          if (dayCpa != null && dayCpa > CHARLIE_CPA_CEILING)
+          if (dayCpa != null && dayCpa > ceiling)
             reasons.push("CPA diario sobre el techo (píxel)");
           if (
             selected?.purchases === 0 &&
-            (daySpend ?? 0) >= CHARLIE_CPA_CEILING
+            (daySpend ?? 0) >= ceiling
           )
             reasons.push("Gasto diario sin compras reportadas (píxel)");
         }
@@ -363,6 +365,7 @@ export function buildCharlieModel(
     gpt,
     profitVolume,
     headroom,
+    ceiling,
     decision,
     totalOrders: count,
     recurringUsd: asUsd(business?.recurringRevenueCrc, revenueCurrency, fx),

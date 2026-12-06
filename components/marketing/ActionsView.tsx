@@ -29,6 +29,7 @@ import type { MarketingControl } from "@/lib/marketing-real-orders";
 import {
   budgetText,
   DECISION_RULES,
+  type DecisionRules,
   type CampaignDecision,
   type DecisionAction,
   type DoneAction,
@@ -60,6 +61,7 @@ import { count, money } from "./format";
 import { CostCapControl } from "./CostCapControl";
 import { CostCapMoveDialog } from "./CostCapMoveDialog";
 import { useCampaignActions } from "./useCampaignActions";
+import { useMarketingGoal } from "./GoalContext";
 import { useDecisions } from "./useDecisions";
 import type { MarketingChanges } from "./useMarketing";
 import r from "./team-report.module.css";
@@ -278,6 +280,7 @@ function ActionQueue({
   now: Date;
   focus: { id: string; n: number } | null;
 }) {
+  const { rules } = useMarketingGoal();
   const [filters, setFilters] = useState<QueueFilter[]>(
     () => filterFromAnchor(focus?.id) ?? ["todas"],
   );
@@ -303,6 +306,7 @@ function ActionQueue({
       campaigns,
       creatives,
       keepInPlace: sessionKeys,
+      rules,
     });
     return items.map((item) =>
       !item.done && local[item.key]
@@ -319,7 +323,7 @@ function ActionQueue({
           }
         : item,
     );
-  }, [campaigns, creatives, sessionKeys, local]);
+  }, [campaigns, creatives, sessionKeys, local, rules]);
   const counts = useMemo(() => (queue ? queueCounts(queue) : null), [queue]);
   const visible = queue ? filterQueue(queue, filters) : [];
   const showCostCapNote =
@@ -504,7 +508,7 @@ function ActionQueue({
               {!visible.length && (
                 <tr>
                   <td colSpan={8} className={a.empty}>
-                    {emptyText(filters)}
+                    {emptyText(filters, rules)}
                   </td>
                 </tr>
               )}
@@ -521,19 +525,19 @@ function ActionQueue({
       )}
       <p className={rs.foot}>
         Impacto: apagar y bajar, gasto sobre la meta (gasto − pedidos reales ×{" "}
-        {usd(DECISION_RULES.targetCpaUsd)}); escalar y COST CAP, pedidos extra
-        con +{Math.round(DECISION_RULES.scaleStep * 100)} % si el CPA se
+        {usd(rules.targetCpaUsd)}); escalar y COST CAP, pedidos extra
+        con +{Math.round(rules.scaleStep * 100)} % si el CPA se
         mantiene. Pasar a COST CAP usa las compras que reporta Meta (las de
-        Publicidad): {count(DECISION_RULES.costCapMinPurchases)} o más y costo
-        por compra menor a {usd(DECISION_RULES.costCapMaxCostPerPurchaseUsd)};
+        Publicidad): {count(rules.costCapMinPurchases)} o más y costo
+        por compra menor a {usd(rules.costCapMaxCostPerPurchaseUsd)};
         el botón crea el anuncio en la COST CAP del mismo producto, siempre
         con confirmación. Por campaña (las fuentes no traen conjuntos de anuncios; una
         ABO se evalúa entera). Pedidos con ≈: reparto por producto. No se
-        baja ni se apaga con menos de {usd(DECISION_RULES.cutMinSpendUsd)} de
+        baja ni se apaga con menos de {usd(rules.cutMinSpendUsd)} de
         gasto en los 3 días, ni cuando el CPA real de{" "}
-        {count(DECISION_RULES.confirmWindowDays)} días está dentro de la meta.
+        {count(rules.confirmWindowDays)} días está dentro de la meta.
         Hoy solo avisa. «Hecho» queda en el registro de cambios: un presupuesto tocado
-        no se escala en {count(DECISION_RULES.learningHours)} h.
+        no se escala en {count(rules.learningHours)} h.
       </p>
       {moving && (
         <CostCapMoveDialog
@@ -556,18 +560,18 @@ function ActionQueue({
   );
 }
 
-function emptyText(filters: QueueFilter[]) {
+function emptyText(filters: QueueFilter[], rules: DecisionRules) {
   const f = filters[0] ?? "todas";
   if (f === "escalar")
-    return `Ninguna campaña con CPA real ≤ ${usd(DECISION_RULES.targetCpaUsd)} y ${count(DECISION_RULES.scaleMinRealOrders)} o más pedidos reales.`;
+    return `Ninguna campaña con CPA real ≤ ${usd(rules.targetCpaUsd)} y ${count(rules.scaleMinRealOrders)} o más pedidos reales.`;
   if (f === "bajar" || f === "apagar")
     return filters.length > 1
       ? "Ninguna campaña para bajar o apagar."
       : f === "bajar"
-        ? `Ninguna campaña con CPA real entre ${usd(DECISION_RULES.targetCpaUsd)} y ${usd(DECISION_RULES.lowerMaxCpaUsd)}.`
+        ? `Ninguna campaña con CPA real entre ${usd(rules.targetCpaUsd)} y ${usd(rules.lowerMaxCpaUsd)}.`
         : "Ninguna campaña para apagar.";
   if (f === "costcap")
-    return `Ningún anuncio con ${count(DECISION_RULES.costCapMinPurchases)} compras de Meta o más y costo por compra menor a ${usd(DECISION_RULES.costCapMaxCostPerPurchaseUsd)}.`;
+    return `Ningún anuncio con ${count(rules.costCapMinPurchases)} compras de Meta o más y costo por compra menor a ${usd(rules.costCapMaxCostPerPurchaseUsd)}.`;
   if (f === "aprendizaje") return "Ninguna campaña en aprendizaje.";
   if (f === "alertas") return "Ninguna alerta de hoy.";
   return "Nada que tocar hoy.";
@@ -603,7 +607,7 @@ function Platform({
  * value; the mark only places it.
  */
 function CpaMarker({ cpa }: { cpa: number | null }) {
-  const rules = DECISION_RULES;
+  const { rules } = useMarketingGoal();
   const max = rules.lowerMaxCpaUsd * 1.5;
   if (cpa == null) return null;
   const at = (v: number) => `${(Math.min(v, max) / max) * 100}%`;

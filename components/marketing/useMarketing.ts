@@ -15,6 +15,7 @@ import type { CharlieRevenue } from "@/lib/marketing-charlie-revenue";
 import type { CharlieReport } from "@/lib/marketing-charlie-types";
 import { MARKETING_TARGETS } from "@/lib/marketing-targets";
 import { DECISION_RULES } from "@/lib/marketing-decisions";
+import type { CpaTarget } from "@/lib/marketing-cpa-target";
 import { marketingLoadPlan, type MarketingView } from "@/lib/marketing-loading";
 import type { MarketingControl } from "@/lib/marketing-real-orders";
 import type { ManualCampaignChange } from "@/lib/marketing-source-types";
@@ -176,6 +177,11 @@ export function useMarketing(
     period && needsRecent
       ? `/api/marketing/sources?${periodQuery(recentPeriod, store)}&scope=report`
       : null,
+    revision,
+  );
+  // CPA target of the store: 16 % of the 30-day average ticket (cached server side).
+  const target = useResource<{ target: CpaTarget }>(
+    period ? `/api/marketing/target?store=${store}` : null,
     revision,
   );
   const settings = useResource<MarketingSettings>(
@@ -429,6 +435,7 @@ export function useMarketing(
     }
   }
   return {
+    target,
     summary,
     sources,
     recent,

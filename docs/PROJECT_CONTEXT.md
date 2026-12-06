@@ -1802,3 +1802,39 @@ Los frenos solo evitan cortes: no convierten nada en «Escalar», y el gasto
 mínimo no frena un escalado. El aviso de «Hoy» conserva su umbral de 2 × la
 meta (`todayNoOrdersSpendUsd`) y sigue sin cambiar la acción. El conector MCP
 publica la regla en `reglas_de_decision.frenos_para_bajar_o_apagar`.
+
+## Marketing: meta de CPA por tienda, 16 % del ticket promedio (2026-12-06)
+
+La meta de CPA ya no es USD 8,50 fija para todas las tiendas. El dueño la
+define como el **16 % del ticket promedio** (confirmado el 06/12/2026, con el
+ticket de todos los pedidos generados, como el «Ticket promedio» del Panel):
+
+- **Cálculo** (`lib/marketing-cpa-target.ts`, `cpaTargetOf`): ticket de los
+  últimos 30 días completos (hoy − 30 … ayer) con
+  `computeOpMetricsFromTrackableRows` (anulados incluidos, solo pedidos con
+  valor), pasado a USD con el tipo de cambio de Marketing (CRC de Hacienda o la
+  tasa del equipo; HNL la tasa del equipo; USD sin conversión), × 0,16.
+- **Meta fija de respaldo:** con menos de 100 pedidos en 30 días (El Salvador al
+  inicio), sin tipo de cambio o sin pedidos con valor, queda USD 8,50 y se dice
+  por qué.
+- **Ruta:** `GET /api/marketing/target?store=` (permiso Marketing; caché de 10
+  min por instancia). También la lee el conector MCP (`MCP_READ_ROUTES`).
+- **Pantallas:** `MarketingGoalProvider` (`components/marketing/GoalContext.tsx`)
+  la reparte; `useMarketingGoal()` da `targets` (las metas con `cpaUsd` de la
+  tienda), `rules` (`decisionRulesFor`) y el origen. El Resumen muestra debajo
+  del CPA real de dónde sale («Meta: 16 % del ticket promedio de 30 días …»).
+  La usan las decisiones, la cola de Acciones, la tabla de acciones, la
+  tendencia del CPA, CPA por producto, Charlie (techo) y el análisis de
+  productos y campañas.
+- **Reglas** (`decisionRulesFor` en `lib/marketing-decisions.ts`): lo que
+  depende de la meta se mueve en la misma proporción: tope para bajar
+  (11 × meta / 8,50), gasto mínimo para cortar y apagado sin pedidos (3 × meta),
+  aviso de hoy (2 × meta). No cambian: la puja por defecto de COST CAP (8,50,
+  confirmado por el dueño), la regla de «Pasar a COST CAP» (compras de Meta y
+  costo por compra menor a USD 7), escalado (+20 %, 5 pedidos) ni ventanas.
+- **Conector MCP:** `kairo_tiendas` publica por tienda `meta_cpa_real_usd`,
+  `de_donde_sale_la_meta` y sus `reglas_de_decision`; resumen, tendencia,
+  productos y campañas usan la meta de la tienda.
+
+Pedidos por día (200) y gasto por día (USD 1 700) siguen siendo las metas de
+Costa Rica para todas las tiendas.

@@ -31,6 +31,7 @@ import { count, money, percentage, shortDate } from "./format";
 import a from "./acciones.module.css";
 import rs from "./resumen.module.css";
 import s from "./cpa-trend.module.css";
+import { useMarketingGoal } from "./GoalContext";
 
 const usd = (value: number | null | undefined) => money(value ?? null, "USD");
 /** El CPA real tiene su color en todo el módulo (el segundo de la serie). */
@@ -86,6 +87,7 @@ export function CpaTrendThumb({
   periodText: string;
   onNavigate: (view: MarketingView, anchor?: string) => void;
 }) {
+  const { targets: t } = useMarketingGoal();
   const [open, setOpen] = useState(false);
   const points = useMemo(() => (days ?? []).filter((d) => !d.today && d.cpa != null && d.enough), [days]);
   if (!days) return loading ? <small className={rs.note}>Consultando la tendencia…</small> : null;
@@ -148,6 +150,7 @@ function CpaTrendDialog({
   onClose: () => void;
   onNavigate: (view: MarketingView, anchor?: string) => void;
 }) {
+  const { targets: t } = useMarketingGoal();
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
   useEffect(() => {
@@ -186,9 +189,9 @@ function CpaTrendDialog({
     return () => document.removeEventListener("keydown", onKey, true);
   }, [onClose]);
 
-  const reading = useMemo(() => readCpaTrend(days), [days]);
-  const text = trendReadingText(reading);
-  const overspend = useMemo(() => buildOverspend(products), [products]);
+  const reading = useMemo(() => readCpaTrend(days, t), [days, t]);
+  const text = trendReadingText(reading, t);
+  const overspend = useMemo(() => buildOverspend(products, t), [products, t]);
   const usable = comparableDays(days);
   const lastUsable = usable.at(-1) ?? null;
   const hasTiktok = days.some((d) => d.tiktok !== 0);

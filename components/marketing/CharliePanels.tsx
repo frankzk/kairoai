@@ -11,6 +11,7 @@ import { ChartLegend, ColumnChart, ENTITY_COLORS } from "./charts";
 import s from "./dashboard.module.css";
 import { marketingStoreInfo } from "@/lib/marketing-stores";
 import { useMarketingStore } from "./MarketingStoreContext";
+import { useMarketingGoal } from "./GoalContext";
 type Save = (key: string, body: Record<string, unknown>) => Promise<boolean>;
 
 export function CharlieCurrency({
@@ -270,7 +271,7 @@ export function CharlieExecutive({
           <h2 className={s.heading}>Motor de decisión Charlie</h2>
           <p className={s.muted}>
             Base confirmada: valor de pedidos creados, ingreso potencial. Techo
-            CPA {money(MARKETING_TARGETS.cpaUsd)}.
+            CPA {money(model.ceiling)}.
           </p>
         </div>
         <span className={`${s.badge} ${s.warn}`}>
@@ -306,7 +307,7 @@ export function CharlieExecutive({
           [
             "Headroom",
             money(model.headroom),
-            `${money(MARKETING_TARGETS.cpaUsd)} menos CPA combinado`,
+            `${money(model.ceiling)} menos CPA combinado`,
           ],
           [
             "Pedidos creados",
@@ -433,6 +434,7 @@ export function CharlieMatrix({
   period: MarketingPeriod;
   onDay: (day: string) => void;
 }) {
+  const { targets: goal } = useMarketingGoal();
   const [query, setQuery] = useState(""),
     [account, setAccount] = useState(""),
     [role, setRole] = useState(""),
@@ -577,7 +579,7 @@ export function CharlieMatrix({
                 <td className={s.numeric}>{money(ad.cpm)}</td>
                 <td className={s.numeric}>{count(ad.purchases)}</td>
                 <td
-                  className={`${s.numeric} ${(ad.cpa ?? 0) > MARKETING_TARGETS.cpaUsd ? s.warn : ""}`}
+                  className={`${s.numeric} ${(ad.cpa ?? 0) > goal.cpaUsd ? s.warn : ""}`}
                 >
                   {money(ad.cpa)}
                 </td>

@@ -22,6 +22,8 @@ export function buildMarketingIntelligence(
   summary: MarketingSummary,
   sources: MarketingSources | null,
   settings: MarketingSettings | null,
+  /** The store's CPA target (lib/marketing-cpa-target.ts); the fixed one without it. */
+  cpaLimit: number = MARKETING_CPA_LIMIT,
 ) {
   const ads = buildMarketingAdsSummary(
     sources,
@@ -251,7 +253,7 @@ export function buildMarketingIntelligence(
       product.currency === "USD" &&
       product.cpa != null &&
       product.cpa > 0 &&
-      product.cpa <= MARKETING_CPA_LIMIT &&
+      product.cpa <= cpaLimit &&
       product.realOrders >= MARKETING_TARGETS.scaleMinRealOrders &&
       product.orders >= product.previousOrders &&
       product.coverage.days != null &&
@@ -282,7 +284,7 @@ export function buildMarketingIntelligence(
     if (
       product.cpa != null &&
       product.currency === "USD" &&
-      product.cpa > MARKETING_CPA_LIMIT &&
+      product.cpa > cpaLimit &&
       (product.spend ?? 0) >= MARKETING_TARGETS.metaTestKillUsd
     )
       alerts.push({

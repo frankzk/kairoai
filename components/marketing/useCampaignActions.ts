@@ -6,6 +6,7 @@ import type { MarketingSettings } from "@/lib/marketing-settings-types";
 import type { MarketingControl } from "@/lib/marketing-real-orders";
 import type { UsdRate } from "@/lib/marketing-charlie-types";
 import { accountLabel, buildCampaignActionRows } from "@/lib/marketing-actions";
+import { useMarketingGoal } from "./GoalContext";
 import { buildCostCapControl } from "@/lib/marketing-cost-cap";
 import { assignedCampaigns } from "@/lib/marketing-real-cpa";
 import { MARKETING_TARGETS } from "@/lib/marketing-targets";
@@ -27,6 +28,7 @@ export function useCampaignActions(input: {
   fx: UsdRate | null;
 }) {
   const { data, actions, control, changes, settings, fx } = input;
+  const { targets } = useMarketingGoal();
   const actionResult = useMemo(
     () =>
       actions.data && !control.loading
@@ -37,9 +39,11 @@ export function useCampaignActions(input: {
             settings,
             manualChanges: changes.data?.changes ?? [],
             fx,
+            targets,
           })
         : null,
     [
+      targets,
       actions.data,
       control.loading,
       control.data,

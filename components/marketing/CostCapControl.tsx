@@ -4,6 +4,7 @@ import { MARKETING_TARGETS } from "@/lib/marketing-targets";
 import { count, money } from "./format";
 import { ordersText } from "@/lib/marketing-actions";
 import r from "./team-report.module.css";
+import { useMarketingGoal } from "./GoalContext";
 
 const usd = (value: number | null | undefined) => money(value, "USD");
 const t = MARKETING_TARGETS;
@@ -21,6 +22,7 @@ export function CostCapControl({
   /** Name of the top filter when it is not today ("Ayer"): these columns are always today. */
   filterLabel?: string | null;
 }) {
+  const { targets: t } = useMarketingGoal();
   return (
     <section className={r.section} aria-labelledby="cost-cap-title">
       <div className={r.sectionHead}>

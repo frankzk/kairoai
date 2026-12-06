@@ -14,6 +14,7 @@ import { useUsdMoney } from "./UsdContext";
 import { ShipHeroConnect } from "./ShipHeroConnect";
 import { marketingStoreInfo, sinShipHeroMensaje } from "@/lib/marketing-stores";
 import { useMarketingStore } from "./MarketingStoreContext";
+import { useMarketingGoal } from "./GoalContext";
 
 export function AlertList({
   model,
@@ -96,6 +97,7 @@ export function Overview({
   sourcesLoading: boolean;
   go: (view: "details" | "trends" | "sources") => void;
 }) {
+  const { targets: goal } = useMarketingGoal();
   const money = useUsdMoney();
   const { totals } = data,
     { ads } = model;
@@ -213,7 +215,7 @@ export function Overview({
                     </td>
                     <td className={s.numeric}>{count(product.orders)}</td>
                     <td
-                      className={`${s.numeric} ${product.currency === "USD" && (product.cpa ?? 0) > MARKETING_TARGETS.cpaUsd ? s.warn : ""}`}
+                      className={`${s.numeric} ${product.currency === "USD" && (product.cpa ?? 0) > goal.cpaUsd ? s.warn : ""}`}
                     >
                       {product.cpa != null && !Number.isFinite(product.cpa)
                         ? "Sin pedidos reales"
@@ -344,6 +346,7 @@ export function Trends({
   data: MarketingSummary;
   model: MarketingIntelligence;
 }) {
+  const { targets: goal } = useMarketingGoal();
   const max = Math.max(1, ...data.weekdays.map((day) => day.orders));
   return (
     <>
@@ -392,7 +395,7 @@ export function Trends({
           <CampaignPriorityList model={model} />
           <h3 className={`${s.heading} mt-7`}>Límites para decidir</h3>
           <p className={`${s.muted} mt-3`}>
-            CPA máximo: {moneyText(MARKETING_TARGETS.cpaUsd)}. Stock: rojo con
+            CPA máximo: {moneyText(goal.cpaUsd)}. Stock: rojo con
             menos de {MARKETING_TARGETS.stockRedDays} días de cobertura,
             amarillo con menos de {MARKETING_TARGETS.stockYellowDays}. Una
             tendencia favorable es una señal para revisar, no una orden de

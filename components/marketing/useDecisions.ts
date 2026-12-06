@@ -13,6 +13,7 @@ import {
   decisionCounts,
 } from "@/lib/marketing-decisions";
 import type { MarketingChanges } from "./useMarketing";
+import { useMarketingGoal } from "./GoalContext";
 
 type Resource<T> = { data: T | null; loading: boolean; error: string };
 
@@ -33,6 +34,7 @@ export function useDecisions(input: {
   costCapAds: Resource<CharlieReport>;
 }) {
   const { actions, control, changes, fx, actionRows } = input;
+  const { rules } = useMarketingGoal();
   // Meta activity + the manual log (learning guard and "Hecho" marks).
   const allChanges = useMemo(
     () =>
@@ -49,9 +51,10 @@ export function useDecisions(input: {
             rows: actionRows,
             changes: allChanges,
             now: new Date(control.data.generatedAt),
+            rules,
           })
         : null,
-    [actionRows, control.data, allChanges],
+    [actionRows, control.data, allChanges, rules],
   );
   const report = input.costCapAds.data;
   const creatives = useMemo(
