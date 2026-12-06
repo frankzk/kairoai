@@ -23,7 +23,7 @@
 // propia fila ("Sin destino", con el motivo) y Página web / WhatsApp llevan
 // el resto, con "≈"; el WhatsApp contado por el nombre de la campaña lo dice
 // debajo. "Sin desglose" solo cuando nada del gasto tiene destino.
-import { useState, type CSSProperties } from "react";
+import { useId, useState, type CSSProperties } from "react";
 import { ChevronRight, Search, X } from "lucide-react";
 import {
   filterCpaRows,
@@ -259,8 +259,15 @@ function SourceTable({
 }) {
   const rows = onlyUsed ? sources.filter((s) => s.orders > 0) : sources;
   const orders = sources.reduce((n, s) => n + s.orders, 0);
+  const noteId = useId();
+  // The note goes outside the caption: inside it pushed this table's rows
+  // below the rows of the two channels next to it.
   return (
-    <table className={`${r.originTable} ${r.originSource}`}>
+    <div className={r.originSourceBlock}>
+    <table
+      className={`${r.originTable} ${r.originSource}`}
+      aria-describedby={noteId}
+    >
       <caption>
         <span className={r.originCaption}>
           <span className={r.originChannel}>
@@ -273,7 +280,6 @@ function SourceTable({
               : `${count(orders)} ${orders === 1 ? "pedido" : "pedidos"} · sin CPA por fuente`}
           </span>
         </span>
-        <span className={r.originExplain}>{SOURCE_NOTE}</span>
       </caption>
       <thead>
         <tr>
@@ -312,6 +318,10 @@ function SourceTable({
         )}
       </tbody>
     </table>
+    <p id={noteId} className={r.originExplain}>
+      {SOURCE_NOTE}
+    </p>
+    </div>
   );
 }
 
@@ -333,6 +343,7 @@ function OriginPair({
   if (!row.origins) return null;
   const approx = row.partial || row.approximate || row.split !== "ok";
   return (
+    <div className={r.originWrap}>
     <div className={r.originGrid}>
       {SALE_CHANNELS.map((channel) => (
         <OriginTable
@@ -354,6 +365,7 @@ function OriginPair({
           onlyUsed={onlyUsed}
         />
       )}
+    </div>
     </div>
   );
 }
