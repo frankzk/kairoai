@@ -1845,6 +1845,15 @@ export interface MonthlyCloseRow {
   net_profit: number;
   misc_software: number;
   misc_other: number;
+  /** De dónde sale "ads": cargado a mano en Gastos o leído de Meta y TikTok (lib/finance-ads-auto.ts). */
+  ads_source?: "manual" | "auto";
+  /** Con ads_source "auto": Meta y TikTok en la moneda de la tienda. */
+  ads_meta?: number;
+  ads_tiktok?: number;
+  /** Importes que no se pudieron convertir (quedan fuera de "ads"). */
+  ads_unconverted?: string[];
+  /** Fuentes de Ads que no se pudieron leer este mes (Meta o TikTok). */
+  ads_errors?: string[];
 }
 
 export interface ShopifyNoteAliasRow {

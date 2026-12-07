@@ -1895,3 +1895,11 @@ El botón de descarga del Excel no consulta nada más: arma el archivo con esa l
   (subidas a mano) salieron iguales fila por fila (208 y 228, cero
   diferencias). El primer uso importó 28/10, 25/11 y 04/12 con todas sus filas
   cruzadas y los totales de Boxful.
+
+## Ads automático en el cierre mensual (06/12/2026)
+
+- La línea "Ads" del cierre (`/api/finance/monthly-close`) ya no depende solo de los gastos tipo "ads" cargados a mano.
+- Meses con Ads cargados en Gastos: manda lo cargado (no se suma lo automático encima).
+- Meses sin nada: gasto real de Meta (insights `level=account`, `time_increment=monthly`, todas las cuentas `META_<PAIS>_AD_ACCOUNT_IDS`) + TikTok (`tiktok_ads_diario`), pasado a la moneda de la tienda con el tipo de cambio de Marketing de hoy (`readCharlieSettings().fx`). Sin tasa, el importe queda fuera y se lista como "sin convertir".
+- Puro: `lib/finance-ads-auto.ts` (tests/finance-ads-auto.test.ts). Servidor: `lib/finance-ads-auto-server.ts` (caché 30 min, timeout 20 s; si una fuente falla, el mes lo dice en `ads_errors`).
+- La utilidad neta del mes descuenta el gasto automático.

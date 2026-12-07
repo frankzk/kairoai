@@ -8272,7 +8272,13 @@ function MonthCloseDetail({
                   showDeltaCol={Boolean(previous)}
                 />
                 <StatementRow
-                  label="Ads"
+                  label={
+                    close.ads_source === "auto"
+                      ? "Ads (Meta + TikTok, automático)"
+                      : close.ads_source === "manual"
+                        ? "Ads (cargado en Gastos)"
+                        : "Ads"
+                  }
                   value={currency(close.ads)}
                   sign="minus"
                   pct={pctOf(close.ads, grossCodIncome)}
@@ -8280,6 +8286,26 @@ function MonthCloseDetail({
                   deltaInverted
                   showDeltaCol={Boolean(previous)}
                 />
+                {close.ads_source === "auto" && (close.ads_meta ?? 0) > 0 && (
+                  <StatementRow label="Meta" value={currency(close.ads_meta ?? 0)} sub />
+                )}
+                {close.ads_source === "auto" && (close.ads_tiktok ?? 0) > 0 && (
+                  <StatementRow label="TikTok" value={currency(close.ads_tiktok ?? 0)} sub />
+                )}
+                {close.ads_source === "auto" && (
+                  <p className="pl-3 text-[11px] text-muted-foreground">
+                    Gasto real de las cuentas, al tipo de cambio de Marketing de hoy. Si cargas Ads
+                    del mes en Gastos, manda lo cargado.
+                  </p>
+                )}
+                {(close.ads_unconverted?.length ?? 0) > 0 && (
+                  <p className="pl-3 text-[11px] text-amber-300">
+                    Sin convertir (falta tipo de cambio en Marketing): {close.ads_unconverted!.join(", ")}
+                  </p>
+                )}
+                {(close.ads_errors?.length ?? 0) > 0 && (
+                  <p className="pl-3 text-[11px] text-amber-300">{close.ads_errors!.join(" ")}</p>
+                )}
                 <StatementRow
                   label="Contribucion"
                   value={currency(contributionAfterAds)}
