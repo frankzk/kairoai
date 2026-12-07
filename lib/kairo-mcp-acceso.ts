@@ -25,6 +25,7 @@ export const MCP_READ_ROUTES: readonly string[] = [
   "/api/marketing/changes",
   "/api/marketing/charlie-settings",
   "/api/marketing/target",
+  "/api/marketing/charlie",
 ];
 
 export function mcpPuedeLeer(pathname: string, method: string): boolean {
