@@ -1,12 +1,35 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Mic, Send, Square, Trash2, Zap } from "lucide-react";
+import { Loader2, Mic, Paperclip, Send, Square, Trash2, X, Zap } from "lucide-react";
 import QuickReplyManager from "@/components/QuickReplyManager";
 import { renderQuickReply, type QuickReply } from "@/lib/quick-replies-format";
 import { getVendedoraId } from "@/lib/vendedora";
 import { AUDIO_MAX_SEGUNDOS, duracionDeAudio, errorDeAudio, etiquetaNotaDeVoz, extensionDeAudio } from "@/lib/chat-audio";
 import { useNotaDeVoz } from "@/lib/use-nota-de-voz";
+import {
+  PIE_MAX,
+  etiquetaDeAdjunto,
+  extensionDeAdjunto,
+  planDeAdjunto,
+  tipoDeAdjunto,
+  type TipoAdjunto,
+} from "@/lib/chat-adjuntos";
+import { achicarImagen } from "@/lib/achicar-imagen";
+
+/** Lo que el selector deja elegir; los formatos que no salen se explican al elegirlos. */
+const ACEPTA_ADJUNTOS = "image/jpeg,image/png,image/webp,image/gif,video/mp4,video/3gpp,video/quicktime";
+
+interface Adjunto {
+  archivo: Blob;
+  tipo: TipoAdjunto;
+  url: string;
+  nombre: string;
+}
+
+function pesoLegible(bytes: number): string {
+  return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
 
 const CHIP_COUNT = 4; // las mas usadas van visibles; el resto por "/" o el popup
 
@@ -48,6 +71,17 @@ export default function ChatComposer({
   // Nota de voz (04/12/2026): grabar, escuchar y enviar sin salir de Kairo.
   const voz = useNotaDeVoz();
   const descartarVoz = voz.descartar;
+  // Imagen o video (07/12/2026): el texto del mensaje va como pie de foto.
+  const [adjunto, setAdjunto] = useState<Adjunto | null>(null);
+  const [preparando, setPreparando] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const quitarAdjunto = useCallback(() => {
+    setAdjunto((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  }, []);
 
   const vars = useMemo(() => ({ nombre: leadName, tienda: storeLabel }), [leadName, storeLabel]);
 
@@ -70,9 +104,16 @@ export default function ChatComposer({
 
   useEffect(() => {
     setError(null);
-    // Otro lead: lo grabado para el anterior no se arrastra.
+    // Otro lead: lo grabado o adjuntado para el anterior no se arrastra.
     descartarVoz();
-  }, [leadId, descartarVoz]);
+    quitarAdjunto();
+  }, [leadId, descartarVoz, quitarAdjunto]);
+
+  // Al desmontar, se libera la vista previa.
+  const adjuntoUrl = adjunto?.url;
+  useEffect(() => () => {
+    if (adjuntoUrl) URL.revokeObjectURL(adjuntoUrl);
+  }, [adjuntoUrl]);
 
   const slashMatches = useMemo(() => {
     if (slashQuery == null) return [];
@@ -153,6 +194,68 @@ export default function ChatComposer({
     }
   }
 
+  async function elegirAdjunto(file: File | undefined) {
+    if (!file) return;
+    setError(null);
+    const plan = planDeAdjunto({ type: file.type, size: file.size });
+    if (typeof plan === "object") {
+      setError(plan.error);
+      return;
+    }
+    setPreparando(true);
+    try {
+      const archivo = plan === "achicar" ? await achicarImagen(file) : file;
+      const tipo = tipoDeAdjunto(archivo.type);
+      if (!tipo) throw new Error("Formato no admitido.");
+      quitarAdjunto();
+      setAdjunto({ archivo, tipo, url: URL.createObjectURL(archivo), nombre: file.name });
+      textareaRef.current?.focus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo preparar el archivo.");
+    } finally {
+      setPreparando(false);
+    }
+  }
+
+  // Imagen o video: mismo camino que la nota de voz; el texto va como pie.
+  async function sendAdjunto() {
+    if (!adjunto || sending) return;
+    const vendedoraId = getVendedoraId();
+    if (!vendedoraId) {
+      setError("Selecciona quién eres (abajo) antes de enviar.");
+      return;
+    }
+    const pie = text.trim().slice(0, PIE_MAX);
+    setSending(true);
+    setError(null);
+    try {
+      const form = new FormData();
+      form.append(
+        "archivo",
+        adjunto.archivo,
+        `${adjunto.tipo === "image" ? "imagen" : "video"}.${extensionDeAdjunto(adjunto.archivo.type)}`,
+      );
+      form.append("mensaje", pie);
+      form.append("vendedora_id", String(vendedoraId));
+      if (fromLeads) form.append("origen", "leads");
+      const res = await fetch(`/api/leads/${leadId}/send/media?store=${store}`, { method: "POST", body: form });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          data.error || (res.status === 413 ? "El archivo pesa demasiado (máximo 4 MB)." : "Error al enviar el archivo"),
+        );
+      }
+      onSent(etiquetaDeAdjunto(adjunto.tipo, pie));
+      quitarAdjunto();
+      setText("");
+      setSlashQuery(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error al enviar el archivo");
+    } finally {
+      setSending(false);
+    }
+  }
+
   // Envio directo desde el popup (sin pasar por el textarea).
   async function sendReplyNow(reply: QuickReply, rendered: string) {
     setSending(true);
@@ -226,7 +329,8 @@ export default function ChatComposer({
     // Enter envia; Shift+Enter hace salto de linea (como WhatsApp Web).
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      send();
+      if (adjunto) sendAdjunto();
+      else send();
     }
   }
 
@@ -357,6 +461,31 @@ export default function ChatComposer({
           </button>
         </div>
       ) : (
+      <>
+      {adjunto && (
+        <div className="flex items-center gap-2 rounded-md border border-border bg-background p-1.5">
+          {adjunto.tipo === "image" ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={adjunto.url} alt="Imagen a enviar" className="h-14 w-14 shrink-0 rounded object-cover" />
+          ) : (
+            <video src={adjunto.url} className="h-14 w-20 shrink-0 rounded bg-black object-cover" muted playsInline controls={false} />
+          )}
+          <div className={`min-w-0 flex-1 ${compact ? "text-[11px]" : "text-xs"}`}>
+            <p className="truncate font-medium">{adjunto.tipo === "image" ? "Imagen" : "Video"} · {pesoLegible(adjunto.archivo.size)}</p>
+            <p className="truncate text-muted-foreground">El texto que escribas va como pie. Enter envía.</p>
+          </div>
+          <button
+            type="button"
+            onClick={quitarAdjunto}
+            disabled={sending}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent disabled:opacity-40"
+            title="Quitar el archivo"
+            aria-label="Quitar el archivo"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
       <div className="flex items-end gap-2">
         <textarea
           ref={textareaRef}
@@ -365,13 +494,37 @@ export default function ChatComposer({
           disabled={sending}
           onChange={(e) => handleChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Escribe un mensaje… (/ para respuestas rápidas · Enter envía)"
+          placeholder={
+            adjunto
+              ? "Pie de foto (opcional)… Enter envía"
+              : "Escribe un mensaje… (/ para respuestas rápidas · Enter envía)"
+          }
           className={`min-h-[38px] flex-1 resize-y rounded-md border border-input bg-background px-2 py-1.5 outline-none focus:ring-1 focus:ring-ring ${compact ? "text-[11px]" : "text-xs"}`}
+        />
+        <input
+          ref={fileRef}
+          type="file"
+          accept={ACEPTA_ADJUNTOS}
+          className="hidden"
+          onChange={(e) => {
+            elegirAdjunto(e.target.files?.[0]);
+            e.target.value = "";
+          }}
         />
         <button
           type="button"
+          onClick={() => fileRef.current?.click()}
+          disabled={sending || preparando}
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+          title="Adjuntar imagen o video (máx. 4 MB)"
+          aria-label="Adjuntar imagen o video"
+        >
+          {preparando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
+        </button>
+        <button
+          type="button"
           onClick={voz.iniciar}
-          disabled={sending}
+          disabled={sending || Boolean(adjunto)}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
           title="Grabar una nota de voz"
           aria-label="Grabar una nota de voz"
@@ -380,15 +533,16 @@ export default function ChatComposer({
         </button>
         <button
           type="button"
-          onClick={send}
-          disabled={sending || !text.trim()}
+          onClick={adjunto ? sendAdjunto : send}
+          disabled={sending || preparando || (!adjunto && !text.trim())}
           className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
-          title="Enviar por WhatsApp"
-          aria-label="Enviar por WhatsApp"
+          title={adjunto ? "Enviar el archivo por WhatsApp" : "Enviar por WhatsApp"}
+          aria-label={adjunto ? "Enviar el archivo por WhatsApp" : "Enviar por WhatsApp"}
         >
           {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
         </button>
       </div>
+      </>
       )}
 
       {/* Nivel 3: popup de gestion */}

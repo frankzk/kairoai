@@ -1903,3 +1903,11 @@ El botón de descarga del Excel no consulta nada más: arma el archivo con esa l
 - Meses sin nada: gasto real de Meta (insights `level=account`, `time_increment=monthly`, todas las cuentas `META_<PAIS>_AD_ACCOUNT_IDS`) + TikTok (`tiktok_ads_diario`), pasado a la moneda de la tienda con el tipo de cambio de Marketing de hoy (`readCharlieSettings().fx`). Sin tasa, el importe queda fuera y se lista como "sin convertir".
 - Puro: `lib/finance-ads-auto.ts` (tests/finance-ads-auto.test.ts). Servidor: `lib/finance-ads-auto-server.ts` (caché 30 min, timeout 20 s; si una fuente falla, el mes lo dice en `ads_errors`).
 - La utilidad neta del mes descuenta el gasto automático.
+
+## Imagen y video desde el chat de Leads (07/12/2026)
+
+- Pedido de Leny (CR): mandar imagen y video desde Kairo sin ir a iComfly.
+- Botón de clip en `components/ChatComposer.tsx`; el texto del mensaje va como pie de foto.
+- Ruta `POST /api/leads/[leadId]/send/media?store=` (multipart: archivo, mensaje, vendedora_id, origen). Mismo permiso, reserva de lead y auditoría que la nota de voz; sale por `sendChatMedia` con `mediaType` image/video.
+- Tope 4 MB (Vercel corta en 4,5 MB). Imágenes pesadas o WEBP/GIF se pasan a JPG ≤ 2048 px en el navegador (`lib/achicar-imagen.ts`); videos de más de 4 MB o .MOV no salen y se avisa. Reglas puras en `lib/chat-adjuntos.ts` (tests/chat-adjuntos.test.ts).
+- Pendiente si hace falta: videos hasta 16 MB vía almacenamiento temporal en Supabase.

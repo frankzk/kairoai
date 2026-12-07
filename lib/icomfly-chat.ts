@@ -155,7 +155,7 @@ export async function sendChatMessage(
 }
 
 /**
- * Envía un archivo (nota de voz) por la conversación, como el panel de iComfly
+ * Envía un archivo (nota de voz, imagen o video) por la conversación, como el panel de iComfly
  * (04/12/2026, visto en el JavaScript público de su web): el mismo POST …/send
  * pero multipart, con `message` (puede ir vacío), `media` (el archivo) y
  * `mediaType`. Sale por el mismo número de WhatsApp que el texto. iComfly
@@ -165,7 +165,7 @@ export async function sendChatMessage(
 export async function sendChatMedia(
   conversationId: string,
   externalStoreId: number,
-  media: { data: Blob; filename: string; mediaType: "audio"; message?: string }
+  media: { data: Blob; filename: string; mediaType: "audio" | "image" | "video"; message?: string }
 ): Promise<void> {
   if (!media.data.size) throw new Error("El archivo esta vacio.");
   const path = `/chat/conversations/${encodeURIComponent(conversationId)}/send`;
@@ -197,7 +197,8 @@ export async function sendChatMedia(
   const body = (await res.json().catch(() => null)) as { success?: unknown; error?: unknown; message?: unknown } | null;
   if (body && body.success === false) {
     const motivo = typeof body.error === "string" ? body.error : typeof body.message === "string" ? body.message : "";
-    throw new Error(motivo ? `iComfly no envió el audio: ${motivo.slice(0, 200)}` : "iComfly no envió el audio.");
+    const que = media.mediaType === "image" ? "la imagen" : media.mediaType === "video" ? "el video" : "el audio";
+    throw new Error(motivo ? `iComfly no envió ${que}: ${motivo.slice(0, 200)}` : `iComfly no envió ${que}.`);
   }
 }
 
