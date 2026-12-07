@@ -1662,17 +1662,20 @@ JSON-RPC 2.0 y respuesta JSON, sin sesiones ni streaming (`GET` responde 405).
   sigue valiendo si existe, con las tiendas de `KAIRO_MCP_STORES`.
 - **Herramientas** (`lib/kairo-mcp-marketing.ts`), todas de lectura:
   `kairo_tiendas` (tiendas, metas y definiciones), `marketing_resumen`,
-  `marketing_tendencia_cpa`, `marketing_productos`, `marketing_campanas` y
+  `marketing_tendencia_cpa`, `marketing_productos`, `marketing_campanas` (con la
+  puja de COST CAP), `marketing_anuncios` (07/12/2026: cada anuncio con conjunto,
+  gasto, compras y CPA del píxel, frecuencia, CTR y pedidos con UTM, en 7 y 30
+  días; `lib/kairo-mcp-anuncios.ts`, lee `/api/marketing/charlie?scope=ads`) y
   `marketing_gasto_por_cuenta`. Devuelven agregados: ningún nombre, teléfono ni
   número de pedido. Siempre traen CPA real y CPA con todos los pedidos.
 - **Mismos números que la pantalla:** cada herramienta lee las rutas
-  `/api/marketing/{summary,sources,control,settings,changes,charlie-settings}` y
+  `/api/marketing/{summary,sources,control,settings,changes,charlie-settings,target,charlie}` y
   arma las cifras con las mismas funciones puras que los componentes. No hay una
   segunda implementación de los cálculos.
 - **Cómo lee por dentro** (`lib/kairo-mcp-acceso.ts`, `lib/kairo-mcp-server.ts`):
   una sesión de servicio firmada (id `-1`, permiso `marketing`, 5 minutos) que
-  nunca sale del servidor. El middleware le deja pasar solo `GET` a esas seis
-  rutas; cualquier otra ruta o método responde 403. La dirección a la que se lee
+  nunca sale del servidor. El middleware le deja pasar solo `GET` a esas
+  rutas (`MCP_READ_ROUTES`); cualquier otra ruta o método responde 403. La dirección a la que se lee
   sale de la configuración (`NEXT_PUBLIC_APP_URL` o `VERCEL_PROJECT_PRODUCTION_URL`
   en producción, `VERCEL_URL` en una vista previa), nunca de la petición.
   Lo leído se guarda 2 minutos por instancia.

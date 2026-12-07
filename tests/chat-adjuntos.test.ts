@@ -101,11 +101,37 @@ describe("sendChatMedia con imagen y video", () => {
   });
 
   it("el rechazo de WhatsApp dice qué no salió", async () => {
-    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ success: false, error: "Fuera de la ventana de 24 horas" }), { status: 200 }));
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ success: false, error: "Número bloqueado por WhatsApp" }), { status: 200 }));
     const { sendChatMedia } = await import("@/lib/icomfly-chat");
     const video = new Blob([new Uint8Array([1])], { type: "video/mp4" });
     await expect(sendChatMedia("c1", 71, { data: video, filename: "v.mp4", mediaType: "video" })).rejects.toThrow(
-      "iComfly no envió el video: Fuera de la ventana de 24 horas",
+      "iComfly no envió el video: Número bloqueado por WhatsApp",
     );
+  });
+
+  // Lo que respondió iComfly el 07/12/2026 al mandar una imagen fuera de las 24 horas.
+  const VENTANA = JSON.stringify({
+    success: false,
+    code: "window_closed",
+    windowState: "expired",
+    message: "Ventana de 24h cerrada: pasaron más de 24 horas desde el último mensaje del cliente. Reábrela con una plantilla aprobada.",
+  });
+
+  it("la ventana de 24 horas cerrada se explica en claro, no como JSON", async () => {
+    vi.stubGlobal("fetch", async () => new Response(VENTANA, { status: 409 }));
+    const { sendChatMedia, sendChatMessage, VENTANA_CERRADA } = await import("@/lib/icomfly-chat");
+    const imagen = new Blob([new Uint8Array([1])], { type: "image/jpeg" });
+    await expect(sendChatMedia("c1", 71, { data: imagen, filename: "i.jpg", mediaType: "image" })).rejects.toThrow(VENTANA_CERRADA);
+    await expect(sendChatMessage("c1", 71, "Hola")).rejects.toThrow(VENTANA_CERRADA);
+    // También si llega como 200 con success:false.
+    vi.stubGlobal("fetch", async () => new Response(VENTANA, { status: 200 }));
+    await expect(sendChatMedia("c1", 71, { data: imagen, filename: "i.jpg", mediaType: "image" })).rejects.toThrow(VENTANA_CERRADA);
+  });
+
+  it("otros rechazos muestran el mensaje de iComfly, no el JSON", async () => {
+    const { motivoDeRechazo } = await import("@/lib/icomfly-chat");
+    expect(motivoDeRechazo(400, JSON.stringify({ success: false, message: "Archivo no válido" }))).toBe("Archivo no válido");
+    expect(motivoDeRechazo(502, "")).toBe("iComfly respondió 502.");
+    expect(motivoDeRechazo(500, "boom")).toBe("iComfly respondió 500: boom");
   });
 });

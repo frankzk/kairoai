@@ -11,6 +11,7 @@ import {
 } from "@/lib/chat-time";
 import { FINANCE_STORES } from "@/lib/store-config";
 import type { ChatLeadSummary, ConversationMessage } from "@/lib/leads-types";
+import { estadoVentana } from "@/lib/chat-ventana";
 
 function MediaAttachment({
   message,
@@ -152,6 +153,15 @@ export default function LeadChatPanel({
     }
   }, [loading, messages]);
 
+  // Ventana de 24 h de WhatsApp: se recalcula cada minuto para cerrarse a tiempo.
+  const [ahora, setAhora] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setAhora(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  // Solo con los mensajes ya cargados y sin error: si no, decide iComfly al enviar.
+  const ventana = loading || error ? { estado: "desconocida" as const } : estadoVentana(messages, ahora);
+
   const storeConfig = FINANCE_STORES.find((item) => item.code === store);
   const textSize = compact ? "text-xs" : "text-sm";
 
@@ -267,6 +277,7 @@ export default function LeadChatPanel({
           catalogUrl={storeConfig?.catalogUrl}
           compact={compact}
           fromLeads={fromLeads}
+          ventana={ventana}
           onSent={(text) => {
             setMessages((previous) => [
               ...previous,

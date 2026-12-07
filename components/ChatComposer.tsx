@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Mic, Paperclip, Send, Square, Trash2, X, Zap } from "lucide-react";
+import { Clock, Loader2, Lock, Mic, Paperclip, Send, Square, Trash2, X, Zap } from "lucide-react";
 import QuickReplyManager from "@/components/QuickReplyManager";
 import { renderQuickReply, type QuickReply } from "@/lib/quick-replies-format";
 import { getVendedoraId } from "@/lib/vendedora";
@@ -16,6 +16,15 @@ import {
   type TipoAdjunto,
 } from "@/lib/chat-adjuntos";
 import { achicarImagen } from "@/lib/achicar-imagen";
+import { esVentanaCerrada, tiempoRestante, type EstadoVentana } from "@/lib/chat-ventana";
+import { formatChatDayLabel, formatChatTime } from "@/lib/chat-time";
+
+/** "Hoy a las 10:11 a.m.", "lun 1 dic a las 9:02 p.m.". */
+function cuando(ms: number): string {
+  const dia = formatChatDayLabel(ms);
+  const hora = formatChatTime(ms);
+  return dia && hora ? `${dia === "Hoy" || dia === "Ayer" ? dia.toLowerCase() : `el ${dia}`} a las ${hora}` : "";
+}
 
 /** Lo que el selector deja elegir; los formatos que no salen se explican al elegirlos. */
 const ACEPTA_ADJUNTOS = "image/jpeg,image/png,image/webp,image/gif,video/mp4,video/3gpp,video/quicktime";
@@ -46,6 +55,7 @@ export default function ChatComposer({
   catalogUrl,
   compact = false,
   fromLeads = false,
+  ventana = { estado: "desconocida" },
   onSent,
 }: {
   leadId: number;
@@ -56,6 +66,8 @@ export default function ChatComposer({
   compact?: boolean;
   /** Enviado desde la sección Leads: el servidor aplica la reserva del lead. */
   fromLeads?: boolean;
+  /** Ventana de 24 h de WhatsApp según los mensajes del chat (lib/chat-ventana.ts). */
+  ventana?: EstadoVentana;
   onSent: (text: string) => void;
 }) {
   const [text, setText] = useState("");
@@ -75,6 +87,9 @@ export default function ChatComposer({
   const [adjunto, setAdjunto] = useState<Adjunto | null>(null);
   const [preparando, setPreparando] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  // iComfly dijo "ventana cerrada" aunque los mensajes no lo mostraban.
+  const [cerradaPorServidor, setCerradaPorServidor] = useState(false);
+  const cerrada = ventana.estado === "cerrada" || cerradaPorServidor;
 
   const quitarAdjunto = useCallback(() => {
     setAdjunto((prev) => {
@@ -107,7 +122,22 @@ export default function ChatComposer({
     // Otro lead: lo grabado o adjuntado para el anterior no se arrastra.
     descartarVoz();
     quitarAdjunto();
+    setCerradaPorServidor(false);
   }, [leadId, descartarVoz, quitarAdjunto]);
+
+  // El cliente volvió a escribir (chat actualizado): se desbloquea.
+  const ultimoDelCliente = ventana.estado === "abierta" ? ventana.ultimoDelCliente : null;
+  useEffect(() => {
+    if (ultimoDelCliente != null) setCerradaPorServidor(false);
+  }, [ultimoDelCliente]);
+
+  // Un error de envío que es la ventana cerrada pasa al aviso fijo.
+  useEffect(() => {
+    if (esVentanaCerrada(error)) {
+      setCerradaPorServidor(true);
+      setError(null);
+    }
+  }, [error]);
 
   // Al desmontar, se libera la vista previa.
   const adjuntoUrl = adjunto?.url;
@@ -345,6 +375,34 @@ export default function ChatComposer({
         </p>
       )}
 
+      {cerrada ? (
+        <div
+          role="status"
+          className={`flex gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 ${compact ? "text-[11px]" : "text-xs"}`}
+        >
+          <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden />
+          <div className="space-y-1">
+            <p className="font-semibold">Ventana de 24 h cerrada: no se puede enviar nada desde aquí</p>
+            <p className="text-muted-foreground">
+              {ventana.estado === "cerrada" && ventana.ultimoDelCliente
+                ? `El cliente escribió por última vez ${cuando(ventana.ultimoDelCliente).replace(/\.$/, "")}. `
+                : ventana.estado === "cerrada"
+                  ? "El cliente todavía no ha escrito en este chat. "
+                  : "Pasaron más de 24 horas desde el último mensaje del cliente. "}
+              WhatsApp no deja mandarle texto, audio, imagen ni video hasta que vuelva a escribir. Para reabrir la
+              conversación, mándale una plantilla aprobada desde iComfly.
+            </p>
+          </div>
+        </div>
+      ) : (
+      <>
+      {ventana.estado === "abierta" && ventana.porCerrar && (
+        <p className={`flex items-center gap-1 text-amber-300 ${compact ? "text-[11px]" : "text-xs"}`}>
+          <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden />
+          La ventana de 24 h cierra en {tiempoRestante(ventana.cierra - Date.now())}: después solo se podrá reabrir con una
+          plantilla desde iComfly.
+        </p>
+      )}
       {/* Nivel 1: chips de las mas usadas + acceso al popup */}
       <div className="flex flex-wrap items-center gap-1.5">
         {chips.map((reply) => (
@@ -542,6 +600,8 @@ export default function ChatComposer({
           {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
         </button>
       </div>
+      </>
+      )}
       </>
       )}
 

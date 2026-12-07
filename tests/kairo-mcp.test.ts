@@ -158,6 +158,51 @@ const fx = {
 // Meta de CPA que devuelve /api/marketing/target; null = la ruta falla (meta fija).
 let storeTarget: CpaTarget | null = null;
 
+// Anuncios de /api/marketing/charlie (insights level=ad por día).
+const adDay = (date: string, spend: number, purchases: number, frequency: number | null = 1.5) => ({
+  date, spend, impressions: 1000, clicks: 20, frequency, purchases, purchaseValue: null, interactions: 0,
+});
+const charlie = {
+  status: "ready",
+  checkedAt: now.toISOString(),
+  message: "",
+  data: {
+    from: shiftDate(TODAY, -29),
+    to: TODAY,
+    trailFrom: shiftDate(TODAY, -29),
+    trailTo: TODAY,
+    accounts: [
+      {
+        platform: "meta",
+        id: "1",
+        name: "Mireva CR4",
+        currency: "USD",
+        timezone: "America/Costa_Rica",
+        adsets: [],
+        ads: [
+          {
+            id: "501", name: "Fat Burn | ángulo energía", adsetId: "71", campaignId: "9",
+            adsetName: "Mujeres 30-50", campaignName: "CBO FAT BURN | CR",
+            effectiveStatus: "ACTIVE", postId: "111_222", creativeId: null, assets: null,
+            daily: [adDay(shiftDate(TODAY, -20), 30, 1), adDay(shiftDate(TODAY, -2), 20, 2), adDay(TODAY, 10, 0, null)],
+          },
+          {
+            id: "502", name: "Cayena | ángulo antojos", adsetId: "72", campaignId: "10",
+            adsetName: "Abierto", campaignName: "CBO CAYENNE | CR",
+            effectiveStatus: "NO_ACTIVO", postId: null, creativeId: null, assets: null,
+            daily: [adDay(shiftDate(TODAY, -25), 15, 0)],
+          },
+          {
+            id: "503", name: "Gomitas | testimonio", adsetId: "73", campaignId: "11",
+            effectiveStatus: "ACTIVE", postId: null, creativeId: null, assets: null,
+            daily: [],
+          },
+        ],
+      },
+    ],
+  },
+};
+
 function ctxOf(seen: string[] = []): McpContext {
   return {
     now,
@@ -178,6 +223,8 @@ function ctxOf(seen: string[] = []): McpContext {
           return { status: "ok", changes: [] };
         case "/api/marketing/charlie-settings":
           return { fx };
+        case "/api/marketing/charlie":
+          return charlie;
         case "/api/marketing/target":
           if (!storeTarget) throw new Error("sin meta");
           return { target: storeTarget };
@@ -471,13 +518,14 @@ describe("lector interno", () => {
 });
 
 describe("herramientas de Marketing", () => {
-  it("son seis, todas con esquema de entrada cerrado", () => {
+  it("son siete, todas con esquema de entrada cerrado", () => {
     expect(MARKETING_TOOLS.map((t) => t.name)).toEqual([
       "kairo_tiendas",
       "marketing_resumen",
       "marketing_tendencia_cpa",
       "marketing_productos",
       "marketing_campanas",
+      "marketing_anuncios",
       "marketing_gasto_por_cuenta",
     ]);
     for (const tool of MARKETING_TOOLS) {
@@ -599,6 +647,39 @@ describe("herramientas de Marketing", () => {
     expect(una.campanas_que_cumplen_el_filtro).toBe(2);
   });
 
+  it("marketing_campanas: trae la puja de COST CAP de cada campaña", async () => {
+    const out = (await call("marketing_campanas")).data;
+    for (const c of out.campanas) expect(c).toHaveProperty("puja_cost_cap");
+  });
+
+  it("marketing_anuncios: cada anuncio con su conjunto, 7 y 30 días, y filtro por producto", async () => {
+    const seen: string[] = [];
+    const out = (await call("marketing_anuncios", {}, ctxOf(seen))).data;
+    expect(seen.some((p) => p.startsWith("/api/marketing/charlie?") && p.includes("scope=ads"))).toBe(true);
+    // El que no gastó en 30 días no sale; el de más gasto en 7 días va primero.
+    expect(out.anuncios_totales).toBe(2);
+    expect(out.anuncios.map((a: any) => a.anuncio_id)).toEqual(["501", "502"]);
+    const fat = out.anuncios[0];
+    expect(fat).toMatchObject({
+      conjunto: "Mujeres 30-50",
+      campana: "CBO FAT BURN | CR",
+      cuenta: "CR4",
+      estado: "ACTIVE",
+      publicacion: "https://www.facebook.com/111_222",
+    });
+    expect(fat.ultimos_7_dias).toMatchObject({
+      gasto: 30, gasto_usd: 30, impresiones: 2000, clics_todos: 40, ctr_pct: 2,
+      frecuencia_promedio_diaria: 1.5, compras_pixel: 2, cpa_pixel_usd: 15,
+    });
+    expect(fat.ultimos_30_dias).toMatchObject({ gasto: 60, compras_pixel: 3, cpa_pixel_usd: 20 });
+    expect(out.anuncios[1].ultimos_7_dias.gasto).toBe(0);
+    // Buscar sin tildes ni mayúsculas, varios a la vez.
+    const cay = (await call("marketing_anuncios", { buscar: "CAYENNE" })).data;
+    expect(cay.anuncios.map((a: any) => a.anuncio_id)).toEqual(["502"]);
+    const dos = (await call("marketing_anuncios", { buscar: "angulo energia, cayena" })).data;
+    expect(dos.anuncios.map((a: any) => a.anuncio_id)).toEqual(["501", "502"]);
+  });
+
   it("marketing_gasto_por_cuenta: gasto por cuenta en su moneda y en USD", async () => {
     const out = (await call("marketing_gasto_por_cuenta", { desde: dates[0], hasta: TODAY })).data;
     expect(out.gasto_total_usd).toBe(168);
@@ -677,7 +758,7 @@ describe("POST /api/mcp", () => {
       expect(res.status).toBe(200);
       expect(res.headers.get("cache-control")).toBe("no-store");
       const body = await res.json();
-      expect(body.result.tools).toHaveLength(6);
+      expect(body.result.tools).toHaveLength(7);
     }
   });
 

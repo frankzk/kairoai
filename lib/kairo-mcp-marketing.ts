@@ -10,7 +10,9 @@
 // Nada de aquí escribe. Solo agregados: ningún nombre, teléfono ni pedido.
 import type { MarketingSummary } from "./marketing";
 import { buildActionQueue } from "./marketing-action-queue";
-import { buildCampaignActionRows, type CampaignActionRow, type Window } from "./marketing-actions";
+import { accountLabel, buildCampaignActionRows, type CampaignActionRow, type Window } from "./marketing-actions";
+import { buildAdRows, filtrarAnuncios } from "./kairo-mcp-anuncios";
+import type { CharlieReport } from "./marketing-charlie-types";
 import type { UsdRate } from "./marketing-charlie-types";
 import {
   buildCpaTrend,
@@ -505,6 +507,9 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
               presupuesto_diario: row.dailyBudget,
               moneda_del_presupuesto: row.currency,
               presupuesto_diario_usd: r2(asUsd(row.dailyBudget, row.currency, rate)),
+              puja_cost_cap: row.bid,
+              puja_cost_cap_usd: r2(asUsd(row.bid, row.currency, rate)),
+              pujas_distintas_por_conjunto: row.bidMixed || undefined,
               datos_de_gasto_hasta: row.dataThrough,
               decision: d
                 ? {
@@ -527,6 +532,71 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
           meta: built.unavailable.meta ?? "ok",
           tiktok: built.unavailable.tiktok ?? sourceState(sources, "tiktok"),
         },
+      };
+    },
+  },
+  {
+    name: "marketing_anuncios",
+    title: "Anuncios: gasto, compras, CPA, frecuencia y CTR (7 y 30 días)",
+    description:
+      "Cada anuncio de Meta y TikTok con su conjunto, campaña, cuenta, estado y enlace a la publicación, y para los últimos 7 y 30 días: gasto (moneda de la cuenta y USD), impresiones, clics (todos), CTR, frecuencia promedio diaria, compras del píxel y CPA del píxel, y los pedidos reales con UTM de ese anuncio. Sirve para comparar ángulos y creativos de un producto: usa `buscar` con el nombre del producto o de la campaña (varios separados por coma).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tienda: TIENDA,
+        buscar: {
+          type: "string",
+          description: "Texto a buscar en el nombre de la campaña, el conjunto o el anuncio (sin importar tildes ni mayúsculas). Varios separados por coma, p. ej. \"fat burn, cayena\".",
+        },
+        solo_con_gasto: { type: "boolean", description: "true (por defecto): solo anuncios con gasto en los últimos 30 días." },
+        limite: {
+          type: "integer",
+          minimum: 1,
+          maximum: 300,
+          description: "Cuántos anuncios devolver, ordenados por gasto de 7 días. Por defecto 60.",
+        },
+      },
+      additionalProperties: false,
+    },
+    run: async (args, ctx) => {
+      const today = marketingDate(ctx.now);
+      const store = storeOf(args, ctx);
+      const from = shiftDate(today, -29);
+      const period = marketingPeriod(from, today)!;
+      const [report, control, settings, rate] = await Promise.all([
+        ctx.read(`/api/marketing/charlie?${periodQuery(period, store.code)}&scope=ads`) as Promise<CharlieReport>,
+        controlOf(ctx, store, period).catch(() => null),
+        settingsOf(ctx, store),
+        fx(ctx, store),
+      ]);
+      if (report.status !== "ready" || !report.data) {
+        throw new McpToolError(report.message || "Meta no respondió con los anuncios. Intenta en unos minutos.");
+      }
+      const labels = settings?.accountLabels ?? [];
+      const rows = buildAdRows({
+        accounts: report.data.accounts,
+        today,
+        fx: rate,
+        control,
+        accountName: (platform, id, name) => accountLabel(platform, id, name, labels),
+      });
+      const buscar = typeof args.buscar === "string" ? args.buscar : "";
+      const visibles = filtrarAnuncios(rows, buscar, args.solo_con_gasto !== false);
+      const pedido = Number(args.limite);
+      const limite = Number.isInteger(pedido) && pedido >= 1 ? Math.min(pedido, 300) : 60;
+      return {
+        tienda: store.code,
+        ventana: { ultimos_30_dias: { desde: from, hasta: today }, ultimos_7_dias: { desde: shiftDate(today, -6), hasta: today } },
+        anuncios_totales: rows.length,
+        anuncios_que_cumplen_el_filtro: visibles.length,
+        anuncios: visibles.slice(0, limite),
+        notas: [
+          "Compras y CPA del píxel: atribución de Meta (7 días clic / 1 día vista), como Ads Manager.",
+          "pedidos_con_utm_del_anuncio: pedidos reales cuyo origen nombra ese anuncio. Es un piso: los pedidos de la campaña sin UTM no se reparten aquí (ver marketing_campanas para el CPA real de la campaña).",
+          "frecuencia_promedio_diaria: promedio de la frecuencia de cada día, ponderado por impresiones. No es la frecuencia del período de Ads Manager.",
+          "CTR: clics (todos) / impresiones.",
+          ...(control ? [] : ["No se pudieron leer los pedidos reales: pedidos_con_utm_del_anuncio queda vacío."]),
+        ],
       };
     },
   },
