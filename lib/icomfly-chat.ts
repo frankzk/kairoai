@@ -117,6 +117,37 @@ async function chatFetch(path: string, externalStoreId: number): Promise<unknown
 }
 
 // ─── Envio (unica operacion de ESCRITURA del adaptador) ──────────────────────
+/** Lo que ve la asesora cuando WhatsApp no deja enviar por la ventana de 24 horas. */
+export const VENTANA_CERRADA =
+  "Pasaron más de 24 horas desde el último mensaje del cliente y WhatsApp ya no deja enviarle mensajes libres (texto, audio, imagen ni video). Para reabrir la conversación hay que mandarle una plantilla aprobada desde iComfly; cuando el cliente responda, ya se puede escribir desde Kairo.";
+
+/**
+ * El motivo de un envío rechazado, en palabras de la asesora (07/12/2026).
+ * iComfly responde, por ejemplo, 409 con
+ * {"success":false,"code":"window_closed","windowState":"expired","message":"Ventana de 24h cerrada…"}
+ * y antes se mostraba ese JSON tal cual.
+ */
+export function motivoDeRechazo(status: number, cuerpo: unknown): string {
+  let body: Record<string, unknown> | null = null;
+  if (cuerpo && typeof cuerpo === "object") body = cuerpo as Record<string, unknown>;
+  else if (typeof cuerpo === "string") {
+    try {
+      const parsed = JSON.parse(cuerpo);
+      if (parsed && typeof parsed === "object") body = parsed as Record<string, unknown>;
+    } catch {
+      // No era JSON: se usa el texto.
+    }
+  }
+  const code = typeof body?.code === "string" ? body.code : "";
+  const state = typeof body?.windowState === "string" ? body.windowState : "";
+  const texto = [body?.error, body?.message].find((v): v is string => typeof v === "string" && v.trim() !== "") ?? "";
+  if (code === "window_closed" || state === "expired" || /ventana de 24|24\s*h(oras)?\b.*cerrad|window.*(closed|expired)/i.test(texto))
+    return VENTANA_CERRADA;
+  if (texto) return texto.slice(0, 200);
+  if (typeof cuerpo === "string" && cuerpo.trim() && !body) return `iComfly respondió ${status}: ${cuerpo.trim().slice(0, 160)}`;
+  return `iComfly respondió ${status}.`;
+}
+
 // Contrato verificado en el panel de Icomfly (DevTools, 2026-07):
 //   POST /api/chat/conversations/{id}/send   body {"message": "..."}
 // Sale por el MISMO numero de WhatsApp que usa el bot, asi que el cliente ve
@@ -150,7 +181,7 @@ export async function sendChatMessage(
     res = await post(true);
   }
   if (!res.ok) {
-    throw new Error(`iComfly send ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    throw new Error(motivoDeRechazo(res.status, await res.text()));
   }
 }
 
@@ -192,12 +223,14 @@ export async function sendChatMedia(
     res = await post(true);
   }
   if (!res.ok) {
-    throw new Error(`iComfly send ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    throw new Error(motivoDeRechazo(res.status, await res.text()));
   }
   const body = (await res.json().catch(() => null)) as { success?: unknown; error?: unknown; message?: unknown } | null;
   if (body && body.success === false) {
     const motivo = typeof body.error === "string" ? body.error : typeof body.message === "string" ? body.message : "";
     const que = media.mediaType === "image" ? "la imagen" : media.mediaType === "video" ? "el video" : "el audio";
+    const claro = motivoDeRechazo(res.status, body);
+    if (claro === VENTANA_CERRADA) throw new Error(VENTANA_CERRADA);
     throw new Error(motivo ? `iComfly no envió ${que}: ${motivo.slice(0, 200)}` : `iComfly no envió ${que}.`);
   }
 }

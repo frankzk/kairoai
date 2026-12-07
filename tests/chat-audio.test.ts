@@ -94,10 +94,10 @@ describe("sendChatMedia: el mismo POST del panel de iComfly, en multipart", () =
   });
 
   it("un 200 con success:false es un error, con el motivo de iComfly", async () => {
-    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ success: false, error: "Fuera de la ventana de 24 horas" }), { status: 200 }));
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ success: false, error: "Número bloqueado por WhatsApp" }), { status: 200 }));
     const { sendChatMedia } = await import("@/lib/icomfly-chat");
     await expect(sendChatMedia("c1", 71, { data: audio(), filename: "a.m4a", mediaType: "audio" })).rejects.toThrow(
-      "iComfly no envió el audio: Fuera de la ventana de 24 horas",
+      "iComfly no envió el audio: Número bloqueado por WhatsApp",
     );
   });
 
@@ -105,7 +105,7 @@ describe("sendChatMedia: el mismo POST del panel de iComfly, en multipart", () =
     const fetchMock = vi.fn(async () => new Response("boom", { status: 500 }));
     vi.stubGlobal("fetch", fetchMock);
     const { sendChatMedia } = await import("@/lib/icomfly-chat");
-    await expect(sendChatMedia("c1", 71, { data: audio(), filename: "a.m4a", mediaType: "audio" })).rejects.toThrow("iComfly send 500");
+    await expect(sendChatMedia("c1", 71, { data: audio(), filename: "a.m4a", mediaType: "audio" })).rejects.toThrow("iComfly respondió 500: boom");
     fetchMock.mockClear();
     await expect(sendChatMedia("c1", 71, { data: new Blob([]), filename: "a.m4a", mediaType: "audio" })).rejects.toThrow("vacio");
     expect(fetchMock).not.toHaveBeenCalled();
