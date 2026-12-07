@@ -15,7 +15,7 @@
 // La puja por defecto de COST CAP sigue fija (confirmado por el dueño).
 // Puro: se prueba en tests/marketing-cpa-target.test.ts.
 import type { UsdRate } from "./marketing-charlie-types";
-import { MARKETING_TARGETS, type MarketingTargets } from "./marketing-targets";
+import { MARKETING_TARGETS, targetsForStore, type MarketingTargets } from "./marketing-targets";
 import { countText, moneyText } from "./marketing-copy";
 
 export const CPA_TICKET_SHARE = 0.16;
@@ -95,11 +95,13 @@ export function cpaTargetOf(ticket: Ticket30 | null, fx: UsdRate | null): CpaTar
   };
 }
 
-/** Las metas de Marketing con la meta de CPA de la tienda. */
-export function targetsWithCpa(cpaUsd: number): MarketingTargets {
-  return Number.isFinite(cpaUsd) && cpaUsd > 0 && cpaUsd !== MARKETING_TARGETS.cpaUsd
-    ? { ...MARKETING_TARGETS, cpaUsd }
-    : MARKETING_TARGETS;
+/** Las metas de Marketing con la meta de CPA de la tienda (y sus metas diarias, si tiene). */
+export function targetsWithCpa(cpaUsd: number, store?: string | null): MarketingTargets {
+  const base =
+    Number.isFinite(cpaUsd) && cpaUsd > 0 && cpaUsd !== MARKETING_TARGETS.cpaUsd
+      ? { ...MARKETING_TARGETS, cpaUsd }
+      : MARKETING_TARGETS;
+  return targetsForStore(store, base);
 }
 
 /**

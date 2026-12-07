@@ -345,7 +345,7 @@ function Dashboard({ store }: { store: FinanceStoreCode }) {
   }
   return (
     <UsdProvider fx={charlie.settings.data?.fx ?? null}>
-      <MarketingGoalProvider cpa={api.target.data?.target ?? null}>
+      <MarketingGoalProvider cpa={api.target.data?.target ?? null} store={store}>
       <main className={s.workspace}>
         <header className={s.header}>
           <div>

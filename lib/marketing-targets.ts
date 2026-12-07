@@ -76,6 +76,21 @@ export type MarketingTargets = {
 };
 
 /**
+ * Metas diarias propias de una tienda (07/12/2026). Las que no están aquí usan
+ * las de MARKETING_TARGETS (200 pedidos y USD 1 700, pensadas para Costa Rica).
+ * El Salvador: 30 pedidos reales y USD 150 por día (pedido del dueño).
+ */
+export const STORE_DAILY_GOALS: Readonly<Record<string, { dailyOrders: number; dailySpendUsd: number }>> = {
+  "mireva-sv": { dailyOrders: 30, dailySpendUsd: 150 },
+};
+
+/** Las metas de la tienda: las generales con sus metas diarias propias, si tiene. */
+export function targetsForStore(store: string | null | undefined, base: MarketingTargets = MARKETING_TARGETS): MarketingTargets {
+  const own = store ? STORE_DAILY_GOALS[store] : undefined;
+  return own ? { ...base, ...own } : base;
+}
+
+/**
  * Tasas de referencia del equipo (documento, módulo 11). Las tasas aplicadas
  * salen de `fx` (Hacienda/BCRP o la manual de Charlie); estas solo se muestran
  * al lado para ver la diferencia.

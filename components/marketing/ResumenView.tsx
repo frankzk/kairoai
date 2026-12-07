@@ -234,9 +234,10 @@ export function ResumenView({
             sources: recent.data,
             fx,
             now: new Date(control.data.generatedAt),
+            targets: t,
           })
         : null,
-    [includesToday, control.data, recent.data, fx],
+    [includesToday, control.data, recent.data, fx, t],
   );
   const meta = reportChannel(sources, "meta", fx),
     tiktok = reportChannel(sources, "tiktok", fx);

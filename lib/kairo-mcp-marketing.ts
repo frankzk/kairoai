@@ -117,7 +117,7 @@ async function goalOf(
     target?: CpaTarget | null;
   } | null;
   const cpa = body?.target ?? cpaTargetOf(null, null);
-  return { cpa, t: targetsWithCpa(cpa.cpaUsd), rules: decisionRulesFor(cpa.cpaUsd) };
+  return { cpa, t: targetsWithCpa(cpa.cpaUsd, store.code), rules: decisionRulesFor(cpa.cpaUsd) };
 }
 
 function rulesText(rules: DecisionRules, t: MarketingTargets) {

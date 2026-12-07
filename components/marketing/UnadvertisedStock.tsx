@@ -14,6 +14,7 @@ import {
 import { inventoryStaleDate } from "@/lib/marketing-inventory-decide";
 import { decimalText } from "@/lib/marketing-copy";
 import { marketingDate, shiftDate } from "@/lib/marketing-dates";
+import { useMarketingGoal } from "./GoalContext";
 import { MARKETING_TARGETS } from "@/lib/marketing-targets";
 import { count, money, shortDate } from "./format";
 import r from "./team-report.module.css";
@@ -75,6 +76,8 @@ export function UnadvertisedStock({
   actions: Resource<MarketingSources>;
   insights: Resource<ProductInsightsPayload>;
 }) {
+  // Meta de gasto diario de la tienda elegida (El Salvador tiene la suya).
+  const { dailySpendUsd } = useMarketingGoal().targets;
   const [allNoAds, setAllNoAds] = useState(false);
   const inventory =
     sources.data?.shiphero.status === "ready"
@@ -133,7 +136,7 @@ export function UnadvertisedStock({
           <h2 id="unadvertised-title">Stock disponible sin publicidad</h2>
           <p>
             Dónde poner el gasto que falta para llegar a{" "}
-            {money(t.dailySpendUsd)} por día: productos con stock y sin
+            {money(dailySpendUsd)} por día: productos con stock y sin
             anuncios, y productos que vendían antes y ahora no.
           </p>
         </div>
