@@ -11,6 +11,9 @@
 // pasa por pickString/pickNumber/pickBool defensivos.
 
 import type { ConversationMessage, IcomflyConversation } from "./leads-types";
+import { VENTANA_CERRADA } from "./chat-ventana";
+
+export { VENTANA_CERRADA };
 
 const BASE = process.env.ICOMFLY_BASE || "https://api.icomfly.com/api";
 
@@ -117,10 +120,6 @@ async function chatFetch(path: string, externalStoreId: number): Promise<unknown
 }
 
 // ─── Envio (unica operacion de ESCRITURA del adaptador) ──────────────────────
-/** Lo que ve la asesora cuando WhatsApp no deja enviar por la ventana de 24 horas. */
-export const VENTANA_CERRADA =
-  "Pasaron más de 24 horas desde el último mensaje del cliente y WhatsApp ya no deja enviarle mensajes libres (texto, audio, imagen ni video). Para reabrir la conversación hay que mandarle una plantilla aprobada desde iComfly; cuando el cliente responda, ya se puede escribir desde Kairo.";
-
 /**
  * El motivo de un envío rechazado, en palabras de la asesora (07/12/2026).
  * iComfly responde, por ejemplo, 409 con
