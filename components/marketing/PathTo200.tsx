@@ -13,13 +13,12 @@ import {
   type SimulatorInput,
 } from "@/lib/marketing-simulator";
 import { decimalText } from "@/lib/marketing-copy";
-import { MARKETING_TARGETS } from "@/lib/marketing-targets";
+import { useMarketingGoal } from "./GoalContext";
 import { count, money, percentage, shortDate } from "./format";
 import r from "./team-report.module.css";
 import { ChartTooltip } from "./charts";
 
 type Resource<T> = { data: T | null; loading: boolean; error: string };
-const t = MARKETING_TARGETS;
 
 type Field = Exclude<keyof SimulatorInput, "goalOrders">;
 const FIELDS: Array<{ key: Field; label: string; percent?: boolean }> = [
@@ -69,6 +68,8 @@ export function PathTo200({
   control: Resource<MarketingControl>;
   orders: Resource<OrderFactsPayload>;
 }) {
+  // Metas de la tienda elegida (El Salvador tiene las suyas).
+  const { targets: t } = useMarketingGoal();
   const defaults = useMemo(() => {
     if (!actions.data || !control.data) return null;
     const { spend, estimates } = buildRealEstimate({
@@ -84,8 +85,9 @@ export function PathTo200({
       spend,
       facts: facts.data,
       today: control.data.today,
+      t,
     });
-  }, [actions.data, control.data, data, settings, fx, facts.data]);
+  }, [actions.data, control.data, data, settings, fx, facts.data, t]);
   const [edited, setEdited] = useState<Record<Field, string> | null>(null);
   const texts = useMemo(() => {
     if (edited) return edited;

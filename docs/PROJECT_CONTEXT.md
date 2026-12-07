@@ -1914,3 +1914,9 @@ El botón de descarga del Excel no consulta nada más: arma el archivo con esa l
 - Ruta `POST /api/leads/[leadId]/send/media?store=` (multipart: archivo, mensaje, vendedora_id, origen). Mismo permiso, reserva de lead y auditoría que la nota de voz; sale por `sendChatMedia` con `mediaType` image/video.
 - Tope 4 MB (Vercel corta en 4,5 MB). Imágenes pesadas o WEBP/GIF se pasan a JPG ≤ 2048 px en el navegador (`lib/achicar-imagen.ts`); videos de más de 4 MB o .MOV no salen y se avisa. Reglas puras en `lib/chat-adjuntos.ts` (tests/chat-adjuntos.test.ts).
 - Pendiente si hace falta: videos hasta 16 MB vía almacenamiento temporal en Supabase.
+
+## Metas diarias por tienda en Marketing (07/12/2026)
+
+- `STORE_DAILY_GOALS` en `lib/marketing-targets.ts`: El Salvador 30 pedidos reales y USD 150 por día. Las demás tiendas siguen con `MARKETING_TARGETS` (200 y USD 1 700).
+- `targetsForStore(store)` / `targetsWithCpa(cpa, store)`; `MarketingGoalProvider` recibe `store`. Lo usan el Resumen (meta del período y ritmo de hoy), el simulador del camino a la meta, "Stock sin publicidad" y el conector MCP.
+- Pruebas: tests/marketing-store-goals.test.ts.
