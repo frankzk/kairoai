@@ -1930,3 +1930,8 @@ El botón de descarga del Excel no consulta nada más: arma el archivo con esa l
 
 - `lib/settlement-duplicates.ts` + `importSettlement`: no entra una liquidación con el mismo nombre de archivo (sin extensión ni " (n)", sin mayúsculas) ni una con la mitad o más de sus guías ya liquidadas en la tienda. La subida responde 409 con el motivo; el jalado de Boxful la marca "ya estaba". Caso: «Liquidación E6354D.xlsx» (CR) quedó dos veces.
 - Subir, borrar, corregir el corte, vincular filas, el cobro y "Traer de Boxful" ya no reconstruyen el dataset en la misma petición (más de 60 s en CR → FUNCTION_INVOCATION_TIMEOUT aunque se guardaba): `marcarDatasetPendiente` y el cron finance-pendientes (cada 3 min) lo hace.
+
+## Planilla: dar de baja con fecha de salida (09/12/2026)
+
+- Migración `20261209120000_payroll_staff_fecha_salida.sql` (columna `payroll_staff.fecha_salida`). Sin ella, Kairo funciona como antes y "Dar de baja" avisa que falta.
+- "Personal y salarios" → **Dar de baja** con el último día de trabajo: `active=false` y `fecha_salida`. `crearQuincena` incluye a una persona solo si `entraEnQuincena` (activa, o con salida en o después del inicio de la quincena). De las quincenas abiertas que empiezan después de la salida se la quita si no tiene abonos. **Reactivar** lo deshace.

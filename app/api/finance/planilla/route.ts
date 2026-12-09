@@ -9,6 +9,7 @@ import {
   cambiarBase,
   cerrarQuincena,
   crearQuincena,
+  darDeBaja,
   guardarSalario,
   leerQuincena,
   listarPersonas,
@@ -17,6 +18,7 @@ import {
   quitarAjuste,
   quitarPersona,
   reabrirQuincena,
+  reactivarPersona,
   registrarAbono,
 } from "@/lib/planilla-db";
 
@@ -84,6 +86,19 @@ export async function POST(req: NextRequest) {
           metodo_pago: text(body.metodo_pago, 60),
           cuenta_pago: text(body.cuenta_pago, 120),
         });
+        break;
+      }
+      case "baja": {
+        const staffId = id(body.staff_id);
+        const fecha = String(body.fecha_salida ?? "");
+        if (!staffId || !/^\d{4}-\d{2}-\d{2}$/.test(fecha) || Number.isNaN(Date.parse(fecha)))
+          return NextResponse.json({ error: "Indica la persona y su fecha de salida." }, { status: 400 });
+        const r = await darDeBaja(store.id, staffId, fecha, actor);
+        return NextResponse.json({ ok: true, ...r });
+      }
+      case "reactivar": {
+        if (!id(body.staff_id)) return NextResponse.json({ error: "Faltan datos." }, { status: 400 });
+        await reactivarPersona(id(body.staff_id));
         break;
       }
       case "agregar_persona": {

@@ -791,12 +791,21 @@ function Salarios({
     Object.fromEntries(personas.map((p) => [p.id, { salario: String(p.salario_quincenal || ""), moneda: p.moneda || "PEN", metodo: p.metodo_pago, cuenta: p.cuenta_pago }]))
   );
   const [guardando, setGuardando] = useState<number | null>(null);
+  // Baja (09/12/2026): la persona elegida y su fecha de salida.
+  const [baja, setBaja] = useState<{ id: number; fecha: string } | null>(null);
+  const hoy = new Date().toISOString().slice(0, 10);
+  const dadasDeBaja = personas.filter((p) => !p.active);
+  const fechaCorta = (iso: string) => iso.split("-").reverse().join("/");
   const cambio = (p: PersonaPlanilla) => {
     const f = filas[p.id];
     return f && (Number(f.salario || 0) !== p.salario_quincenal || f.moneda !== p.moneda || f.metodo !== p.metodo_pago || f.cuenta !== p.cuenta_pago);
   };
   return (
-    <Panel titulo="Personal y salarios" subtitulo="Salario base por quincena y cómo se le paga. Aplica a las quincenas que se creen desde ahora." onClose={onClose}>
+    <Panel
+      titulo="Personal y salarios"
+      subtitulo="Salario base por quincena y cómo se le paga. Aplica a las quincenas que se creen desde ahora. Quien deja de trabajar se da de baja con su fecha de salida: entra hasta la quincena de su último sueldo."
+      onClose={onClose}
+    >
       <ul className="divide-y divide-border rounded-lg border border-border">
         {personas.filter((p) => p.active).map((p) => {
           const f = filas[p.id];
@@ -806,6 +815,12 @@ function Salarios({
                 <p className="text-[13px] font-medium text-foreground">
                   {p.name} <span className="font-normal text-muted-foreground">· {p.role}</span>
                 </p>
+                <div className="flex items-center gap-1.5">
+                {baja?.id !== p.id && (
+                  <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => setBaja({ id: p.id, fecha: hoy })}>
+                    Dar de baja
+                  </Button>
+                )}
                 {cambio(p) && (
                   <Button
                     size="sm"
@@ -819,7 +834,35 @@ function Salarios({
                     Guardar
                   </Button>
                 )}
+                </div>
               </div>
+              {baja?.id === p.id && (
+                <div className="flex flex-wrap items-end gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2">
+                  <label className="space-y-1">
+                    <span className="block text-[11px] text-muted-foreground">Último día de trabajo</span>
+                    <Input type="date" value={baja.fecha} max={hoy} onChange={(e) => setBaja({ id: p.id, fecha: e.target.value })} className="h-8 w-40" />
+                  </label>
+                  <Button
+                    size="sm"
+                    disabled={!baja.fecha || guardando === p.id}
+                    onClick={async () => {
+                      setGuardando(p.id);
+                      const ok = await accion(
+                        "baja",
+                        { staff_id: p.id, fecha_salida: baja.fecha },
+                        `${p.name} quedó dada de baja (salió el ${fechaCorta(baja.fecha)}). Entra hasta la quincena de su último sueldo; si estaba en una quincena abierta posterior y sin abonos, se quitó.`,
+                      );
+                      setGuardando(null);
+                      if (ok) setBaja(null);
+                    }}
+                  >
+                    Confirmar baja
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setBaja(null)}>
+                    Cancelar
+                  </Button>
+                </div>
+              )}
               <div className="grid grid-cols-[1fr_5.5rem] gap-2 sm:grid-cols-[1fr_5.5rem_8.5rem_1fr]">
                 <Input type="number" min="0" step="0.01" aria-label={`Salario por quincena de ${p.name}`} placeholder="Salario por quincena" value={f.salario} onChange={(e) => setFilas({ ...filas, [p.id]: { ...f, salario: e.target.value } })} />
                 <select aria-label={`Moneda de ${p.name}`} value={f.moneda} onChange={(e) => setFilas({ ...filas, [p.id]: { ...f, moneda: e.target.value } })} className={SELECT}>
@@ -843,6 +886,35 @@ function Salarios({
           );
         })}
       </ul>
+      {dadasDeBaja.length > 0 && (
+        <div className="mt-4 space-y-2">
+          <p className="text-[12px] font-medium text-muted-foreground">Dadas de baja</p>
+          <ul className="divide-y divide-border rounded-lg border border-border">
+            {dadasDeBaja.map((p) => (
+              <li key={p.id} className="flex items-center justify-between gap-2 px-3 py-2">
+                <p className="text-[13px] text-foreground">
+                  {p.name} <span className="text-muted-foreground">· {p.role}</span>
+                  <span className="block text-[11px] text-muted-foreground">
+                    {p.fecha_salida ? `Salió el ${fechaCorta(p.fecha_salida)}` : "Inactiva, sin fecha de salida"}
+                  </span>
+                </p>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={guardando === p.id}
+                  onClick={async () => {
+                    setGuardando(p.id);
+                    await accion("reactivar", { staff_id: p.id }, `${p.name} volvió a estar activa.`);
+                    setGuardando(null);
+                  }}
+                >
+                  Reactivar
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </Panel>
   );
 }
