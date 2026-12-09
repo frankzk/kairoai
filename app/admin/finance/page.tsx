@@ -10178,7 +10178,7 @@ function BoxfulSync({
       }>;
       const importadas = Number(json.importadas ?? 0);
       const pendientes = Number(json.tramosPendientes ?? 0) + items.filter((i) => i.estado === "sin_tiempo").length;
-      const problemas = items.filter((i) => i.estado === "no_cuadra" || i.estado === "error");
+      const problemas = items.filter((i) => i.estado === "no_cuadra" || i.estado === "otra_tienda" || i.estado === "error");
       const desdeTexto = json.desde ? `desde el ${formatDate(String(json.desde))}` : "de los últimos 45 días";
       setMessage(
         [

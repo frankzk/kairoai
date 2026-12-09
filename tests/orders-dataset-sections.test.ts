@@ -4,6 +4,7 @@ import {
   DATASET_SECTIONS,
   deserializeFullDataset,
   deserializeSection,
+  escrituraSeccionesSoloTardo,
   pickSections,
   serializeFullDataset,
   serializeSection,
@@ -91,5 +92,21 @@ describe("orders dataset sections", () => {
       expect(DATASET_SECTIONS).toContain(key);
     }
     expect(DATASET_SECTIONS).toHaveLength(Object.keys(data).length);
+  });
+});
+
+// 08/12/2026: la escritura por secciones tardó más de 8 s y Kairo mandó además
+// la fila legacy de 18 MB, que tardó 127 s y trabó la base ~3 minutos.
+
+describe("respaldo legacy de la cache de pedidos", () => {
+  it("si solo tardó, no cae a la fila legacy", () => {
+    expect(escrituraSeccionesSoloTardo(new Error("orders-dataset L2 write sections mireva-cr supero 8000ms"))).toBe(true);
+    expect(escrituraSeccionesSoloTardo(new Error("canceling statement due to statement timeout"))).toBe(true);
+  });
+  it("con un error real (migración sin aplicar) sí cae", () => {
+    expect(escrituraSeccionesSoloTardo(new Error('column "section" of relation "finance_dataset_cache" does not exist'))).toBe(false);
+    expect(
+      escrituraSeccionesSoloTardo(new Error("there is no unique or exclusion constraint matching the ON CONFLICT specification")),
+    ).toBe(false);
   });
 });

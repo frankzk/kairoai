@@ -104,3 +104,19 @@ export function pickSections<S extends DatasetSection>(
   }
   return out;
 }
+
+/**
+ * ¿La escritura por secciones falló de verdad (y conviene caer a la fila
+ * legacy 'full'), o solo tardó? (08/12/2026)
+ *
+ * Kairo deja de esperar a los 8 s, pero Postgres sigue escribiendo las
+ * secciones. Caer a la fila legacy en ese momento manda OTRA escritura, más
+ * grande (18 MB de Costa Rica), encima de la que sigue en curso: el 08/12 a las
+ * 20:21 UTC tardó 127 s, trabó la base unos 3 minutos y todas las funciones de
+ * Kairo llegaron a su tiempo máximo. Un error real (p. ej. la migración 0021
+ * sin aplicar: columna o restricción inexistente) sí cae a la legacy.
+ */
+export function escrituraSeccionesSoloTardo(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  return /supero \d+ms|timed? ?out|statement timeout|canceling statement/i.test(message);
+}

@@ -56,6 +56,7 @@ import {
   LEGACY_FULL_SECTION,
   deserializeFullDataset,
   deserializeSection,
+  escrituraSeccionesSoloTardo,
   serializeFullDataset,
   serializeSection,
   type DatasetSection,
@@ -329,6 +330,18 @@ async function writeDatasetCache(store: FinanceStorePublic, data: OrdersDataset)
     if (error) throw new Error(error.message);
     return null;
   } catch (err) {
+    if (escrituraSeccionesSoloTardo(err)) {
+      // Solo tardó: Postgres sigue escribiendo las secciones. Mandar además la
+      // fila legacy (más grande) trabó la base el 08/12/2026. La próxima
+      // actualización vuelve a escribir; los lectores ven la fila vieja hasta
+      // entonces (o reconstruyen si venció).
+      console.warn(
+        `[orders-dataset L2 write sections] ${store.code}:`,
+        err instanceof Error ? err.message : err,
+        "— sin respaldo legacy (la base sigue escribiendo)"
+      );
+      return null;
+    }
     console.warn(
       `[orders-dataset L2 write sections] ${store.code}:`,
       err instanceof Error ? err.message : err,

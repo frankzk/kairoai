@@ -72,6 +72,11 @@ export const LEAD_STATUSES: StatusDef[] = [
   // queda abierto en Seguimiento, fuera de Hoy, hasta que la asesora agende el
   // recontacto (p. ej. el dia de pago) o una compra lo cierre.
   { code: "no_tengo_dinero", label: "No tengo dinero", category: "open", source: "manual", callable: true, board: "seguimiento" },
+  // Mejora N.º 11 (09/12/2026): el cliente quiere comprar pero solo puede
+  // atender o recibir ciertos días u horas. Sigue abierto en Seguimiento, como
+  // "No tengo dinero": la asesora agenda el recontacto en el día y la hora que
+  // pidió el cliente (no se agenda solo).
+  { code: "dias_horarios_especificos", label: "Desea días y horarios específicos", category: "open", source: "manual", callable: true, board: "seguimiento" },
   // lost / descartado (terminal)
   { code: "cancelado_cliente", label: "Cancelado por cliente", category: "lost", source: "manual", callable: false, board: "descartado" },
   { code: "cancelado", label: "Cancelado", category: "lost", source: "auto", callable: false, board: "descartado" },
@@ -80,6 +85,10 @@ export const LEAD_STATUSES: StatusDef[] = [
   { code: "solo_miraba", label: "Solo miraba", category: "lost", source: "manual", callable: false, board: "descartado" },
   { code: "fuera_de_ciudad", label: "Fuera de la ciudad", category: "lost", source: "manual", callable: false, board: "descartado" },
   { code: "lista_negra", label: "Lista negra", category: "lost", source: "manual", callable: false, board: "descartado" },
+  // Mejora N.º 11 (09/12/2026): el cliente insultó o trató mal a la asesora.
+  // Se descarta (no se le vuelve a llamar), pero no es "Lista negra": esa
+  // marca además los pedidos y la huella del cliente.
+  { code: "cliente_irrespetuoso", label: "Cliente irrespetuoso", category: "lost", source: "manual", callable: false, board: "descartado" },
   { code: "nr_no_existe", label: "Número no existe / incorrecto", category: "lost", source: "manual", callable: false, board: "descartado" },
   { code: "nr_extranjero", label: "Número extranjero", category: "lost", source: "manual", callable: false, board: "descartado" },
   { code: "duplicado", label: "Duplicado", category: "lost", source: "auto", callable: false, board: "descartado" },
@@ -456,6 +465,7 @@ export const DISPOSITION_OPTIONS: DispositionOption[] = [
   { code: "sin_stock", label: "Sin stock" },
   { code: "cuelga", label: "Cuelga" },
   { code: "no_tengo_dinero", label: "No tengo dinero" },
+  { code: "dias_horarios_especificos", label: "Desea días y horarios específicos" },
   { code: "otros_productos", label: "Consultó otros productos" },
   { code: "repetido", label: "Repetido" },
   // Cierre GANADO: va antes del bloque de descartes para que no se pierda
@@ -467,6 +477,7 @@ export const DISPOSITION_OPTIONS: DispositionOption[] = [
   { code: "solo_informacion", label: "Solo quería información" },
   { code: "solo_miraba", label: "Solo miraba" },
   { code: "fuera_de_ciudad", label: "Fuera de la ciudad" },
+  { code: "cliente_irrespetuoso", label: "Cliente irrespetuoso" },
   { code: "lista_negra", label: "Lista negra" },
   { code: "nr_no_existe", label: "Número no existe / incorrecto" },
   { code: "nr_extranjero", label: "Número extranjero" },

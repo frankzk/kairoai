@@ -882,7 +882,7 @@ export type UndoResult =
  *
  * Por que existe: "Resultado de la llamada" es la unica accion destructiva del
  * tablero y se dispara con un clic, sin confirmar. Seis botones rapidos
- * pegados, y un desplegable de 20 estados —incluido `lista_negra`— que escribe
+ * pegados, y un desplegable de 22 estados —incluido `lista_negra`— que escribe
  * con `onChange`, o sea que navegarlo con las flechas del teclado ya
  * compromete el estado. Encima agenda una fecha de recontacto.
  *
