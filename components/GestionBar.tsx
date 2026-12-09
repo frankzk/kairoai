@@ -172,7 +172,7 @@ export default function GestionBar({
           )}
           {/* El unico Deshacer de la pantalla.
               Gestionar escribe siete campos del lead con un clic sin
-              confirmar —y el desplegable de 20 estados lo hace con `onChange`,
+              confirmar —y el desplegable de 22 estados lo hace con `onChange`,
               o sea que navegarlo con el teclado ya compromete el estado,
               `lista_negra` incluido—. La salida tiene que estar donde ella
               esta mirando: pegada al "Guardado", no en un menu. */}

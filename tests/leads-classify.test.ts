@@ -486,3 +486,42 @@ describe("estado 'No tengo dinero'", () => {
     expect(c.category).toBe("open");
   });
 });
+
+// Mejora N.º 11 (09/12/2026): "Cliente irrespetuoso" y "Desea días y horarios
+// específicos" como resultado de la llamada.
+describe("estados de la mejora N.º 11", () => {
+  it("'Desea días y horarios específicos' sigue abierto en Seguimiento; la fecha la pone la asesora", () => {
+    expect(getStatusDef("dias_horarios_especificos")).toMatchObject({
+      label: "Desea días y horarios específicos",
+      category: "open",
+      source: "manual",
+      callable: true,
+      board: "seguimiento",
+    });
+    const now = new Date("2026-12-09T16:00:00Z");
+    expect(schedulesFollowup("dias_horarios_especificos")).toBe(false);
+    expect(isNoAnswerStatus("dias_horarios_especificos")).toBe(false);
+    expect(defaultFollowupForStatus("dias_horarios_especificos", now)).toBeNull();
+  });
+
+  it("'Cliente irrespetuoso' es un descarte manual, distinto de Lista negra", () => {
+    expect(getStatusDef("cliente_irrespetuoso")).toMatchObject({
+      label: "Cliente irrespetuoso",
+      category: "lost",
+      source: "manual",
+      callable: false,
+      board: "descartado",
+    });
+    expect(statusesForBoard("descartado")).toContain("cliente_irrespetuoso");
+    expect(statusesForBoard("seguimiento")).not.toContain("cliente_irrespetuoso");
+  });
+
+  it("los dos se eligen en 'Resultado de la llamada' y el API los acepta", () => {
+    const codes = DISPOSITION_OPTIONS.map((o) => o.code);
+    expect(isValidDisposition("dias_horarios_especificos")).toBe(true);
+    expect(isValidDisposition("cliente_irrespetuoso")).toBe(true);
+    // Uno con las respuestas de una llamada contestada; el otro entre los descartes.
+    expect(codes.indexOf("dias_horarios_especificos")).toBeLessThan(codes.indexOf("ya_tiene_pedido"));
+    expect(codes.indexOf("cliente_irrespetuoso")).toBeGreaterThan(codes.indexOf("ya_tiene_pedido"));
+  });
+});
