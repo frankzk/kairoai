@@ -4,6 +4,8 @@ import { getRequiredStoreFromSearchParams } from "@/lib/stores";
 import type { DoubleSettlementAnomaly } from "@/lib/finance-orders";
 import type { LogisticsRow, SettlementRow } from "@/lib/finance-types";
 import { getOrdersDataset } from "../_shared/orders-dataset";
+import { listSettlementImports, listSettlementRows } from "@/lib/finance";
+import { filasAlDia, importsADesfasados } from "@/lib/settlements-view-fresh";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -36,7 +38,12 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const cached = settlementsViewCache.get(store.code);
+    // La lista de liquidaciones va directo a la base (chica): la cache de esta
+    // vista y las filas se alinean con ella, así una recién subida o borrada se
+    // ve al momento aunque el dataset se reconstruya unos minutos después.
+    const imports = await listSettlementImports(store.id);
+    const cacheKey = `${store.code}|${imports.map((i) => i.id).join(",")}`;
+    const cached = settlementsViewCache.get(cacheKey);
     if (cached && Date.now() - cached.at < SETTLEMENTS_VIEW_TTL_MS) {
       return NextResponse.json(cached.data);
     }
@@ -52,12 +59,15 @@ export async function GET(req: NextRequest) {
         "doubleSettlementAnomalies",
       ]);
 
+    const { faltan, vigentes } = importsADesfasados(matchedSettlementRows, imports);
+    const nuevas = (await Promise.all(faltan.map((id) => listSettlementRows(id, store.id)))).flat();
     const data: SettlementsViewPayload = {
-      rows: matchedSettlementRows,
+      rows: filasAlDia(matchedSettlementRows, vigentes, nuevas),
       liquidationAlertRows,
       doubleSettlementAnomalies,
     };
-    settlementsViewCache.set(store.code, { at: Date.now(), data });
+    if (settlementsViewCache.size > 20) settlementsViewCache.clear();
+    settlementsViewCache.set(cacheKey, { at: Date.now(), data });
     return NextResponse.json(data);
   } catch (err) {
     const message = toFriendlyErrorMessage(err, "Error al cargar la vista de liquidaciones");
