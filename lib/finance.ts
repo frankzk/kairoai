@@ -196,6 +196,18 @@ export async function updateExpense(
   if (error) throw new Error(`updateExpense: ${error.message}`);
 }
 
+/** Tipo actual de un gasto de la tienda (null si no existe). */
+export async function getExpenseType(id: number, storeId = DEFAULT_FINANCE_STORE_ID): Promise<ExpenseType | null> {
+  const { data, error } = await getDB()
+    .from("business_expenses")
+    .select("type")
+    .eq("id", id)
+    .eq("store_id", storeId)
+    .maybeSingle();
+  if (error) throw new Error(`getExpenseType: ${error.message}`);
+  return ((data as { type?: ExpenseType } | null)?.type ?? null);
+}
+
 export async function deleteExpense(
   id: number,
   storeId = DEFAULT_FINANCE_STORE_ID
@@ -442,6 +454,15 @@ let settlementNameColumnsMissing = false;
 const LEGACY_SETTLEMENT_ROW_COLUMNS =
   "id, import_id, guide_number, order_name, store_order_number, customer_name, customer_phone, created_on, courier, service_type, cod_amount, cod_commission, card_commission, delivery_cost, pick_pack_cost, packaging_cost, amount_to_liquidate, settlement_status, internal_status, match_status, shopify_order_id, shopify_order_name, shopify_financial_status, shopify_fulfillment_status, shopify_total, shopify_created_at, order_items, created_at";
 
+/**
+ * Tope de filas de liquidación y de logística que se leen por tienda. Era
+ * 20 000: el 09/12/2026 Costa Rica llegó a 20 550 filas de liquidación y las
+ * 550 más viejas quedaban fuera (de «Liquidación CR.xlsx», 1119 filas, solo se
+ * veían 573 y sus pedidos seguían «Sin liquidación»). Honduras ya tiene 17 177
+ * de logística.
+ */
+export const MAX_FILAS_POR_TABLA = 100_000;
+
 export async function listSettlementRows(
   importId?: number,
   storeId = DEFAULT_FINANCE_STORE_ID
@@ -452,7 +473,7 @@ export async function listSettlementRows(
   // para no encadenar hasta 20 viajes a Supabase en una sola carga.
   const pageSize = 1000;
   const concurrency = 5;
-  const maxRows = 20000;
+  const maxRows = MAX_FILAS_POR_TABLA;
   const fetchPage = (from: number, withNames: boolean) => {
     let query = getDB()
       .from("settlement_rows")
@@ -586,7 +607,7 @@ export async function listLogisticsRows(
   // y el resto en lotes concurrentes para no encadenar viajes a Supabase.
   const pageSize = 1000;
   const concurrency = 5;
-  const maxRows = 20000;
+  const maxRows = MAX_FILAS_POR_TABLA;
   const baseColumns = options.slim ? LOGISTICS_ROW_COLUMNS_SLIM : LOGISTICS_ROW_COLUMNS_BASE;
   const fetchPage = (from: number, withNames: boolean) => {
     let query = getDB()

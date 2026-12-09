@@ -3,11 +3,14 @@ import { toFriendlyErrorMessage } from "@/lib/api-errors";
 import {
   createExpense,
   deleteExpense,
+  getExpenseType,
   listExpenses,
   updateExpense,
   type ExpenseType,
 } from "@/lib/finance";
 import { getRequiredStoreFromBody, getRequiredStoreFromSearchParams } from "@/lib/stores";
+import { gastosQueVienenDeAbonos } from "@/lib/planilla-db";
+import { MENSAJE_GASTO_DE_ABONO, MENSAJE_PLANILLA_SOLO_EN_PLANILLA } from "@/lib/planilla-cierre";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -22,7 +25,13 @@ export async function GET(req: NextRequest) {
 
   try {
     const expenses = await listExpenses(type, store.id);
-    return NextResponse.json({ expenses });
+    // Los gastos de planilla que vienen de un abono quedan de solo lectura en Gastos.
+    const deAbonos = await gastosQueVienenDeAbonos(
+      expenses.filter((e) => e.type === "payroll").map((e) => e.id)
+    ).catch(() => new Set<number>());
+    return NextResponse.json({
+      expenses: expenses.map((e) => (deAbonos.has(e.id) ? { ...e, from_payroll: true } : e)),
+    });
   } catch (err) {
     const message = toFriendlyErrorMessage(err, "Error al leer gastos");
     return NextResponse.json({ expenses: [], error: message }, { status: 500 });
@@ -35,6 +44,9 @@ export async function POST(req: NextRequest) {
   if (!store) return missingStoreResponse();
   if (!body?.type || !TYPES.has(body.type)) {
     return NextResponse.json({ error: "Tipo de gasto invalido" }, { status: 400 });
+  }
+  if (body.type === "payroll") {
+    return NextResponse.json({ error: MENSAJE_PLANILLA_SOLO_EN_PLANILLA }, { status: 409 });
   }
 
   try {
@@ -66,7 +78,15 @@ export async function PATCH(req: NextRequest) {
   if (!body?.id) return NextResponse.json({ error: "id requerido" }, { status: 400 });
 
   try {
-    const { id, store: _store, ...updates } = body;
+    const { id, store: _store, from_payroll: _fromPayroll, ...updates } = body;
+    if ((await gastosQueVienenDeAbonos([Number(id)])).has(Number(id))) {
+      return NextResponse.json({ error: MENSAJE_GASTO_DE_ABONO }, { status: 409 });
+    }
+    // Un gasto de planilla antiguo (cargado a mano) se puede corregir, pero
+    // ningún otro gasto puede pasar a ser de planilla.
+    if (updates.type === "payroll" && (await getExpenseType(Number(id), store.id)) !== "payroll") {
+      return NextResponse.json({ error: MENSAJE_PLANILLA_SOLO_EN_PLANILLA }, { status: 409 });
+    }
     await updateExpense(Number(id), updates, store.id);
     return NextResponse.json({ ok: true });
   } catch (err) {
@@ -82,6 +102,9 @@ export async function DELETE(req: NextRequest) {
   if (!id) return NextResponse.json({ error: "id requerido" }, { status: 400 });
 
   try {
+    if ((await gastosQueVienenDeAbonos([id])).has(id)) {
+      return NextResponse.json({ error: MENSAJE_GASTO_DE_ABONO }, { status: 409 });
+    }
     await deleteExpense(id, store.id);
     return NextResponse.json({ ok: true });
   } catch (err) {

@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
+  AlertTriangle,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -37,6 +39,7 @@ import {
   type EstadoPago,
 } from "@/lib/planilla";
 import type { Evento, Linea, Periodo, PersonaPlanilla } from "@/lib/planilla-db";
+import { mesesDelCierre, textoMotivo, type CierrePlanilla } from "@/lib/planilla-cierre";
 import { cn } from "@/lib/utils";
 
 type Datos = {
@@ -46,6 +49,8 @@ type Datos = {
   eventos: Evento[];
   personas: PersonaPlanilla[];
   quincenas: Array<{ id: number; period_key: string; status: string }>;
+  /** Si cada abono vigente ya está como gasto de planilla en el Cierre mensual. */
+  cierre?: CierrePlanilla | null;
 };
 
 const ESTADO_VARIANT: Record<EstadoPago, "muted" | "warning" | "info" | "success" | "destructive"> = {
@@ -340,6 +345,7 @@ export function PlanillaTab({ storeCode }: { storeCode: string }) {
                 ])
               )}
             </dl>
+            {datos?.cierre && datos.cierre.abonos > 0 && <EstadoCierre cierre={datos.cierre} lineas={datos.lineas} />}
           </div>
 
           {verBitacora && <Bitacora eventos={datos?.eventos ?? []} onClose={() => setVerBitacora(false)} />}
@@ -916,5 +922,38 @@ function Salarios({
         </div>
       )}
     </Panel>
+  );
+}
+
+/** Verifica que lo abonado ya esté en Gastos y en el Cierre mensual, sin revisar los dos lados a mano. */
+function EstadoCierre({ cierre, lineas }: { cierre: CierrePlanilla; lineas: Linea[] }) {
+  const persona = new Map(lineas.flatMap((l) => l.abonos.map((a) => [a.id, l.staff_name] as const)));
+  const meses = mesesDelCierre(cierre.meses);
+  if (cierre.ok) {
+    return (
+      <p className="flex items-center gap-2 border-t border-border px-4 py-2.5 text-[13px] text-muted-foreground">
+        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+        <span>
+          {cierre.abonos === 1 ? "El abono ya está" : `Los ${cierre.abonos} abonos ya están`} en el Cierre mensual
+          {meses ? ` de ${meses}` : ""}: {formatoMonto(cierre.en_cierre, "CRC")} en Gastos → Planilla.
+        </span>
+      </p>
+    );
+  }
+  return (
+    <div className="border-t border-border px-4 py-2.5 text-[13px]">
+      <p className="flex items-center gap-2 font-medium text-amber-300">
+        <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+        {cierre.faltantes.length === 1 ? "1 abono no cuadra" : `${cierre.faltantes.length} abonos no cuadran`} con el Cierre mensual: abonado {formatoMonto(cierre.abonado, "CRC")}, en el cierre {formatoMonto(cierre.en_cierre, "CRC")}.
+      </p>
+      <ul className="mt-1 space-y-0.5 pl-6 text-muted-foreground">
+        {cierre.faltantes.map((f) => (
+          <li key={f.abono_id}>
+            {persona.get(f.abono_id) ?? `Abono ${f.abono_id}`} · {formatoMonto(f.esperado, "CRC")}: {textoMotivo(f.motivo)}
+            {f.en_gastos != null ? ` (${formatoMonto(f.en_gastos, "CRC")})` : ""}. Anula el abono y regístralo de nuevo.
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

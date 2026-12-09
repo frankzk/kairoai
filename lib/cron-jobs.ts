@@ -32,7 +32,8 @@ export interface CronJob {
 //   :04/:19/:34/:49 call-recordings · :01/:11/:21/:31/:41/:51 icomfly-whatsapp-ads (≤ 60 consultas
 //   a iComfly por tienda, consultas a la base por clave o índice) ·
 //   :14/:29/:44/:59 drop (≤ 10 páginas de Drop por tienda, upsert por clave) ·
-//   15:26 UTC (09:26 en CR y HN) boxful, una vez al día.
+//   15:26 UTC (09:26 en CR y HN) boxful, una vez al día ·
+//   12:37 UTC (06:37 en CR y HN) gastos-recurrentes, una vez al día.
 // Al agregar uno pesado, busca un minuto libre.
 export const CRON_JOBS: CronJob[] = [
   { name: "woo-status", label: "Estados de Kenku Italia", everyMinutes: 5, scheduler: "external" },
@@ -59,6 +60,9 @@ export const CRON_JOBS: CronJob[] = [
   // al día importa las que falten y cuadren. Sin las variables BOXFUL_HN_*
   // responde ok sin llamar a Boxful.
   { name: "boxful", label: "Liquidaciones de Boxful (Honduras)", everyMinutes: 1440 },
+  // Gastos recurrentes (09/12/2026, lib/gastos-recurrentes-db.ts): una vez al
+  // día crea el gasto del mes de cada plantilla a la que le llegó su día.
+  { name: "gastos-recurrentes", label: "Gastos recurrentes", everyMinutes: 1440 },
   // Shopify: apagados el 25/11/2026. Las 5 tiendas responden "Unavailable
   // Shop" desde el 04/11 y el respaldo ya estaba completo; seguian corriendo
   // (el respaldo cada 5 min) sin traer nada. Las rutas siguen para correrlas a

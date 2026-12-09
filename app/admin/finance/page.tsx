@@ -32,6 +32,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Database,
+  Lock,
   Download,
   FileSpreadsheet,
   History,
@@ -51,6 +52,7 @@ import {
 } from "lucide-react";
 import { normalizeSearchText } from "@/lib/order-matching";
 import { BOXFUL_ENV_PREFIX } from "@/lib/boxful";
+import GastosRecurrentes from "@/components/GastosRecurrentes";
 import {
   DIAS_ULTIMO_INTENTO,
   PLAZOS,
@@ -541,7 +543,7 @@ const EXPENSE_VIEW_CONFIG: Array<{
     tableTitle: "Planilla",
     buttonLabel: "Registrar Planilla",
     modalTitle: "Registrar Planilla",
-    emptyLabel: "No hay planilla registrada.",
+    emptyLabel: "No hay planilla registrada. Los abonos que registres en la pestaña Planilla aparecen aquí solos.",
     platformPlaceholder: "Persona",
     categoryPlaceholder: "Tipo de pago: fijo, comision, bono",
     descriptionPlaceholder: "Funcion / detalle",
@@ -1743,11 +1745,13 @@ function LegacyFinancePage() {
             {tab === "planilla" && verFinanzas && <PlanillaTab key={selectedStore.code} storeCode={selectedStore.code} />}
             {tab === "expenses" && (
               <ExpensesTab
+                storeCode={selectedStore.code}
                 expenses={expenses}
                 form={expenseForm}
                 setForm={setExpenseForm}
                 onSave={saveExpense}
                 onDelete={deleteExpense}
+                onIrAPlanilla={() => setTab("planilla")}
               />
             )}
             {tab === "monthly" && (
@@ -6415,7 +6419,13 @@ function ExpensesTab({
   setForm,
   onSave,
   onDelete,
+  storeCode,
+  onIrAPlanilla,
 }: {
+  /** Tienda elegida: sus gastos recurrentes (components/GastosRecurrentes.tsx). */
+  storeCode: string;
+  /** La planilla se registra solo en la pestaña Planilla (lib/planilla-cierre.ts). */
+  onIrAPlanilla: () => void;
   expenses: BusinessExpense[];
   form: typeof emptyExpense;
   setForm: (form: typeof emptyExpense) => void;
@@ -6609,10 +6619,17 @@ function ExpensesTab({
                 Personal
               </Button>
             )}
-            <Button type="button" onClick={() => openExpenseModal(activeType)} className="gap-2">
-              <Plus className="h-4 w-4" />
-              {activeView.buttonLabel}
-            </Button>
+            {activeType === "payroll" ? (
+              <Button type="button" onClick={onIrAPlanilla} className="gap-2">
+                <Wallet className="h-4 w-4" />
+                Registrar en Planilla
+              </Button>
+            ) : (
+              <Button type="button" onClick={() => openExpenseModal(activeType)} className="gap-2">
+                <Plus className="h-4 w-4" />
+                {activeView.buttonLabel}
+              </Button>
+            )}
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -6632,6 +6649,19 @@ function ExpensesTab({
               </button>
             ))}
           </div>
+          {activeType === "misc" && <GastosRecurrentes key={storeCode} storeCode={storeCode} />}
+          {activeType === "payroll" && (
+            <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2.5 text-[13px] text-muted-foreground">
+              <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <p>
+                La planilla se registra solo en la pestaña{" "}
+                <button type="button" onClick={onIrAPlanilla} className="font-medium text-primary hover:underline">
+                  Planilla
+                </button>
+                . Cada abono aparece aquí solo y entra al Cierre mensual. Un gasto que viene de un abono se corrige anulando el abono allá.
+              </p>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-medium text-muted-foreground">Filtros</span>
             <select
@@ -6761,6 +6791,17 @@ function ExpensesTab({
                       )}
                     </td>
                     <td className="px-3 py-2 text-right">
+                      {expense.from_payroll ? (
+                        <button
+                          type="button"
+                          onClick={onIrAPlanilla}
+                          className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-primary"
+                          title="Viene de un abono de planilla: se corrige anulando el abono en la pestaña Planilla"
+                        >
+                          <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                          Abono
+                        </button>
+                      ) : (
                       <div className="flex items-center justify-end gap-2">
                         <button
                           type="button"
@@ -6781,6 +6822,7 @@ function ExpensesTab({
                         <Trash2 className="h-4 w-4" />
                       </button>
                       </div>
+                      )}
                     </td>
                   </tr>
                 ))}

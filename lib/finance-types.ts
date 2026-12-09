@@ -50,6 +50,8 @@ export interface BusinessExpense {
   notes: string;
   created_at: string;
   updated_at: string;
+  /** Viene de un abono de planilla: solo lectura en Gastos (lo marca la API). */
+  from_payroll?: boolean;
 }
 
 export interface SettlementImport {
