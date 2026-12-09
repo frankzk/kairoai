@@ -196,6 +196,18 @@ export async function updateExpense(
   if (error) throw new Error(`updateExpense: ${error.message}`);
 }
 
+/** Tipo actual de un gasto de la tienda (null si no existe). */
+export async function getExpenseType(id: number, storeId = DEFAULT_FINANCE_STORE_ID): Promise<ExpenseType | null> {
+  const { data, error } = await getDB()
+    .from("business_expenses")
+    .select("type")
+    .eq("id", id)
+    .eq("store_id", storeId)
+    .maybeSingle();
+  if (error) throw new Error(`getExpenseType: ${error.message}`);
+  return ((data as { type?: ExpenseType } | null)?.type ?? null);
+}
+
 export async function deleteExpense(
   id: number,
   storeId = DEFAULT_FINANCE_STORE_ID

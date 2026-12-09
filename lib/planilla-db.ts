@@ -17,6 +17,7 @@ import {
   type AjusteTipo,
   type TotalesLinea,
 } from "./planilla";
+import { gastosDeAbonosVigentes, verificarCierre, type GastoParaCierre } from "./planilla-cierre";
 
 export class PlanillaError extends Error {
   constructor(message: string, readonly status = 400) {
@@ -203,7 +204,7 @@ export async function leerQuincena(storeId: number, periodKey: string) {
     .eq("period_key", periodKey)
     .maybeSingle();
   if (error) fail(error, "payroll_periods");
-  if (!periodo) return { periodo: null, lineas: [] as Linea[], eventos: [] as Evento[] };
+  if (!periodo) return { periodo: null, lineas: [] as Linea[], eventos: [] as Evento[], cierre: null };
   const p = periodo as Periodo;
   const { data: lineas, error: e1 } = await getDB().from("payroll_lines").select("*").eq("period_id", p.id).order("staff_name");
   if (e1) fail(e1, "payroll_lines");
@@ -253,7 +254,38 @@ export async function leerQuincena(storeId: number, periodKey: string) {
       cuenta_pago: String(s?.cuenta_pago ?? ""),
     };
   });
-  return { periodo: p, lineas: resultado, eventos: (eventos.data ?? []) as Evento[] };
+  const todosLosAbonos = resultado.flatMap((l) => l.abonos);
+  const idsGasto = gastosDeAbonosVigentes(todosLosAbonos);
+  let gastos: GastoParaCierre[] = [];
+  if (idsGasto.length) {
+    const { data: g, error: eg } = await getDB()
+      .from("business_expenses")
+      .select("id,amount,month")
+      .eq("store_id", storeId)
+      .in("id", idsGasto);
+    if (eg) fail(eg, "business_expenses");
+    gastos = ((g ?? []) as Array<Record<string, unknown>>).map((x) => ({ id: n(x.id), amount: n(x.amount), month: String(x.month ?? "") }));
+  }
+  const cierre = verificarCierre(todosLosAbonos, gastos);
+  return { periodo: p, lineas: resultado, eventos: (eventos.data ?? []) as Evento[], cierre };
+}
+
+/**
+ * De estos gastos, cuáles vienen de un abono de planilla (vigente o anulado):
+ * no se editan ni se borran desde Gastos, se corrigen en Planilla.
+ */
+export async function gastosQueVienenDeAbonos(expenseIds: number[]): Promise<Set<number>> {
+  const ids = Array.from(new Set(expenseIds.filter((id) => Number.isFinite(id) && id > 0)));
+  const vinculados = new Set<number>();
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data, error } = await getDB().from("payroll_payments").select("expense_id").in("expense_id", ids.slice(i, i + 200));
+    if (error) {
+      if (isMissing(error)) return vinculados;
+      fail(error, "payroll_payments");
+    }
+    for (const r of (data ?? []) as Array<{ expense_id: unknown }>) vinculados.add(n(r.expense_id));
+  }
+  return vinculados;
 }
 
 /** Crea la quincena con todo el personal activo y su salario base de hoy. */
