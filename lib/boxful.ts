@@ -1,5 +1,5 @@
-// Boxful (Honduras): lectura de liquidaciones con la cuenta de la tienda
-// (06/12/2026). Boxful no publica una API para esto: se usa la misma que su
+// Boxful (Honduras y Costa Rica): lectura de liquidaciones con la cuenta de
+// cada tienda (06/12/2026; Costa Rica desde el 09/12/2026). Boxful no publica una API para esto: se usa la misma que su
 // página (app.goboxful.com), visto en sus scripts públicos:
 //
 //   POST https://api-web.goboxful.com/auth/client  { email, password }
@@ -19,6 +19,7 @@ const TIMEOUT_MS = 25_000;
 
 /** Tiendas con cuenta de Boxful y el prefijo de sus variables. */
 export const BOXFUL_ENV_PREFIX: Partial<Record<FinanceStoreCode, string>> = {
+  "mireva-cr": "BOXFUL_CR",
   "mireva-hn": "BOXFUL_HN",
 };
 

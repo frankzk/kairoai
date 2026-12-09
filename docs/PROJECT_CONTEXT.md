@@ -1920,3 +1920,8 @@ El botón de descarga del Excel no consulta nada más: arma el archivo con esa l
 - `STORE_DAILY_GOALS` en `lib/marketing-targets.ts`: El Salvador 30 pedidos reales y USD 150 por día. Las demás tiendas siguen con `MARKETING_TARGETS` (200 y USD 1 700).
 - `targetsForStore(store)` / `targetsWithCpa(cpa, store)`; `MarketingGoalProvider` recibe `store`. Lo usan el Resumen (meta del período y ritmo de hoy), el simulador del camino a la meta, "Stock sin publicidad" y el conector MCP.
 - Pruebas: tests/marketing-store-goals.test.ts.
+
+## Boxful de Costa Rica (09/12/2026)
+
+- `BOXFUL_ENV_PREFIX` incluye `"mireva-cr": "BOXFUL_CR"`: el cron diario y el botón "Traer de Boxful" de Liquidaciones también leen Costa Rica cuando existen `BOXFUL_CR_EMAIL` y `BOXFUL_CR_PASSWORD` (Vercel, Production, Sensitive). Sin ellas, el botón dice qué variables faltan.
+- Resguardo: una liquidación con 3 o más envíos y ninguno que cruce con un pedido de la tienda queda como `otra_tienda` y no se importa (p. ej. si BOXFUL_CR usara la cuenta de Honduras).

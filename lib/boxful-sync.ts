@@ -8,7 +8,7 @@
 // sus guías ya está en otra liquidación. Solo se importa la que cuadra
 // (lib/boxful-settlements.ts, cuadreDe).
 import { getDB } from "./db";
-import { BoxfulApiError, boxfulConfig, boxfulLogin, boxfulSettlements } from "./boxful";
+import { BoxfulApiError, boxfulConfig, boxfulLogin, boxfulSettlements, faltanEnvBoxful } from "./boxful";
 import {
   compararConExcel,
   cuadreDe,
@@ -21,6 +21,7 @@ import {
 import { importSettlement } from "./settlement-import";
 import { listSettlementImports, listSettlementRows } from "./finance";
 import { loadOrdersForMatching, type MatchableShopifyOrder } from "./finance-matching";
+import { buildShopifyMatchIndex, findOrderForSettlementRow } from "./order-matching";
 import type { FinanceStoreConfig } from "./stores";
 
 export const BOXFUL_SYNC_DAYS = 45;
@@ -37,7 +38,21 @@ export function tramos(desde: Date, hasta: Date, dias = BOXFUL_WINDOW_DAYS): Arr
   return out;
 }
 
-export type EstadoLiquidacion = "ya_estaba" | "importada" | "por_importar" | "no_cuadra" | "error" | "sin_tiempo";
+export type EstadoLiquidacion =
+  | "ya_estaba"
+  | "importada"
+  | "por_importar"
+  | "no_cuadra"
+  | "otra_tienda"
+  | "error"
+  | "sin_tiempo";
+
+/**
+ * Con al menos tantos envíos y ninguno que cruce con un pedido de la tienda,
+ * la liquidación no es de esta tienda (09/12/2026): p. ej. BOXFUL_CR con el
+ * mismo correo que Honduras traería las liquidaciones de Honduras a Costa Rica.
+ */
+export const MIN_ENVIOS_OTRA_TIENDA = 3;
 
 export interface LiquidacionBoxful {
   confirmacion: string;
@@ -104,7 +119,16 @@ export async function syncBoxfulSettlements(
     tramosPendientes: 0,
   };
   const cfg = boxfulConfig(store.code);
-  if (!cfg) return { ...base, ok: false, error: "Faltan las variables de Boxful de la tienda" };
+  if (!cfg) {
+    const faltan = faltanEnvBoxful(store.code);
+    return {
+      ...base,
+      ok: false,
+      error: faltan.length
+        ? `Faltan las variables de Boxful de la tienda en Vercel: ${faltan.join(", ")}.`
+        : "Faltan las variables de Boxful de la tienda",
+    };
+  }
   let token: string;
   try {
     token = (await boxfulLogin(cfg, opts.fetcher)).token;
@@ -115,6 +139,7 @@ export async function syncBoxfulSettlements(
   const imports = await listSettlementImports(store.id);
   // Los pedidos para el cruce se leen una vez, solo si hay algo que importar.
   let orders: MatchableShopifyOrder[] | null = null;
+  let index: Map<string, MatchableShopifyOrder> | null = null;
   const out: LiquidacionBoxful[] = [];
   const vistas = new Set<string>();
   let importadas = 0;
@@ -180,6 +205,16 @@ export async function syncBoxfulSettlements(
       }
       try {
         orders ??= await loadOrdersForMatching(null, store.id, { includeFreshShopify: false, fallbackToShopify: false });
+        // Sin pedidos cargados no se puede saber: se importa como siempre.
+        if (orders.length && filas.length >= MIN_ENVIOS_OTRA_TIENDA) {
+          index ??= buildShopifyMatchIndex(orders);
+          const cruzan = filas.filter((f) => findOrderForSettlementRow(f, index!)).length;
+          if (cruzan === 0) {
+            item.estado = "otra_tienda";
+            item.detalle = `Ninguno de sus ${envios} envíos es un pedido de esta tienda: no se importó. ¿La cuenta de Boxful es de otro país?`;
+            continue;
+          }
+        }
         const { settlementImport, matchedRows } = await importSettlement(store.id, {
           fileName: nombreDeLiquidacion(s),
           periodStart: null,

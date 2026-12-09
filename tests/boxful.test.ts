@@ -17,9 +17,17 @@ import {
 const env = { BOXFUL_HN_EMAIL: " equipo@ejemplo.com ", BOXFUL_HN_PASSWORD: "x" };
 
 describe("variables de Boxful", () => {
-  it("solo Honduras, con correo y contraseña", () => {
+  it("Honduras y Costa Rica, cada una con sus variables; El Salvador no", () => {
     expect(boxfulConfig("mireva-hn", env)).toEqual({ email: "equipo@ejemplo.com", password: "x" });
+    // Costa Rica nunca usa las de Honduras.
     expect(boxfulConfig("mireva-cr", env)).toBeNull();
+    expect(boxfulConfig("mireva-cr", { BOXFUL_CR_EMAIL: "cr@ejemplo.com", BOXFUL_CR_PASSWORD: "y" })).toEqual({
+      email: "cr@ejemplo.com",
+      password: "y",
+    });
+    expect(faltanEnvBoxful("mireva-cr", env)).toEqual(["BOXFUL_CR_EMAIL", "BOXFUL_CR_PASSWORD"]);
+    expect(boxfulConfig("mireva-sv", env)).toBeNull();
+    expect(faltanEnvBoxful("mireva-sv", env)).toEqual([]);
     expect(boxfulConfig("mireva-hn", {})).toBeNull();
     expect(faltanEnvBoxful("mireva-hn", { BOXFUL_HN_EMAIL: "a@b.c" })).toEqual(["BOXFUL_HN_PASSWORD"]);
   });

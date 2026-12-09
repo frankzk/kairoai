@@ -143,9 +143,28 @@ describe("traer liquidaciones de Boxful", () => {
     expect(importSettlement).not.toHaveBeenCalled();
   });
 
+  it("si ningún envío es un pedido de la tienda, no la importa (cuenta de otro país)", async () => {
+    // Pedidos de Costa Rica que no tienen nada que ver con las guías FD de Honduras.
+    loadOrdersForMatching.mockResolvedValueOnce([
+      { id: 1, name: "#MIR1001", order_number: 1001, tracking_number: "CR0000000001" },
+    ] as never);
+    const out = await syncBoxfulSettlements(
+      { id: 1, code: "mireva-hn", timezone: "America/Costa_Rica" },
+      { fetcher: boxful([liq("777-666", "2026-12-04", ["FD7", "FD8", "FD9"])]) },
+    );
+    expect(out.importadas).toBe(0);
+    expect(out.liquidaciones[0]).toMatchObject({ estado: "otra_tienda" });
+    expect(out.liquidaciones[0].detalle).toMatch(/Ninguno de sus 3 envíos es un pedido de esta tienda/);
+    expect(importSettlement).not.toHaveBeenCalled();
+  });
+
   it("sin variables o con Boxful caído, no importa y lo dice", async () => {
     delete process.env.BOXFUL_HN_PASSWORD;
-    expect(await syncBoxfulSettlements(STORE, { fetcher: boxful([]) })).toMatchObject({ ok: false, importadas: 0 });
+    expect(await syncBoxfulSettlements(STORE, { fetcher: boxful([]) })).toMatchObject({
+      ok: false,
+      importadas: 0,
+      error: "Faltan las variables de Boxful de la tienda en Vercel: BOXFUL_HN_PASSWORD.",
+    });
     process.env.BOXFUL_HN_PASSWORD = "x";
     const caido = (async () => new Response("", { status: 503 })) as unknown as typeof fetch;
     const out = await syncBoxfulSettlements(STORE, { fetcher: caido });
