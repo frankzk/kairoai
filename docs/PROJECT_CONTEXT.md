@@ -1925,3 +1925,8 @@ El botón de descarga del Excel no consulta nada más: arma el archivo con esa l
 
 - `BOXFUL_ENV_PREFIX` incluye `"mireva-cr": "BOXFUL_CR"`: el cron diario y el botón "Traer de Boxful" de Liquidaciones también leen Costa Rica cuando existen `BOXFUL_CR_EMAIL` y `BOXFUL_CR_PASSWORD` (Vercel, Production, Sensitive). Sin ellas, el botón dice qué variables faltan.
 - Resguardo: una liquidación con 3 o más envíos y ninguno que cruce con un pedido de la tienda queda como `otra_tienda` y no se importa (p. ej. si BOXFUL_CR usara la cuenta de Honduras).
+
+## Liquidaciones: sin duplicados y sin reconstruir al subir (09/12/2026)
+
+- `lib/settlement-duplicates.ts` + `importSettlement`: no entra una liquidación con el mismo nombre de archivo (sin extensión ni " (n)", sin mayúsculas) ni una con la mitad o más de sus guías ya liquidadas en la tienda. La subida responde 409 con el motivo; el jalado de Boxful la marca "ya estaba". Caso: «Liquidación E6354D.xlsx» (CR) quedó dos veces.
+- Subir, borrar, corregir el corte, vincular filas, el cobro y "Traer de Boxful" ya no reconstruyen el dataset en la misma petición (más de 60 s en CR → FUNCTION_INVOCATION_TIMEOUT aunque se guardaba): `marcarDatasetPendiente` y el cron finance-pendientes (cada 3 min) lo hace.

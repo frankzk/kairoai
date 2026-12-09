@@ -19,7 +19,7 @@ import {
   uploadReceipt,
 } from "@/lib/settlement-receipt-db";
 import { checkReceipt } from "@/lib/settlement-receipt";
-import { refreshFinanceDatasetCache } from "@/app/api/finance/_shared/orders-dataset";
+import { marcarDatasetPendiente } from "@/app/api/finance/_shared/orders-dataset";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -140,7 +140,7 @@ export async function POST(req: NextRequest) {
       referenceRate: updated.reference_rate,
     });
 
-    await refreshFinanceDatasetCache(store).catch((cacheErr) =>
+    await marcarDatasetPendiente(store).catch((cacheErr) =>
       console.warn("[settlements/receipt cache]", cacheErr)
     );
     return NextResponse.json({ ok: true, import: updated, check });
@@ -162,7 +162,7 @@ export async function DELETE(req: NextRequest) {
     if (!updated) {
       return NextResponse.json({ error: "Liquidacion no encontrada" }, { status: 404 });
     }
-    await refreshFinanceDatasetCache(store).catch((cacheErr) =>
+    await marcarDatasetPendiente(store).catch((cacheErr) =>
       console.warn("[settlements/receipt DELETE cache]", cacheErr)
     );
     return NextResponse.json({ ok: true, import: updated });

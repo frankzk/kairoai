@@ -19,6 +19,7 @@ import {
   type BoxfulSettlement,
 } from "./boxful-settlements";
 import { importSettlement } from "./settlement-import";
+import { LiquidacionDuplicadaError } from "./settlement-duplicates";
 import { listSettlementImports, listSettlementRows } from "./finance";
 import { loadOrdersForMatching, type MatchableShopifyOrder } from "./finance-matching";
 import { buildShopifyMatchIndex, findOrderForSettlementRow } from "./order-matching";
@@ -231,7 +232,9 @@ export async function syncBoxfulSettlements(
         imports.push(settlementImport);
         for (const f of filas) ya.add(f.guide_number.toUpperCase());
       } catch (e) {
-        item.estado = "error";
+        // El control de duplicados del guardado (lib/settlement-duplicates.ts)
+        // la encontró ya en Kairo: no es un error.
+        item.estado = e instanceof LiquidacionDuplicadaError ? "ya_estaba" : "error";
         item.detalle = e instanceof Error ? e.message.slice(0, 200) : "No se pudo guardar";
       }
     }

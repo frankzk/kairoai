@@ -12,9 +12,10 @@ import {
 } from "@/lib/finance";
 import { toFriendlyErrorMessage } from "@/lib/api-errors";
 import { importSettlement, mapSettlementStatus, type ParsedSettlementRow } from "@/lib/settlement-import";
+import { LiquidacionDuplicadaError } from "@/lib/settlement-duplicates";
 import { columnasDeDineroFaltantes, montoDeCelda as money, montosDeFilaLiquidacion } from "@/lib/settlement-columns";
 import { getRequiredStoreConfig, getRequiredStoreFromSearchParams } from "@/lib/stores";
-import { refreshFinanceDatasetCache } from "@/app/api/finance/_shared/orders-dataset";
+import { marcarDatasetPendiente } from "@/app/api/finance/_shared/orders-dataset";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -80,9 +81,9 @@ export async function POST(req: NextRequest) {
       totalToLiquidate: consolidated.total_to_liquidate,
     });
 
-    // El import muto settlement_rows: refresca la cache durable del dataset.
+    // El import muto settlement_rows: la tienda queda pendiente de reconstruir (cron finance-pendientes).
     // Defensivo: nunca debe romper el import si la cache falla.
-    await refreshFinanceDatasetCache(store).catch((cacheErr) =>
+    await marcarDatasetPendiente(store).catch((cacheErr) =>
       console.warn("[finance/settlements POST cache]", cacheErr)
     );
 
@@ -93,6 +94,9 @@ export async function POST(req: NextRequest) {
       status_summary: statusSummary,
     });
   } catch (err) {
+    if (err instanceof LiquidacionDuplicadaError) {
+      return NextResponse.json({ error: err.message, duplicada: true }, { status: 409 });
+    }
     const message = toFriendlyErrorMessage(err, "Error al importar liquidacion");
     console.error("[finance/settlements POST]", message);
     return NextResponse.json({ error: message }, { status: 500 });
@@ -107,7 +111,7 @@ export async function DELETE(req: NextRequest) {
 
   try {
     await deleteSettlementImport(id, store.id);
-    await refreshFinanceDatasetCache(store).catch((cacheErr) =>
+    await marcarDatasetPendiente(store).catch((cacheErr) =>
       console.warn("[finance/settlements DELETE cache]", cacheErr)
     );
     return NextResponse.json({ ok: true });
@@ -139,7 +143,7 @@ export async function PATCH(req: NextRequest) {
     try {
       const updated = await updateSettlementImportCutoff(importId, store.id, periodEnd);
       if (!updated) return NextResponse.json({ error: "Liquidación no encontrada" }, { status: 404 });
-      await refreshFinanceDatasetCache(store).catch((cacheErr) =>
+      await marcarDatasetPendiente(store).catch((cacheErr) =>
         console.warn("[finance/settlements PATCH cache]", cacheErr)
       );
       return NextResponse.json({ ok: true, import: updated });
@@ -160,7 +164,7 @@ export async function PATCH(req: NextRequest) {
       });
       if (!row) return NextResponse.json({ error: "Fila de liquidacion no encontrada" }, { status: 404 });
       await recomputeSettlementImportCounts(row.import_id, store.id);
-      await refreshFinanceDatasetCache(store).catch((cacheErr) =>
+      await marcarDatasetPendiente(store).catch((cacheErr) =>
         console.warn("[finance/settlements PATCH cache]", cacheErr)
       );
       return NextResponse.json({ ok: true, row });
@@ -181,7 +185,7 @@ export async function PATCH(req: NextRequest) {
     });
     if (!row) return NextResponse.json({ error: "Fila de liquidacion no encontrada" }, { status: 404 });
     await recomputeSettlementImportCounts(row.import_id, store.id);
-    await refreshFinanceDatasetCache(store).catch((cacheErr) =>
+    await marcarDatasetPendiente(store).catch((cacheErr) =>
       console.warn("[finance/settlements PATCH cache]", cacheErr)
     );
     return NextResponse.json({ ok: true, row });

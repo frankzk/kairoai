@@ -80,6 +80,16 @@ describe("turno de reconstrucción del dataset", () => {
     expect(estado.ocupadoHasta).toBe(0); // soltado al terminar
   });
 
+  // 09/12/2026: subir una liquidación de Costa Rica respondía
+  // FUNCTION_INVOCATION_TIMEOUT porque reconstruía ahí mismo (más de 60 s).
+  it("las acciones de la pantalla solo dejan la tienda pendiente, sin leer nada", async () => {
+    const { marcarDatasetPendiente } = await import("../app/api/finance/_shared/orders-dataset");
+    await marcarDatasetPendiente(CR);
+    expect(estado.pendientes.has(1)).toBe(true);
+    expect(estado.lecturas).toBe(0);
+    expect(estado.ocupadoHasta).toBe(0);
+  });
+
   it("con el turno ocupado no toca las tablas del dataset", async () => {
     const { refreshFinanceDatasetCache, EN_COLA } = await import("../app/api/finance/_shared/orders-dataset");
     estado.ocupadoHasta = Date.now() + 60_000;
