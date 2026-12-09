@@ -51,6 +51,7 @@ import {
 } from "lucide-react";
 import { normalizeSearchText } from "@/lib/order-matching";
 import { BOXFUL_ENV_PREFIX } from "@/lib/boxful";
+import GastosRecurrentes from "@/components/GastosRecurrentes";
 import {
   DIAS_ULTIMO_INTENTO,
   PLAZOS,
@@ -1743,6 +1744,7 @@ function LegacyFinancePage() {
             {tab === "planilla" && verFinanzas && <PlanillaTab key={selectedStore.code} storeCode={selectedStore.code} />}
             {tab === "expenses" && (
               <ExpensesTab
+                storeCode={selectedStore.code}
                 expenses={expenses}
                 form={expenseForm}
                 setForm={setExpenseForm}
@@ -6415,7 +6417,10 @@ function ExpensesTab({
   setForm,
   onSave,
   onDelete,
+  storeCode,
 }: {
+  /** Tienda elegida: sus gastos recurrentes (components/GastosRecurrentes.tsx). */
+  storeCode: string;
   expenses: BusinessExpense[];
   form: typeof emptyExpense;
   setForm: (form: typeof emptyExpense) => void;
@@ -6632,6 +6637,7 @@ function ExpensesTab({
               </button>
             ))}
           </div>
+          {activeType === "misc" && <GastosRecurrentes key={storeCode} storeCode={storeCode} />}
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-medium text-muted-foreground">Filtros</span>
             <select

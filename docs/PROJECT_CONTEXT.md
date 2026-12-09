@@ -1935,3 +1935,10 @@ El botón de descarga del Excel no consulta nada más: arma el archivo con esa l
 
 - Migración `20261209120000_payroll_staff_fecha_salida.sql` (columna `payroll_staff.fecha_salida`). Sin ella, Kairo funciona como antes y "Dar de baja" avisa que falta.
 - "Personal y salarios" → **Dar de baja** con el último día de trabajo: `active=false` y `fecha_salida`. `crearQuincena` incluye a una persona solo si `entraEnQuincena` (activa, o con salida en o después del inicio de la quincena). De las quincenas abiertas que empiezan después de la salida se la quita si no tiene abonos. **Reactivar** lo deshace.
+
+## Gastos recurrentes (09/12/2026)
+
+- Migración `20261209130000_recurring_expenses.sql` (tabla `recurring_expenses`, una plantilla por cobro fijo). Sin ella, el panel avisa que falta y el cron no hace nada.
+- Gestión › Gastos › Varios › **Gastos recurrentes** (`components/GastosRecurrentes.tsx`, `/api/finance/gastos-recurrentes`): proveedor, categoría, monto, moneda, día del cobro (31 = último día) y tipo de cambio. Pausar, reanudar, borrar (los gastos ya creados se quedan).
+- Cron diario `gastos-recurrentes` (12:37 UTC, `lib/gastos-recurrentes-db.ts`): crea el gasto del mes en `business_expenses` el día del cobro, en la moneda de la TIENDA (CRC, HNL, USD), con la nota "Monto original / Tipo de cambio / gasto recurrente #id". USD→CRC sin tasa usa Hacienda del día; otra conversión sin tasa no se crea y se reporta. Solo el mes en curso, una vez (marca `last_month` antes de insertar).
+- Ojo: el formulario manual de Gastos convierte siempre "a colones"; los gastos en USD de Honduras quedaron con tasas equivocadas (7.84 ene–jun; 443–453 jul–sep).
