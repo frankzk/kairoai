@@ -4,8 +4,11 @@
 // mismo cruce con los pedidos, mismo control de archivos, mismo resumen.
 import { buildShopifyMatchIndex, findOrderForSettlementRow } from "./order-matching";
 import { loadOrdersForMatching, type MatchableShopifyOrder as ShopifySettlementOrder } from "./finance-matching";
+import { getDB } from "./db";
+import { LiquidacionDuplicadaError, motivoDeDuplicado } from "./settlement-duplicates";
 import {
   createSettlementImport,
+  listSettlementImports,
   deleteSettlementImport,
   insertSettlementRows,
   upsertBoxfulFileControl,
@@ -68,6 +71,17 @@ export async function importSettlement(
 }> {
   const { fileName, periodStart, periodEnd, periodLabel } = input;
   const settlementRows = input.rows;
+  // Una liquidación que ya está no entra dos veces (lib/settlement-duplicates.ts).
+  const [existentes, guiasEnKairo] = await Promise.all([
+    listSettlementImports(storeId),
+    guiasYaLiquidadas(storeId, settlementRows.map((r) => r.guide_number)),
+  ]);
+  const duplicado = motivoDeDuplicado(
+    { fileName, guias: settlementRows.map((r) => r.guide_number) },
+    existentes,
+    guiasEnKairo,
+  );
+  if (duplicado) throw new LiquidacionDuplicadaError(duplicado);
   const consolidated = { total_collected: input.totalCollected, total_to_liquidate: input.totalToLiquidate };
   const store = { id: storeId };
   const shopifyOrders =
@@ -152,6 +166,23 @@ export async function importSettlement(
     }
 
   return { settlementImport, matchedRows, statusSummary };
+}
+
+/** Guías (en mayúsculas) de la tienda que ya están en una liquidación → id de esa liquidación. */
+async function guiasYaLiquidadas(storeId: number, guias: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  const unicas = Array.from(new Set(guias.map((g) => String(g ?? "").trim()).filter(Boolean)));
+  for (let i = 0; i < unicas.length; i += 200) {
+    const { data, error } = await getDB()
+      .from("settlement_rows")
+      .select("guide_number,import_id")
+      .eq("store_id", storeId)
+      .in("guide_number", unicas.slice(i, i + 200));
+    if (error) throw new Error(`guiasYaLiquidadas: ${error.message}`);
+    for (const row of (data ?? []) as Array<{ guide_number: string | null; import_id: number }>)
+      if (row.guide_number) out.set(row.guide_number.toUpperCase(), row.import_id);
+  }
+  return out;
 }
 
 export function mapSettlementStatus(status: string): InternalOrderStatus {

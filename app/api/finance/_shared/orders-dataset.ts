@@ -745,6 +745,24 @@ export async function refreshFinanceDatasetCache(
   }
 }
 
+/**
+ * Deja la tienda pendiente de reconstruir y vuelve enseguida (09/12/2026): el
+ * cron finance-pendientes (cada 3 min) la reconstruye. Para las acciones de la
+ * pantalla (subir o borrar una liquidación, corregir el corte, vincular una
+ * fila, el cobro): reconstruir ahí mismo tarda más de 60 s en Costa Rica
+ * (30 000+ pedidos) y la subida respondía FUNCTION_INVOCATION_TIMEOUT aunque
+ * la liquidación ya estaba guardada. Las listas de liquidaciones se leen
+ * directo de la base y ya muestran el cambio; los totales, en unos minutos.
+ */
+export async function marcarDatasetPendiente(store: FinanceStorePublic): Promise<void> {
+  const { error } = await withTimeout(
+    getDB().rpc("finance_dataset_marcar_pendiente", { p_store: store.id }),
+    L2_WRITE_TIMEOUT_MS,
+    `orders-dataset marcar pendiente ${store.code}`
+  );
+  if (error) throw new Error(error.message);
+}
+
 /** Las tiendas que quedaron pendientes, para el cron finance-pendientes. */
 export async function tiendasConDatasetPendiente(): Promise<number[]> {
   const { data, error } = await getDB()

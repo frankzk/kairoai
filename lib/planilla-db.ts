@@ -6,6 +6,7 @@
 // queda en la bitacora). Los abonos no se borran: se anulan con motivo.
 import { getDB } from "./db";
 import {
+  entraEnQuincena,
   esAjusteTipo,
   etiquetaAjuste,
   montoEnColones,
@@ -109,6 +110,8 @@ export interface PersonaPlanilla {
   moneda: string;
   metodo_pago: string;
   cuenta_pago: string;
+  /** "YYYY-MM-DD" o null. Sin la migración 20261209120000, siempre null. */
+  fecha_salida: string | null;
 }
 
 const n = (v: unknown) => {
@@ -121,11 +124,21 @@ async function evento(periodId: number, lineId: number | null, action: string, d
   if (error) fail(error, "payroll_events");
 }
 
+const COLUMNAS_PERSONA = "id,name,role,active,salario_quincenal,moneda,metodo_pago,cuenta_pago";
+
 export async function listarPersonas(): Promise<PersonaPlanilla[]> {
-  const { data, error } = await getDB()
+  const conSalida = await getDB()
     .from("payroll_staff")
-    .select("id,name,role,active,salario_quincenal,moneda,metodo_pago,cuenta_pago")
+    .select(`${COLUMNAS_PERSONA},fecha_salida`)
     .order("name");
+  let data = conSalida.data as Record<string, unknown>[] | null;
+  let error = conSalida.error;
+  // Sin la migración 20261209120000 la columna no existe: se lee como antes.
+  if (error && /fecha_salida/.test(error.message ?? "")) {
+    const antes = await getDB().from("payroll_staff").select(COLUMNAS_PERSONA).order("name");
+    data = antes.data as Record<string, unknown>[] | null;
+    error = antes.error;
+  }
   if (error) fail(error, "payroll_staff");
   return ((data ?? []) as Record<string, unknown>[]).map((r) => ({
     id: n(r.id),
@@ -136,6 +149,7 @@ export async function listarPersonas(): Promise<PersonaPlanilla[]> {
     moneda: String(r.moneda ?? "PEN"),
     metodo_pago: String(r.metodo_pago ?? ""),
     cuenta_pago: String(r.cuenta_pago ?? ""),
+    fecha_salida: r.fecha_salida ? String(r.fecha_salida).slice(0, 10) : null,
   }));
 }
 
@@ -256,7 +270,8 @@ export async function crearQuincena(storeId: number, periodKey: string, actor: s
     fail(error, "crearQuincena");
   }
   const p = periodo as Periodo;
-  const personas = (await listarPersonas()).filter((x) => x.active);
+  // Quien ya se fue entra solo hasta la quincena de su último sueldo.
+  const personas = (await listarPersonas()).filter((x) => entraEnQuincena(x, q.startsOn));
   if (personas.length) {
     const { error: e2 } = await getDB().from("payroll_lines").insert(
       personas.map((x) => ({ period_id: p.id, staff_id: x.id, staff_name: x.name, staff_role: x.role, base: x.salario_quincenal, moneda: x.moneda }))
@@ -264,6 +279,59 @@ export async function crearQuincena(storeId: number, periodKey: string, actor: s
     if (e2) fail(e2, "crearQuincena lineas");
   }
   await evento(p.id, null, "quincena_creada", { quincena: nombreQuincena(periodKey), personas: personas.length }, actor);
+}
+
+/**
+ * Da de baja a una persona con su fecha de salida (09/12/2026): deja de estar
+ * activa (no sale en Leads ni en los selectores) y ya no entra en las
+ * quincenas que empiezan después. De las quincenas abiertas que empiezan
+ * después de su salida se la quita si no tiene abonos; las cerradas y las que
+ * tienen abonos quedan como están. Devuelve en cuántas quedó y en cuántas no.
+ */
+export async function darDeBaja(
+  storeId: number,
+  staffId: number,
+  fechaSalida: string,
+  actor: string,
+): Promise<{ quitadaDe: string[]; seQuedaEn: string[] }> {
+  const { error } = await getDB()
+    .from("payroll_staff")
+    .update({ active: false, fecha_salida: fechaSalida, updated_at: new Date().toISOString() })
+    .eq("id", staffId);
+  if (error) {
+    if (/fecha_salida/.test(error.message ?? ""))
+      throw new PlanillaError("Falta aplicar la migración 20261209120000_payroll_staff_fecha_salida.sql en Supabase.", 503);
+    fail(error, "darDeBaja");
+  }
+  const { data: lineas, error: e2 } = await getDB()
+    .from("payroll_lines")
+    .select("id,period_id,payroll_periods!inner(id,store_id,status,period_key,starts_on)")
+    .eq("staff_id", staffId)
+    .eq("payroll_periods.store_id", storeId)
+    .eq("payroll_periods.status", "abierta")
+    .gt("payroll_periods.starts_on", fechaSalida);
+  if (e2) fail(e2, "darDeBaja lineas");
+  const quitadaDe: string[] = [];
+  const seQuedaEn: string[] = [];
+  for (const l of (lineas ?? []) as unknown as Array<{ id: number; payroll_periods: { period_key: string } }>) {
+    const nombre = nombreQuincena(l.payroll_periods.period_key);
+    try {
+      await quitarPersona(storeId, n(l.id), actor);
+      quitadaDe.push(nombre);
+    } catch {
+      seQuedaEn.push(nombre);
+    }
+  }
+  return { quitadaDe, seQuedaEn };
+}
+
+/** Deshace la baja: vuelve a estar activa y sin fecha de salida. */
+export async function reactivarPersona(staffId: number): Promise<void> {
+  const { error } = await getDB()
+    .from("payroll_staff")
+    .update({ active: true, fecha_salida: null, updated_at: new Date().toISOString() })
+    .eq("id", staffId);
+  if (error) fail(error, "reactivarPersona");
 }
 
 export async function agregarPersona(storeId: number, periodId: number, staffId: number, actor: string): Promise<void> {

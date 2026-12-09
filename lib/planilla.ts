@@ -56,6 +56,17 @@ export function esQuincena(value: unknown): value is string {
   return typeof value === "string" && quincenaDe(value) != null;
 }
 
+/**
+ * ¿La persona entra en la quincena que empieza `startsOn`? (09/12/2026)
+ * Con fecha de salida: solo las quincenas que empiezan en o antes de ese día
+ * (la de su último sueldo incluida). Sin fecha: si está activa.
+ */
+export function entraEnQuincena(persona: { active: boolean; fecha_salida?: string | null }, startsOn: string): boolean {
+  const salida = persona.fecha_salida ? String(persona.fecha_salida).slice(0, 10) : "";
+  if (salida) return startsOn <= salida;
+  return persona.active;
+}
+
 /** Quincena de una fecha YYYY-MM-DD. */
 export function quincenaDeFecha(date: string): string {
   const [y, m, d] = date.slice(0, 10).split("-");

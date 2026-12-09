@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { BOXFUL_ENV_PREFIX } from "@/lib/boxful";
 import { BOXFUL_DESDE_MINIMO, syncBoxfulSettlements } from "@/lib/boxful-sync";
 import { getRequiredStoreFromSearchParams } from "@/lib/stores";
-import { refreshFinanceDatasetCache } from "@/app/api/finance/_shared/orders-dataset";
+import { marcarDatasetPendiente } from "@/app/api/finance/_shared/orders-dataset";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,6 +25,6 @@ export async function POST(req: NextRequest) {
     desde: desde && desde < new Date().toISOString().slice(0, 10) ? desde : undefined,
   });
   if (summary.importadas > 0)
-    await refreshFinanceDatasetCache(store).catch((e) => console.warn("[finance/boxful-sync cache]", e instanceof Error ? e.name : e));
+    await marcarDatasetPendiente(store).catch((e) => console.warn("[finance/boxful-sync cache]", e instanceof Error ? e.name : e));
   return NextResponse.json(summary, { status: summary.ok ? 200 : 502 });
 }
