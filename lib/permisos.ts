@@ -214,6 +214,9 @@ export const REGLAS: Regla[] = [
   { ruta: "/api/retell/llm", exige: PUB },
   { ruta: "/api/retell/webhook", exige: PUB },
   { ruta: "/api/zadarma/webhook", exige: PUB },
+  // Avisos de iComfly (mensaje recibido): firmados con HMAC y la clave de la
+  // tienda (ICOMFLY_WEBHOOK_SECRET_*): los verifica la ruta (lib/icomfly-webhook.ts).
+  { ruta: "/api/icomfly/webhook", exige: PUB },
   // Firmado con Ed25519 (TELNYX_PUBLIC_KEY): lo verifica la ruta.
   { ruta: "/api/telnyx/webhook", exige: PUB },
   // Conector MCP de solo lectura: se protege con su propia clave (KAIRO_MCP_TOKEN, lib/kairo-mcp.ts).

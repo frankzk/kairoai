@@ -3,6 +3,7 @@
 // que el resto de APIs del repo; no hay RLS todavia.
 
 import { getDB } from "./db";
+import { actividadDesde, MAX_CAMBIOS } from "./leads-cambios";
 import { autorDeGestion } from "./identidad";
 import { PURCHASE_PROOF_STATUSES, statusBoardStage, statusCategory, statusesForBoard, type BoardStage } from "./leads-classify";
 import { elegirPedidosParecidos, type CandidatoPedido } from "./leads-pedido-parecido";
@@ -186,6 +187,44 @@ export async function loadLeadSnapshots(storeId: number): Promise<Map<string, Le
 }
 
 /**
+ * Estado de estos telefonos para la pasada rapida: el snapshot (las 4 leyes) y
+ * la fila tal como esta, para no reescribir lo que no cambio
+ * (lib/leads-sin-cambios.ts).
+ */
+export async function loadLeadSnapshotsForPhones(
+  storeId: number,
+  phones: string[]
+): Promise<{ snapshots: Map<string, LeadStateSnapshot>; filas: Map<string, Record<string, unknown>> }> {
+  const snapshots = new Map<string, LeadStateSnapshot>();
+  const filas = new Map<string, Record<string, unknown>>();
+  const unicos = Array.from(new Set(phones.filter(Boolean)));
+  for (let i = 0; i < unicos.length; i += 200) {
+    const { data, error } = await getDB()
+      .from("leads")
+      .select("*")
+      .eq("store_id", storeId)
+      .in("phone", unicos.slice(i, i + 200));
+    if (error) throw new Error(`loadLeadSnapshotsForPhones: ${error.message}`);
+    for (const row of (data ?? []) as Array<Record<string, unknown>>) {
+      const phone = String(row.phone);
+      filas.set(phone, row);
+      snapshots.set(phone, {
+        category: row.category as LeadCategory,
+        status: String(row.status),
+        statusSource: row.status_source as StatusSource,
+        hasOrder: Boolean(row.has_order),
+        hasCartSignal: Boolean(row.has_cart_signal),
+        icomflyCartSignal: Boolean(row.icomfly_cart_signal),
+        shopifyCartOpen: Boolean(row.shopify_cart_open),
+        shopifyDraftUpdatedAt:
+          typeof row.shopify_draft_updated_at === "string" ? row.shopify_draft_updated_at : null,
+      });
+    }
+  }
+  return { snapshots, filas };
+}
+
+/**
  * Conjunto de telefonos normalizados con orden confirmada en Shopify para la
  * tienda. Alimenta la deteccion de "ganado" por telefono (Ley 1).
  */
@@ -319,6 +358,30 @@ async function fetchLeadPages<T>(opts: {
     if (page.length < pageSize) break;
   }
   return all;
+}
+
+/** Cerrado, descartado o con pedido: no es un lead de trabajo. */
+export function isArchivedLead(lead: Pick<LeadRecord, "status" | "has_order">): boolean {
+  return Boolean(lead.has_order) || ARCHIVE_STATUSES.includes(lead.status);
+}
+
+/**
+ * Leads de la tienda que se escribieron despues de `desdeIso` y tuvieron
+ * actividad reciente (lib/leads-cambios.ts): lo que el tablero necesita para
+ * refrescarse solo sin bajar la lista entera. Usa el indice
+ * (store_id, last_interaction_at).
+ */
+export async function listLeadChanges(storeId: number, desdeIso: string, limit = MAX_CAMBIOS): Promise<LeadRecord[]> {
+  const { data, error } = await getDB()
+    .from("leads")
+    .select("*")
+    .eq("store_id", storeId)
+    .gt("last_interaction_at", actividadDesde(desdeIso))
+    .gt("updated_at", desdeIso)
+    .order("last_interaction_at", { ascending: false, nullsFirst: false })
+    .limit(limit);
+  if (error) throw new Error(`listLeadChanges: ${error.message}`);
+  return (data ?? []) as LeadRecord[];
 }
 
 export async function listLeads(opts: ListLeadsOptions): Promise<LeadRecord[]> {

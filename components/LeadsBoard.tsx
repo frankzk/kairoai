@@ -33,6 +33,13 @@ import { ClienteHistorialChip } from "@/components/ClienteHistorialChip";
 import { HuellaRedLinea } from "@/components/HuellaRed";
 import type { HuellaRed } from "@/lib/icomfly-huella";
 import LeadChatPanel from "@/components/LeadChatPanel";
+import {
+  mezclarArchivo,
+  mezclarCambios,
+  REFRESCO_CONTEOS_MS,
+  REFRESCO_LEADS_MS,
+  siguienteDesde,
+} from "@/lib/leads-cambios";
 import LeadHoldModal from "@/components/LeadHoldModal";
 import CallButton from "@/components/CallButton";
 import { creaEnIcomfly } from "@/lib/icomfly-pedido-lead";
@@ -335,6 +342,8 @@ interface LeadRow {
   created_at: string;
   /** Dueña segun el reparto automatico (kairo_users.id). Se ignora apagado. */
   claimed_by: number | null;
+  /** Solo en el refresco automatico: paso a cerrado, descartado o con pedido. */
+  en_archivo?: boolean;
 }
 
 interface BoardCounts {
@@ -441,6 +450,12 @@ export default function LeadsBoard() {
   // de Costa Rica, más pesada, llegaba después que la de la tienda elegida, la
   // pisaba y El Salvador u Honduras mostraban los leads de Costa Rica.
   const cargaVigente = useRef(0);
+  // Refresco automatico (lib/leads-cambios.ts): "desde" de la proxima consulta
+  // de cambios (hora del servidor de la ultima respuesta). null = todavia no
+  // hay una carga completa sobre la cual mezclar.
+  const cambiosDesde = useRef<string | null>(null);
+  const conteosAt = useRef(0);
+  const refrescando = useRef(false);
 
   /**
    * El reloj con el que se decide que es "hoy" y que esta "vencido".
@@ -479,6 +494,7 @@ export default function LeadsBoard() {
     setArchiveLoading(false);
     const carga = ++cargaVigente.current;
     const vigente = () => carga === cargaVigente.current;
+    cambiosDesde.current = null;
     setLoading(true);
     setError(null);
     try {
@@ -488,6 +504,8 @@ export default function LeadsBoard() {
       if (!res.ok) throw new Error(data.error || "Error al cargar leads");
       setLeads(data.leads ?? []);
       setBoardHolds(holdsMap(data.holds));
+      cambiosDesde.current = typeof data.ahora === "string" ? siguienteDesde(data.ahora) : null;
+      conteosAt.current = Date.now();
       // Datos nuevos: el reloj con el que se clasifican tambien avanza. Antes
       // `Actualizar` traia la lista nueva y la seguia juzgando contra la hora
       // en que se habia abierto la pagina.
@@ -522,6 +540,61 @@ export default function LeadsBoard() {
   useEffect(() => {
     load();
   }, [load]);
+
+  /**
+   * Refresco automatico: cada 25 s pide SOLO los leads que cambiaron desde la
+   * ultima vez y los mezcla con la lista (los nuevos arriba). Antes la pantalla
+   * solo cargaba al abrirla o con "Actualizar", y un lead que ya estaba en
+   * Kairo no se veia hasta entonces. En silencio: si una consulta falla, la
+   * siguiente lo recoge, y "Actualizar" sigue haciendo la carga completa.
+   */
+  const refrescar = useCallback(async () => {
+    const desde = cambiosDesde.current;
+    if (!desde || refrescando.current || document.hidden) return;
+    const carga = cargaVigente.current;
+    refrescando.current = true;
+    try {
+      const conConteos = Date.now() - conteosAt.current >= REFRESCO_CONTEOS_MS;
+      const res = await fetch(
+        `/api/leads?store=${store}&desde=${encodeURIComponent(desde)}${includeOld ? "&all=1" : ""}${conConteos ? "&conteos=1" : ""}`,
+        { cache: "no-store" }
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      if (carga !== cargaVigente.current || data.scope !== "cambios") return;
+      const cambios = (Array.isArray(data.leads) ? data.leads : []) as LeadRow[];
+      if (cambios.length) {
+        setLeads((prev) => mezclarCambios(prev, cambios).lista);
+        setArchive((prev) => (prev ? mezclarArchivo(prev, cambios) : prev));
+      }
+      setBoardHolds(holdsMap(data.holds));
+      if (data.counts) {
+        setCounts(data.counts);
+        conteosAt.current = Date.now();
+      }
+      const siguiente = typeof data.ahora === "string" ? siguienteDesde(data.ahora) : null;
+      if (siguiente) cambiosDesde.current = siguiente;
+      setChartNow(new Date());
+      setDataAt(new Date());
+    } catch {
+      // Sin red un momento: la proxima vuelta lo recoge.
+    } finally {
+      refrescando.current = false;
+    }
+  }, [store, includeOld]);
+
+  useEffect(() => {
+    const t = setInterval(() => void refrescar(), REFRESCO_LEADS_MS);
+    // Al volver a la pestaña no se espera a la proxima vuelta.
+    const alVolver = () => {
+      if (!document.hidden) void refrescar();
+    };
+    document.addEventListener("visibilitychange", alVolver);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", alVolver);
+    };
+  }, [refrescar]);
 
   /**
    * Abrir un lead = pedir su reserva primero. Si otra persona lo tiene
@@ -1166,7 +1239,7 @@ export default function LeadsBoard() {
               disabled={loading}
               size="sm"
               variant="outline"
-              title="Los leads se sincronizan y afinan solos cada pocos minutos; esto refresca la vista"
+              title="Los leads nuevos entran solos cada 25 segundos; esto vuelve a cargar la lista completa"
             >
               <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
               {loading ? "Actualizando..." : "Actualizar"}

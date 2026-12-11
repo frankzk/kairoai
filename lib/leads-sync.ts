@@ -20,15 +20,18 @@ import {
   getSyncCursor,
   listLeads,
   loadLeadSnapshots,
+  loadLeadSnapshotsForPhones,
   markLeadWonAuto,
   setSyncCursor,
   upsertLeads,
   type LeadUpsertRow,
 } from "./leads";
 import { nextLeadState } from "./leads-classify";
+import type { LeadStateSnapshot } from "./leads-types";
 import { normalizePhone, phoneConfigForStore } from "./phone-cr";
 import type { FinanceStoreCode } from "./store-config";
 import { esDeOtraTiendaConocidaIcomfly } from "./icomfly-tienda";
+import { filaSinCambios } from "./leads-sin-cambios";
 
 const DEFAULT_MAX_PAGES = 20;
 const MAX_MAX_PAGES = 200;
@@ -44,6 +47,8 @@ export interface LeadsSyncResult {
   store: FinanceStoreCode | string;
   conversations_seen: number;
   leads_written: number;
+  /** Leads que no existian en Kairo antes de esta corrida. */
+  leads_new: number;
   skipped_no_phone: number;
   /**
    * Conversaciones que iComfly devolvió de OTRA tienda conocida (la cuenta
@@ -64,6 +69,12 @@ export async function runLeadsSync(opts: {
   maxPages?: number;
   startPage?: number;
   deep?: boolean; // barrido completo: recorre TODAS las paginas
+  /**
+   * Pasada rapida (aviso de iComfly, lib/icomfly-webhook.ts): no carga el
+   * estado de TODOS los leads de la tienda, solo el de los telefonos de cada
+   * pagina, y no mueve la marca del cron. Para 1 pagina tarda ~1 s.
+   */
+  rapido?: boolean;
 } = {}): Promise<LeadsSyncResult> {
   const { store, externalStoreId } = resolveIcomflyStoreContext({
     store: opts.store,
@@ -77,7 +88,10 @@ export async function runLeadsSync(opts: {
     : Math.min(Math.max(opts.maxPages ?? DEFAULT_MAX_PAGES, 1), MAX_MAX_PAGES);
   const startPage = Math.max(opts.startPage ?? 1, 1);
 
-  const snapshots = await loadLeadSnapshots(storeId);
+  const snapshots = opts.rapido ? new Map<string, LeadStateSnapshot>() : await loadLeadSnapshots(storeId);
+  // Solo en la pasada rapida: la fila actual de cada telefono, para escribir
+  // unicamente lo que cambio (lib/leads-sin-cambios.ts).
+  const filasActuales = new Map<string, Record<string, unknown>>();
   // El cruce con ordenes de Shopify NO se hace aqui (cada 5 min escanear toda
   // la tabla de ordenes saturaba la base). Se hace en el afinado, por lotes.
   const orderPhones = new Set<string>();
@@ -97,6 +111,7 @@ export async function runLeadsSync(opts: {
   };
 
   let leadsWritten = 0;
+  let leadsNew = 0;
   let conversationsSeen = 0;
   let skippedNoPhone = 0;
   let skippedOtherStore = 0;
@@ -110,8 +125,18 @@ export async function runLeadsSync(opts: {
     pagesFetched += 1;
     hasMore = res.hasMore;
 
+    if (opts.rapido) {
+      const telefonos = res.conversations
+        .map((conv) => normalizePhone(conv.phone, phoneCfg))
+        .filter((phone): phone is string => Boolean(phone) && !snapshots.has(phone as string));
+      const deLaPagina = await loadLeadSnapshotsForPhones(storeId, telefonos);
+      deLaPagina.snapshots.forEach((snapshot, phone) => snapshots.set(phone, snapshot));
+      deLaPagina.filas.forEach((fila, phone) => filasActuales.set(phone, fila));
+    }
+
     // Dedup por telefono dentro de la corrida (varias conversaciones -> un lead).
     const seenThisRun = new Map<string, LeadUpsertRow>();
+    const nuevosEnPagina = new Set<string>();
 
     for (const conv of res.conversations) {
       conversationsSeen += 1;
@@ -132,6 +157,7 @@ export async function runLeadsSync(opts: {
       const hasShopifyOrder = orderPhones.has(phone);
       const classification = classifyConversation(conv, { hasShopifyOrder });
       const current = snapshots.get(phone) ?? null;
+      if (!current) nuevosEnPagina.add(phone);
 
       // Ley 4: reapertura si Icomfly ya marco un reopen posterior.
       const reopen = Boolean(conv.lastReopenAt);
@@ -191,11 +217,14 @@ export async function runLeadsSync(opts: {
       }
     }
 
-    const pageRows = Array.from(seenThisRun.values());
+    const pageRows = Array.from(seenThisRun.values()).filter(
+      (row) => !opts.rapido || !filaSinCambios(row as unknown as Record<string, unknown>, filasActuales.get(row.phone))
+    );
     // Upsert incremental por pagina: el progreso se guarda aunque un barrido
     // largo se corte por timeout.
     await upsertLeads(pageRows);
     leadsWritten += pageRows.length;
+    leadsNew += nuevosEnPagina.size;
     for (const row of pageRows) {
       summary.total += 1;
       summary.byStage[statusBoardStage(row.status)] += 1;
@@ -217,12 +246,14 @@ export async function runLeadsSync(opts: {
     page += 1;
   }
 
-  await setSyncCursor(`icomfly_chat:${storeId}`, { watermark: new Date().toISOString() });
+  // La marca es la señal de vida del cron: la pasada rapida no la toca.
+  if (!opts.rapido) await setSyncCursor(`icomfly_chat:${storeId}`, { watermark: new Date().toISOString() });
 
   return {
     store: store.code,
     conversations_seen: conversationsSeen,
     leads_written: leadsWritten,
+    leads_new: leadsNew,
     skipped_no_phone: skippedNoPhone,
     ...(skippedOtherStore ? { skipped_other_store: skippedOtherStore } : {}),
     preserved_manual: preservedManual,
