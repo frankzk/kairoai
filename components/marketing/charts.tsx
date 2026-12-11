@@ -912,6 +912,8 @@ export type CpaSpendDay = {
   weak?: boolean;
   /** Gasto del día, apilado de abajo hacia arriba; null = sin dato. */
   spend: Segment[];
+  /** Tercer panel opcional: anuncios creados ese día; null = sin dato. */
+  created?: number | null;
   rows: TooltipRow[];
   notes?: string[];
 };
@@ -933,6 +935,9 @@ export function CpaSpendChart({
   spendTitle = "Gasto por día",
   color = SERIES_COLORS[1],
   altColor = SERIES_COLORS[2],
+  createdTitle = "Anuncios creados por día",
+  createdColor = SERIES_COLORS[3],
+  onPick,
 }: {
   days: CpaSpendDay[];
   ariaLabel: string;
@@ -944,6 +949,11 @@ export function CpaSpendChart({
   color?: string;
   /** Color de la segunda línea (`cpaAlt`), que además va a trazos. */
   altColor?: string;
+  /** Título y color del tercer panel (solo se dibuja si algún día trae `created`). */
+  createdTitle?: string;
+  createdColor?: string;
+  /** Clic o Enter sobre un día. */
+  onPick?: (index: number) => void;
 }) {
   const [ref, width] = useWidth(720);
   const n = days.length;
@@ -964,18 +974,31 @@ export function CpaSpendChart({
   const spendTotals = days.map((d) => stackTotal(d.spend));
   const spendTicks = niceTicks(Math.max(0, ...spendTotals), 2, true);
   const spendTop = spendTicks[spendTicks.length - 1];
-  const ml = Math.max(tickRoom(cpaTicks, cpaFormat), tickRoom(spendTicks, spendFormat));
+  const withCreated = days.some((d) => d.created !== undefined);
+  const createdTicks = withCreated ? niceTicks(Math.max(1, ...days.map((d) => d.created ?? 0)), 2, true) : [0];
+  const createdTop = createdTicks[createdTicks.length - 1] || 1;
+  const createdFormat = (value: number) => String(Math.round(value));
+  const ml = Math.max(
+    tickRoom(cpaTicks, cpaFormat),
+    tickRoom(spendTicks, spendFormat),
+    withCreated ? tickRoom(createdTicks, createdFormat) : 0,
+  );
   const mr = 12;
   const a0 = 24,
     a1 = a0 + 132;
   const b0 = a1 + 46,
     b1 = b0 + 78;
-  const height = b1 + 26;
+  // Tercer panel: misma banda de días, su propio eje (otra medida, otra escala).
+  const c0 = b1 + 46,
+    c1 = c0 + 64;
+  const bottom = withCreated ? c1 : b1;
+  const height = bottom + 26;
   const plotW = Math.max(10, width - ml - mr);
   const band = n ? plotW / n : plotW;
   const cx = (index: number) => ml + (index + 0.5) * band;
   const yCpa = (value: number) => a1 - ((value - cpaBase) / (cpaTop - cpaBase)) * (a1 - a0);
   const ySpend = (value: number) => b1 - (value / spendTop) * (b1 - b0);
+  const yCreated = (value: number) => c1 - (value / createdTop) * (c1 - c0);
   const barW = Math.max(2, Math.min(MAX_BAR, band * 0.6));
   // Tramos de la línea: días seguidos con dato y con muestra.
   const runs: number[][] = [];
@@ -1005,6 +1028,14 @@ export function CpaSpendChart({
       role="group"
       aria-label={`${ariaLabel}. Usa las flechas para recorrer los días.`}
       {...frameProps}
+      onKeyDown={(event) => {
+        if (onPick && event.key === "Enter" && active != null) {
+          event.preventDefault();
+          onPick(active);
+          return;
+        }
+        frameProps.onKeyDown(event);
+      }}
     >
       <svg
         className={c.svg}
@@ -1015,9 +1046,15 @@ export function CpaSpendChart({
         onPointerMove={(event) => setActive(bandIndex(pointerX(event), n, ml, plotW))}
         onPointerDown={(event) => setActive(bandIndex(pointerX(event), n, ml, plotW))}
         onPointerLeave={() => setActive(null)}
+        onClick={(event) => {
+          if (!onPick || !n) return;
+          const x = event.clientX - event.currentTarget.getBoundingClientRect().left;
+          onPick(bandIndex(x, n, ml, plotW));
+        }}
+        style={onPick ? { cursor: "pointer" } : undefined}
       >
         {active != null && (
-          <rect className={c.wash} x={ml + active * band} y={a0} width={band} height={b1 - a0} rx={3} />
+          <rect className={c.wash} x={ml + active * band} y={a0} width={band} height={bottom - a0} rx={3} />
         )}
         <text className={c.panelTitle} x={0} y={12}>
           {cpaTitle}
@@ -1156,6 +1193,29 @@ export function CpaSpendChart({
             </g>
           );
         })}
+        {withCreated && (
+          <>
+            <text className={c.panelTitle} x={0} y={c0 - 14}>
+              {createdTitle}
+            </text>
+            <YAxis ticks={createdTicks} y={yCreated} left={ml} right={ml + plotW} format={createdFormat} />
+            {days.map((d, index) => {
+              const value = d.created ?? 0;
+              if (value <= 0) return null;
+              const to = yCreated(value);
+              return (
+                <g key={d.key} className={index === active ? c.activeMark : undefined}>
+                  <path d={columnPath(cx(index) - barW / 2, to, barW, c1 - to)} fill={createdColor} />
+                  {active == null && band >= 22 && (
+                    <text className={c.tick} x={cx(index)} y={to - 4} textAnchor="middle">
+                      {value}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </>
+        )}
         {xLabelIndexes(n, plotW, 52).map((index) => (
           <text key={days[index].key} className={c.tick} x={cx(index)} y={height - 6} textAnchor="middle">
             {days[index].label}
