@@ -53,6 +53,7 @@ import { ResumenView } from "./ResumenView";
 import { ActionsView } from "./ActionsView";
 import { CpaProductView } from "./CpaProductView";
 import { PublicidadView } from "./PublicidadView";
+import { EquipoPautaView } from "./EquipoPautaView";
 import { MarketingStoreProvider } from "./MarketingStoreContext";
 import {
   DEFAULT_MARKETING_STORE,
@@ -556,6 +557,8 @@ function Dashboard({ store }: { store: FinanceStoreCode }) {
             revision={revision}
             canEdit={canEdit}
           />
+        ) : view === "equipo" ? (
+          <EquipoPautaView period={period} revision={revision} />
         ) : ["matrix", "structure", "subtraction"].includes(view) ? (
           charlie.report.loading || !charlieModel || !period ? (
             <div

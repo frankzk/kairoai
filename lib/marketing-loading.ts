@@ -11,7 +11,8 @@ export type MarketingView =
   | "matrix"
   | "structure"
   | "subtraction"
-  | "analysis";
+  | "analysis"
+  | "equipo";
 /** The executive view must never depend on the account-wide creative catalogue. */
 export function marketingLoadPlan(
   view: MarketingView,
@@ -46,8 +47,9 @@ export function marketingLoadPlan(
     // CPA por producto needs the report's daily rows to split spend by day.
     // Publicidad reads Meta through its own route (/api/marketing/publicidad):
     // null = the shared sources are not requested at all.
+    // Equipo de pauta reads Meta's change history through its own route too.
     sourceScope:
-      view === "publicidad"
+      view === "publicidad" || view === "equipo"
         ? null
         : view === "report" || view === "cpa"
           ? ("report" as const)
@@ -125,6 +127,7 @@ export const DETAIL_VIEWS: ReadonlyArray<[MarketingView, string]> = [
   ["structure", "Control y Testing"],
   ["subtraction", "Sustracción"],
   ["analysis", "Análisis"],
+  ["equipo", "Equipo de pauta"],
   ["trends", "Tendencias y reposición"],
   ["details", "Asignar productos"],
   ["sources", "Fuentes"],

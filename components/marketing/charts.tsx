@@ -912,8 +912,8 @@ export type CpaSpendDay = {
   weak?: boolean;
   /** Gasto del día, apilado de abajo hacia arriba; null = sin dato. */
   spend: Segment[];
-  /** Tercer panel opcional: anuncios creados ese día; null = sin dato. */
-  created?: number | null;
+  /** Tercer panel opcional: anuncios nuevos ese día, apilados por plataforma. */
+  created?: Segment[];
   rows: TooltipRow[];
   notes?: string[];
 };
@@ -935,8 +935,7 @@ export function CpaSpendChart({
   spendTitle = "Gasto por día",
   color = SERIES_COLORS[1],
   altColor = SERIES_COLORS[2],
-  createdTitle = "Anuncios creados por día",
-  createdColor = SERIES_COLORS[3],
+  createdTitle = "Anuncios nuevos por día",
   onPick,
 }: {
   days: CpaSpendDay[];
@@ -949,9 +948,8 @@ export function CpaSpendChart({
   color?: string;
   /** Color de la segunda línea (`cpaAlt`), que además va a trazos. */
   altColor?: string;
-  /** Título y color del tercer panel (solo se dibuja si algún día trae `created`). */
+  /** Título del tercer panel (solo se dibuja si algún día trae `created`). */
   createdTitle?: string;
-  createdColor?: string;
   /** Clic o Enter sobre un día. */
   onPick?: (index: number) => void;
 }) {
@@ -975,7 +973,8 @@ export function CpaSpendChart({
   const spendTicks = niceTicks(Math.max(0, ...spendTotals), 2, true);
   const spendTop = spendTicks[spendTicks.length - 1];
   const withCreated = days.some((d) => d.created !== undefined);
-  const createdTicks = withCreated ? niceTicks(Math.max(1, ...days.map((d) => d.created ?? 0)), 2, true) : [0];
+  const createdTotals = days.map((d) => stackTotal(d.created ?? []));
+  const createdTicks = withCreated ? niceTicks(Math.max(1, ...createdTotals), 2, true) : [0];
   const createdTop = createdTicks[createdTicks.length - 1] || 1;
   const createdFormat = (value: number) => String(Math.round(value));
   const ml = Math.max(
@@ -1200,15 +1199,28 @@ export function CpaSpendChart({
             </text>
             <YAxis ticks={createdTicks} y={yCreated} left={ml} right={ml + plotW} format={createdFormat} />
             {days.map((d, index) => {
-              const value = d.created ?? 0;
-              if (value <= 0) return null;
-              const to = yCreated(value);
+              const visible = (d.created ?? []).filter((seg) => (seg.value ?? 0) > 0);
+              if (!visible.length) return null;
+              const bx = cx(index) - barW / 2;
+              const top = yCreated(createdTotals[index]);
+              let base = 0;
               return (
                 <g key={d.key} className={index === active ? c.activeMark : undefined}>
-                  <path d={columnPath(cx(index) - barW / 2, to, barW, c1 - to)} fill={createdColor} />
+                  {visible.map((seg, i) => {
+                    const from = yCreated(base);
+                    base += seg.value ?? 0;
+                    const to = yCreated(base);
+                    const last = i === visible.length - 1;
+                    const h = from - to - (last || from - to <= GAP ? 0 : GAP);
+                    return last ? (
+                      <path key={seg.key} d={columnPath(bx, to, barW, h)} fill={seg.color} />
+                    ) : (
+                      <rect key={seg.key} x={bx} y={from - h} width={barW} height={Math.max(0, h)} fill={seg.color} />
+                    );
+                  })}
                   {active == null && band >= 22 && (
-                    <text className={c.tick} x={cx(index)} y={to - 4} textAnchor="middle">
-                      {value}
+                    <text className={c.tick} x={cx(index)} y={top - 4} textAnchor="middle">
+                      {createdTotals[index]}
                     </text>
                   )}
                 </g>

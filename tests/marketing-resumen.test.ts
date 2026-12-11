@@ -492,6 +492,8 @@ describe("navegación Resumen / Acciones / Detalle", () => {
         "trends",
         "details",
         "sources",
+        // 11/12/2026: productividad del equipo de pauta.
+        "equipo",
       ].sort(),
     );
     for (const [view] of DETAIL_VIEWS) expect(marketingTab(view)).toBe("detalle");
