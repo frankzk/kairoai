@@ -1,0 +1,284 @@
+/* Equipo de pauta: qué hizo cada persona en Meta, por día. Tokens del módulo
+   (theme.module.css); el texto siempre en tintas de texto. */
+.view {
+  display: grid;
+  gap: 22px;
+  min-width: 0;
+}
+.head {
+  display: grid;
+  gap: 4px;
+}
+.title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+.sub,
+.note {
+  margin: 0;
+  color: var(--mk-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+  max-width: 78ch;
+}
+.totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  color: var(--mk-muted);
+}
+.totals strong {
+  color: var(--mk-text);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.section {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.sectionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.sectionHead h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+.sectionHead p {
+  margin: 0;
+  color: var(--mk-muted);
+  font-size: 12px;
+}
+.scroll {
+  overflow-x: auto;
+  border: 1px solid var(--mk-border);
+  border-radius: 8px;
+  background: var(--mk-surface);
+}
+.scroll table {
+  width: 100%;
+  /* separate: con collapse, la celda fija de la izquierda pierde su borde al desplazar. */
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.scroll th,
+.scroll td {
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--mk-border);
+  text-align: right;
+  white-space: nowrap;
+}
+.scroll tr:last-child > * {
+  border-bottom: 0;
+}
+.scroll thead th {
+  color: var(--mk-muted);
+  font-weight: 500;
+  font-size: 12px;
+}
+.scroll th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--mk-surface);
+  text-align: left;
+}
+.scroll tbody th {
+  font-weight: 600;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.zero {
+  color: var(--mk-subtle);
+}
+.total {
+  font-weight: 650;
+}
+.left {
+  min-width: 240px;
+  text-align: left !important;
+  white-space: normal !important;
+}
+
+/* Matriz persona × día: la intensidad del fondo es la cantidad de acciones
+   (un solo tono, de claro a oscuro); el número va siempre en tinta de texto. */
+.matrix td {
+  padding: 0;
+}
+.cell {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 38px;
+  min-height: 30px;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--mk-text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  cursor: pointer;
+}
+.cell::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 4px;
+  background: var(--mk-accent);
+  opacity: var(--nivel, 0);
+  pointer-events: none;
+}
+.cell > span {
+  position: relative;
+}
+.cell:hover::before {
+  outline: 1px solid var(--mk-accent);
+}
+.cell:focus-visible {
+  outline: 2px solid var(--mk-accent);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+.cell[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 2px var(--mk-accent);
+  border-radius: 6px;
+}
+.cellEmpty {
+  display: block;
+  padding: 6px 8px;
+  text-align: center;
+  color: var(--mk-subtle);
+}
+.day {
+  text-align: center !important;
+}
+.detail {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--mk-border);
+  border-radius: 8px;
+  background: var(--mk-surface);
+}
+.detailHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.detailHead h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+.detailHead p {
+  margin: 0;
+  color: var(--mk-muted);
+  font-size: 12px;
+}
+.close {
+  border: 0;
+  background: transparent;
+  color: var(--mk-accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.close:focus-visible {
+  outline: 2px solid var(--mk-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  padding: 2px 8px;
+  border: 1px solid var(--mk-border);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--mk-muted);
+}
+.chips strong {
+  color: var(--mk-text);
+  font-variant-numeric: tabular-nums;
+}
+.actions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 360px;
+  overflow-y: auto;
+  border-top: 1px solid var(--mk-border);
+}
+.actions li {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 2px 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--mk-border);
+  font-size: 12.5px;
+}
+.actions li:last-child {
+  border-bottom: 0;
+}
+.actions time {
+  color: var(--mk-muted);
+  font-variant-numeric: tabular-nums;
+}
+.actions small {
+  grid-column: 2;
+  color: var(--mk-muted);
+  font-size: 12px;
+}
+.skeleton {
+  height: 160px;
+  border-radius: 8px;
+  background: var(--mk-soft);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
+}
+.alert {
+  padding: 12px 14px;
+  border: 1px solid var(--mk-border);
+  border-radius: 8px;
+  background: var(--mk-warn-soft);
+  font-size: 13px;
+}
+.retry {
+  margin-left: 10px;
+  border: 0;
+  background: transparent;
+  color: var(--mk-accent);
+  font-weight: 600;
+  cursor: pointer;
+}

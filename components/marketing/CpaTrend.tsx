@@ -35,7 +35,8 @@ import { useMarketingGoal } from "./GoalContext";
 import { useMarketingStore } from "./MarketingStoreContext";
 import {
   anunciosDelDia,
-  estadoAnuncio,
+  estadoParaLista,
+  PLATAFORMA_LABEL,
   type AnuncioCreado,
   type AnunciosCreadosResultado,
 } from "@/lib/marketing-anuncios-creados";
@@ -45,8 +46,6 @@ const usd = (value: number | null | undefined) => money(value ?? null, "USD");
 const CPA_COLOR = SERIES_COLORS[1];
 /** «CPA con todos los pedidos» (anulados incluidos): tercer color de la serie y línea a trazos. */
 const CPA_ALL_COLOR = SERIES_COLORS[2];
-/** Anuncios creados en Meta: cuarto color de la serie, su propio panel. */
-const ADS_COLOR = SERIES_COLORS[3];
 
 type Creados =
   | { estado: "cargando" }
@@ -234,7 +233,10 @@ function CpaTrendDialog({
   const lastUsable = usable.at(-1) ?? null;
   const hasTiktok = days.some((d) => d.tiktok !== 0);
   const creados = useAnunciosCreados(days[0]?.date, days.at(-1)?.date);
-  const datosCreados = creados.estado === "listo" && creados.datos.configured ? creados.datos : null;
+  // Sin Meta configurado igual puede haber anuncios de TikTok.
+  const datosCreados = creados.estado === "listo" ? creados.datos : null;
+  const conTiktokNuevos = datosCreados?.tiktok.estado === "ok";
+  const conCreadoPor = Boolean(datosCreados?.anuncios.some((a) => a.creadoPor));
   const creadosPorDia = new Map(datosCreados?.dias.map((d) => [d.date, d]) ?? []);
   const [diaElegido, setDiaElegido] = useState<string | null>(null);
   const anunciosElegidos: AnuncioCreado[] =
@@ -251,17 +253,40 @@ function CpaTrendDialog({
       { key: "meta", label: "gasto en Meta", value: d.meta, color: ENTITY_COLORS.meta },
       { key: "tiktok", label: "gasto en TikTok", value: d.tiktok, color: ENTITY_COLORS.tiktok },
     ],
-    created: datosCreados ? (creadosPorDia.get(d.date)?.total ?? 0) : undefined,
+    created: datosCreados
+      ? [
+          { key: "meta", label: "anuncios creados en Meta", value: creadosPorDia.get(d.date)?.meta ?? 0, color: ENTITY_COLORS.meta },
+          {
+            key: "tiktok",
+            label: "anuncios nuevos en TikTok",
+            value: creadosPorDia.get(d.date)?.tiktok ?? 0,
+            color: ENTITY_COLORS.tiktok,
+          },
+        ]
+      : undefined,
     rows: [
       ...dayRows(d),
       ...(datosCreados
         ? [
             {
-              key: "ads",
-              color: ADS_COLOR,
-              value: count(creadosPorDia.get(d.date)?.total ?? 0),
+              key: "ads-meta",
+              color: ENTITY_COLORS.meta,
+              value: count(creadosPorDia.get(d.date)?.meta ?? 0),
               label: "anuncios creados en Meta",
             },
+            ...(conTiktokNuevos
+              ? [
+                  {
+                    key: "ads-tiktok",
+                    color: ENTITY_COLORS.tiktok,
+                    value:
+                      datosCreados.tiktok.hasta && d.date > datosCreados.tiktok.hasta
+                        ? "Sin dato"
+                        : count(creadosPorDia.get(d.date)?.tiktok ?? 0),
+                    label: "anuncios nuevos en TikTok",
+                  },
+                ]
+              : []),
           ]
         : []),
     ],
@@ -343,8 +368,7 @@ function CpaTrendDialog({
               altColor={CPA_ALL_COLOR}
               cpaFormat={(value) => usd(value)}
               spendFormat={(value) => usd(value).replace(/[,.]00$/, "")}
-              createdTitle="Anuncios creados en Meta por día"
-              createdColor={ADS_COLOR}
+              createdTitle={conTiktokNuevos ? "Anuncios nuevos por día (Meta y TikTok)" : "Anuncios creados en Meta por día"}
               onPick={datosCreados ? (index) => setDiaElegido(days[index]?.date ?? null) : undefined}
             />
             <ChartLegend
@@ -352,24 +376,48 @@ function CpaTrendDialog({
                 { key: "cpa", name: "CPA real (sin anulados)", color: CPA_COLOR, mark: "line" },
                 { key: "cpaAll", name: "CPA con todos los pedidos", color: CPA_ALL_COLOR, mark: "dash" },
                 { key: "meta-rule", name: `Meta ${usd(t.cpaUsd)}`, color: "", mark: "rule" },
-                { key: "meta", name: "Gasto en Meta", color: ENTITY_COLORS.meta },
-                ...(hasTiktok ? [{ key: "tiktok", name: "Gasto en TikTok", color: ENTITY_COLORS.tiktok }] : []),
-                ...(datosCreados ? [{ key: "ads", name: "Anuncios creados en Meta", color: ADS_COLOR }] : []),
+                {
+                  key: "meta",
+                  name: datosCreados ? "Meta (gasto y anuncios)" : "Gasto en Meta",
+                  color: ENTITY_COLORS.meta,
+                },
+                ...(hasTiktok || conTiktokNuevos
+                  ? [
+                      {
+                        key: "tiktok",
+                        name: conTiktokNuevos ? "TikTok (gasto y anuncios)" : "Gasto en TikTok",
+                        color: ENTITY_COLORS.tiktok,
+                      },
+                    ]
+                  : []),
               ]}
             />
             {creados.estado === "cargando" ? (
-              <p className={s.caption}>Leyendo los anuncios creados en Meta…</p>
+              <p className={s.caption}>Leyendo los anuncios nuevos…</p>
             ) : creados.estado === "error" ? (
-              <p className={s.caption}>Anuncios creados: {creados.mensaje}</p>
-            ) : !creados.datos.configured ? (
-              <p className={s.caption}>Anuncios creados: {creados.datos.mensaje}</p>
+              <p className={s.caption}>Anuncios nuevos: {creados.mensaje}</p>
             ) : (
               <>
+                {!creados.datos.configured && <p className={s.caption}>Anuncios de Meta: {creados.datos.mensaje}</p>}
+                {creados.datos.configured && creados.datos.historial === "sin_historial" && (
+                  <p className={s.caption}>
+                    No se pudo leer el historial de cambios de Meta: se cuentan solo los anuncios que siguen existiendo
+                    (los eliminados no aparecen).
+                  </p>
+                )}
                 {creados.datos.noLeidas.length > 0 && (
                   <p className={s.caption}>
                     Anuncios creados sin {count(creados.datos.noLeidas.length)}{" "}
                     {creados.datos.noLeidas.length === 1 ? "cuenta" : "cuentas"} de Meta que no se pudieron leer.
                   </p>
+                )}
+                {creados.datos.tiktok.estado === "pendiente" && (
+                  <p className={s.caption}>
+                    Anuncios nuevos de TikTok: falta aplicar la migración 20261211120000_tiktok_anuncios_nuevos.sql.
+                  </p>
+                )}
+                {creados.datos.tiktok.estado === "error" && (
+                  <p className={s.caption}>Anuncios nuevos de TikTok: no se pudieron leer.</p>
                 )}
                 <details
                   className={s.table}
@@ -381,8 +429,8 @@ function CpaTrendDialog({
                 >
                   <summary>
                     {diaElegido
-                      ? `Anuncios creados el ${shortDate(diaElegido)}: ${count(anunciosElegidos.length)}`
-                      : "Ver los anuncios creados (toca un día del gráfico)"}
+                      ? `Anuncios nuevos el ${shortDate(diaElegido)}: ${count(anunciosElegidos.length)}`
+                      : "Ver los anuncios nuevos (toca un día del gráfico)"}
                   </summary>
                   {diaElegido && (
                     <div className={s.tableScroll}>
@@ -399,26 +447,30 @@ function CpaTrendDialog({
                           <thead>
                             <tr>
                               <th scope="col">Anuncio</th>
+                              <th scope="col">Plataforma</th>
                               <th scope="col">Campaña</th>
                               <th scope="col">Cuenta</th>
+                              {conCreadoPor && <th scope="col">Lo creó</th>}
                               <th scope="col">Estado</th>
-                              <th scope="col">Gasto desde que se creó</th>
+                              <th scope="col">Gasto desde entonces</th>
                             </tr>
                           </thead>
                           <tbody>
                             {anunciosElegidos.map((ad) => (
-                              <tr key={ad.id}>
+                              <tr key={`${ad.platform}-${ad.id}`}>
                                 <th scope="row">{ad.name}</th>
+                                <td>{PLATAFORMA_LABEL[ad.platform]}</td>
                                 <td>{ad.campaign || "—"}</td>
                                 <td>{ad.accountName}</td>
-                                <td>{estadoAnuncio(ad.status)}</td>
+                                {conCreadoPor && <td>{ad.creadoPor || "—"}</td>}
+                                <td>{estadoParaLista(ad)}</td>
                                 <td>{ad.spend == null ? "Sin dato" : money(ad.spend, ad.currency)}</td>
                               </tr>
                             ))}
                           </tbody>
                         </table>
                       ) : (
-                        <p className={s.caption}>Ese día no se creó ningún anuncio en Meta.</p>
+                        <p className={s.caption}>Ese día no hubo anuncios nuevos.</p>
                       )}
                     </div>
                   )}
@@ -429,8 +481,13 @@ function CpaTrendDialog({
               La distancia entre las dos líneas son los anulados de ese día. La escala del CPA no parte de cero:
               está ajustada para ver el cambio. Punto hueco: día abierto,
               todavía pueden anularse pedidos. Círculo punteado: día sin datos suficientes. La línea se corta donde
-              falta el gasto o no hay datos suficientes. Hoy no se dibuja: sigue en curso. Anuncios creados: los que
-              Meta tiene con fecha de creación ese día (hora de la tienda); los eliminados después pueden no aparecer.
+              falta el gasto o no hay datos suficientes. Hoy no se dibuja: sigue en curso. Anuncios nuevos: en
+              Meta, los creados ese día (hora de la tienda) según su historial de cambios, también los que después se
+              eliminaron.
+              {conTiktokNuevos &&
+                ` En TikTok, el primer día en que el anuncio tuvo entrega (TikTok no informa la fecha de creación)${
+                  datosCreados?.tiktok.hasta ? `; datos hasta el ${shortDate(datosCreados.tiktok.hasta)}` : ""
+                }.`}
             </p>
             <details className={s.table}>
               <summary>Ver los datos por día</summary>
@@ -443,7 +500,7 @@ function CpaTrendDialog({
                       <th scope="col">Gasto</th>
                       <th scope="col">CPA real</th>
                       <th scope="col">CPA con todos</th>
-                      {datosCreados && <th scope="col">Anuncios creados</th>}
+                      {datosCreados && <th scope="col">Anuncios nuevos</th>}
                       <th scope="col">Nota</th>
                     </tr>
                   </thead>

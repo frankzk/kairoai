@@ -3,22 +3,32 @@
 // POR QUE EXISTE: en la Tendencia del CPA se veía el CPA y el gasto por día,
 // pero no cuántos anuncios nuevos se lanzaron. Una subida del CPA el día que
 // se crean muchos anuncios (aprendizaje) se lee distinto de una sin cambios.
-// Meta da la fecha de creación de cada anuncio (`created_time`); aquí se
-// cuenta por día de la tienda. Puro: se prueba en
-// tests/marketing-anuncios-creados.test.ts. La lectura a Meta está en
-// lib/marketing-anuncios-creados-server.ts.
+//
+// De dónde sale cada número:
+// - Meta: la lista de anuncios de la cuenta (`created_time`) MÁS el historial
+//   de cambios ("anuncio creado"). La lista sola no alcanza: Meta no devuelve
+//   los anuncios eliminados y el equipo borra lotes enteros, así que esos días
+//   salían en cero (lib/marketing-pauta.ts).
+// - TikTok: llega por Make sin fecha de creación; "nuevo" es el primer día en
+//   que el anuncio aparece con entrega (lib/tiktok-anuncios-nuevos.ts).
+//
+// Puro: se prueba en tests/marketing-anuncios-creados.test.ts. La lectura está
+// en lib/marketing-anuncios-creados-server.ts.
 
 export interface AnuncioCreado {
+  platform: "meta" | "tiktok";
   id: string;
   name: string;
   accountId: string;
   accountName: string;
   campaign: string;
-  /** `effective_status` de Meta (ACTIVE, PAUSED, …). */
+  /** `effective_status` de Meta (ACTIVE, PAUSED, …); DELETED si solo quedó en el historial; "" en TikTok. */
   status: string;
+  /** Quién lo creó, según el historial de Meta (si se sabe). */
+  creadoPor?: string;
   /** Momento de creación en ISO UTC. */
   createdAt: string;
-  /** Día de creación en la hora de la tienda (YYYY-MM-DD). */
+  /** Día de creación en la hora de la tienda (YYYY-MM-DD); en TikTok, primer día con entrega. */
   date: string;
   /** Gasto del anuncio en el rango pedido, en la moneda de la cuenta; null = sin dato. */
   spend: number | null;
@@ -28,6 +38,8 @@ export interface AnuncioCreado {
 export interface AnunciosCreadosDia {
   date: string;
   total: number;
+  meta: number;
+  tiktok: number;
   porCuenta: Array<{ accountId: string; name: string; count: number }>;
 }
 
@@ -39,6 +51,16 @@ export interface AnunciosCreadosResultado {
   dias: AnunciosCreadosDia[];
   anuncios: AnuncioCreado[];
   noLeidas: Array<{ accountId: string; motivo: string }>;
+  /**
+   * "ok": Meta se contó con su historial (incluye eliminados).
+   * "sin_historial": el historial no se pudo leer; solo se cuentan los anuncios que siguen existiendo.
+   */
+  historial: "ok" | "sin_historial";
+  tiktok: {
+    estado: "ok" | "sin_datos" | "pendiente" | "error";
+    /** Último día con datos de TikTok. */
+    hasta: string | null;
+  };
 }
 
 /** Día (YYYY-MM-DD) de un instante en la zona horaria dada. */
@@ -69,8 +91,31 @@ export function contarPorDia(ads: AnuncioCreado[], dates: string[]): AnunciosCre
     const porCuenta = Array.from(porDia.get(date)?.values() ?? []).sort(
       (a, b) => b.count - a.count || a.name.localeCompare(b.name),
     );
-    return { date, total: porCuenta.reduce((sum, c) => sum + c.count, 0), porCuenta };
+    const delDia = ads.filter((a) => a.date === date);
+    const tiktok = delDia.filter((a) => a.platform === "tiktok").length;
+    return { date, total: delDia.length, meta: delDia.length - tiktok, tiktok, porCuenta };
   });
+}
+
+/**
+ * Une los anuncios que Meta todavía lista con los "anuncio creado" de su
+ * historial. El de la lista manda (trae estado y campaña); el que solo está en
+ * el historial ya no existe: queda como eliminado.
+ */
+export function unirConHistorial(
+  listados: AnuncioCreado[],
+  delHistorial: Array<Pick<AnuncioCreado, "id" | "name" | "accountId" | "accountName" | "campaign" | "createdAt" | "date" | "currency" | "creadoPor">>,
+): AnuncioCreado[] {
+  const porId = new Map(listados.map((a) => [a.id, a]));
+  for (const h of delHistorial) {
+    const listado = porId.get(h.id);
+    if (listado) {
+      if (h.creadoPor && !listado.creadoPor) listado.creadoPor = h.creadoPor;
+      continue;
+    }
+    porId.set(h.id, { ...h, platform: "meta", status: "DELETED", spend: null });
+  }
+  return Array.from(porId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 /** Anuncios de un día, los más recientes primero. */
@@ -95,4 +140,11 @@ const ESTADO: Record<string, string> = {
 
 export function estadoAnuncio(status: string): string {
   return ESTADO[status] ?? (status ? status.toLowerCase() : "—");
+}
+
+export const PLATAFORMA_LABEL: Record<AnuncioCreado["platform"], string> = { meta: "Meta", tiktok: "TikTok" };
+
+/** Estado para la lista: en TikTok no hay estado, solo se sabe que empezó a entregar. */
+export function estadoParaLista(ad: Pick<AnuncioCreado, "platform" | "status">): string {
+  return ad.platform === "tiktok" ? "Primera entrega" : estadoAnuncio(ad.status);
 }
