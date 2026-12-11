@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { getRequiredStoreFromBody, getRequiredStoreFromSearchParams } from "@/lib/stores";
 import {
   countLeadStages,
+  isArchivedLead,
   leadBoardStage,
+  listLeadChanges,
   listLeads,
   searchLeads,
   searchLeadsByPhoneSimilar,
@@ -16,6 +18,7 @@ import { identidadActual } from "@/lib/identidad";
 import { canSeePresenceTeam } from "@/lib/leads-presence-server";
 import { readAssignmentBoardInfo } from "@/lib/leads-assignment-server";
 import { activeBoardHolds } from "@/lib/lead-holds-server";
+import { leerDesde, MAX_CAMBIOS } from "@/lib/leads-cambios";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -29,10 +32,15 @@ export async function GET(req: NextRequest) {
       { status: 400 }
     );
   }
+  // Hora del servidor ANTES de consultar: el tablero la usa como "desde" de su
+  // proximo refresco automatico (lib/leads-cambios.ts).
+  const ahora = new Date().toISOString();
   // Reparto automatico (Configuracion): si esta encendido, el tablero filtra
   // por dueña. Nunca rompe el tablero: ante cualquier error, apagado.
   const yo = identidadActual();
-  const assignmentInfo = readAssignmentBoardInfo(store.id, store.code).then((info) => ({
+  // El refresco automatico (?desde=) no necesita el reparto: no se consulta.
+  const esRefresco = Boolean(leerDesde(req.nextUrl.searchParams.get("desde")));
+  const assignmentInfo = esRefresco ? null : readAssignmentBoardInfo(store.id, store.code).then((info) => ({
     ...info,
     me: yo && yo.id > 0 ? yo.id : null,
     team: yo ? canSeePresenceTeam(yo) : true,
@@ -87,6 +95,34 @@ export async function GET(req: NextRequest) {
     // los incluye.
     const includeAll = req.nextUrl.searchParams.get("all") === "1";
     const sinceIso = includeAll ? undefined : daysAgoIso(new Date(), 30);
+
+    // Refresco automatico (?desde=ISO): solo lo que cambio desde la ultima
+    // consulta, con los candados vigentes. Los conteos van aparte (?conteos=1)
+    // porque recorren toda la poblacion: el tablero los pide cada 2 minutos.
+    const desde = leerDesde(req.nextUrl.searchParams.get("desde"));
+    if (desde) {
+      const cambios = await listLeadChanges(store.id, desde);
+      let counts: Awaited<ReturnType<typeof countLeadStages>> | null = null;
+      if (req.nextUrl.searchParams.get("conteos") === "1") {
+        counts = await countLeadStages(store.id, sinceIso).catch(() => null);
+      }
+      return NextResponse.json({
+        store: store.code,
+        scope: "cambios",
+        ahora,
+        truncado: cambios.length >= MAX_CAMBIOS,
+        holds: await holds,
+        counts,
+        leads: cambios.map((lead) => ({
+          ...lead,
+          board_stage: leadBoardStage(lead),
+          work_state: leadWorkState(lead),
+          segment: leadSegment(lead),
+          in_call_queue: isInCallQueue(lead),
+          en_archivo: isArchivedLead(lead),
+        })),
+      });
+    }
     // El tablero pide primero lo que hay que trabajar; Cerrados y Descartados
     // se piden aparte (?scope=archivo) solo cuando alguien los abre o busca.
     // Antes venia todo junto con un tope de 2.000 filas y el archivo -- que es
@@ -129,6 +165,7 @@ export async function GET(req: NextRequest) {
       store: store.code,
       views: BOARD_VIEWS,
       scope,
+      ahora,
       assignment: await assignmentInfo,
       holds: await holds,
       counts,

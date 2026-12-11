@@ -1959,3 +1959,20 @@ El botón de descarga del Excel no consulta nada más: arma el archivo con esa l
 - Ruta `GET /api/marketing/anuncios-creados?store&from&to` (permiso marketing por el prefijo de `lib/permisos.ts`). Lee de cada cuenta Meta de la tienda `act_X/ads?updated_since=…` con `created_time` y filtra por el día en la hora de la tienda; el gasto sale de `insights?level=ad` en lotes de 50. Caché de 5 min por tienda+rango. Si una cuenta falla se dice cuántas faltaron; sin configuración de Meta, dice qué variables faltan.
 - Código: `lib/marketing-anuncios-creados.ts` (puro), `lib/marketing-anuncios-creados-server.ts`, `components/marketing/charts.tsx` (`CpaSpendChart` acepta `created` por día y `onPick`), `components/marketing/CpaTrend.tsx`. Pruebas: `tests/marketing-anuncios-creados.test.ts`.
 - Solo Meta: TikTok llega por Make como gasto diario, sin la lista de anuncios.
+
+## Leads en menos de un minuto: aviso de iComfly + refresco automático (11/12/2026)
+
+Antes un lead nuevo tardaba hasta ~6 min en verse: Kairo iba a buscar los chats cada 5 min (cron `leads`) y la pantalla solo cargaba al abrirla o con "Actualizar" (caso medido: "Mi mamá Linda", 3 min 16 s).
+
+**1. Aviso de iComfly (webhook saliente) → pasada rápida**
+- Ruta pública `POST /api/icomfly/webhook?store=mireva-cr|mireva-hn|mireva-sv` (`lib/permisos.ts`, PUB). Verifica `X-Icomfly-Signature` (HMAC-SHA256 del cuerpo; hex o base64, con o sin `sha256=`) con la clave de la tienda: `ICOMFLY_WEBHOOK_SECRET_CR`, `_HN`, `_SV` (Vercel, Sensitive). Sin clave → 503; firma mala → 401.
+- Anota el aviso en `lead_webhook_events` (tienda + id único; un reintento no se procesa dos veces; se guardan 7 días), responde 200 y trabaja después de responder (`lib/segundo-plano.ts`).
+- Pasada rápida (`runLeadsSync({ maxPages: 1, rapido: true })`): lee solo los 50 chats más recientes, carga el estado solo de esos teléfonos, **escribe solo los leads que cambiaron** (`lib/leads-sin-cambios.ts`) y no mueve la marca del cron. Si entró un lead nuevo, corre el reparto de esa tienda (`runLeadAssignment`) en vez de esperar al cron.
+- Como mucho una pasada por tienda cada 8 s (`lead_sync_state`, clave `icomfly_webhook:<storeId>`, UPDATE condicional). Un aviso sin turno espera a que cierre la ventana y reintenta, salvo que otra pasada haya empezado después de su llegada (ya lo cubre): ningún mensaje queda para el cron.
+- En iComfly, por tienda: suscripción a `message_received`, `chat_human_required` y `chat_bot_toggled` con la URL de arriba. El cron `leads` de 5 min sigue de respaldo.
+- Código: `lib/icomfly-webhook.ts` (puro), `lib/icomfly-webhook-server.ts`, `app/api/icomfly/webhook/route.ts`.
+
+**2. Refresco automático del tablero**
+- `GET /api/leads?store&desde=<ISO>[&conteos=1]` devuelve solo los leads escritos después de `desde` con actividad en la última media hora (`listLeadChanges`, índice `store_id,last_interaction_at`; ~9 ms), los candados vigentes y `ahora` (hora del servidor). Cada fila trae `en_archivo`.
+- `components/LeadsBoard.tsx` lo pide cada 25 s (y al volver a la pestaña; no con la pestaña oculta) y mezcla: nuevos arriba, cambiados en su lugar, archivados fuera (`lib/leads-cambios.ts`). Conteos de pestañas cada 2 min. "Actualizar" sigue haciendo la carga completa.
+- Pruebas: `tests/icomfly-webhook.test.ts`, `tests/icomfly-webhook-route.test.ts`, `tests/leads-cambios.test.ts`, `tests/leads-sync-rapido.test.ts`, `tests/leads-sin-cambios.test.ts`.
