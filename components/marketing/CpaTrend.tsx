@@ -32,12 +32,50 @@ import a from "./acciones.module.css";
 import rs from "./resumen.module.css";
 import s from "./cpa-trend.module.css";
 import { useMarketingGoal } from "./GoalContext";
+import { useMarketingStore } from "./MarketingStoreContext";
+import {
+  anunciosDelDia,
+  estadoAnuncio,
+  type AnuncioCreado,
+  type AnunciosCreadosResultado,
+} from "@/lib/marketing-anuncios-creados";
 
 const usd = (value: number | null | undefined) => money(value ?? null, "USD");
 /** El CPA real tiene su color en todo el módulo (el segundo de la serie). */
 const CPA_COLOR = SERIES_COLORS[1];
 /** «CPA con todos los pedidos» (anulados incluidos): tercer color de la serie y línea a trazos. */
 const CPA_ALL_COLOR = SERIES_COLORS[2];
+/** Anuncios creados en Meta: cuarto color de la serie, su propio panel. */
+const ADS_COLOR = SERIES_COLORS[3];
+
+type Creados =
+  | { estado: "cargando" }
+  | { estado: "error"; mensaje: string }
+  | { estado: "listo"; datos: AnunciosCreadosResultado };
+
+/** Anuncios de Meta creados en los días del gráfico (se piden al abrir el detalle). */
+function useAnunciosCreados(from: string | undefined, to: string | undefined): Creados {
+  const store = useMarketingStore();
+  const [creados, setCreados] = useState<Creados>({ estado: "cargando" });
+  useEffect(() => {
+    if (!from || !to) return;
+    let vivo = true;
+    setCreados({ estado: "cargando" });
+    fetch(`/api/marketing/anuncios-creados?store=${encodeURIComponent(store)}&from=${from}&to=${to}`, { cache: "no-store" })
+      .then(async (res) => {
+        const json = (await res.json().catch(() => null)) as (AnunciosCreadosResultado & { error?: string }) | null;
+        if (!vivo) return;
+        if (!res.ok || !json || !Array.isArray(json.dias))
+          setCreados({ estado: "error", mensaje: json?.error || "No se pudieron leer los anuncios de Meta." });
+        else setCreados({ estado: "listo", datos: json });
+      })
+      .catch(() => vivo && setCreados({ estado: "error", mensaje: "No se pudieron leer los anuncios de Meta." }));
+    return () => {
+      vivo = false;
+    };
+  }, [store, from, to]);
+  return creados;
+}
 const SHOWN = 6;
 
 const dayNotes = (d: CpaTrendDay): string[] => {
@@ -195,6 +233,12 @@ function CpaTrendDialog({
   const usable = comparableDays(days);
   const lastUsable = usable.at(-1) ?? null;
   const hasTiktok = days.some((d) => d.tiktok !== 0);
+  const creados = useAnunciosCreados(days[0]?.date, days.at(-1)?.date);
+  const datosCreados = creados.estado === "listo" && creados.datos.configured ? creados.datos : null;
+  const creadosPorDia = new Map(datosCreados?.dias.map((d) => [d.date, d]) ?? []);
+  const [diaElegido, setDiaElegido] = useState<string | null>(null);
+  const anunciosElegidos: AnuncioCreado[] =
+    datosCreados && diaElegido ? anunciosDelDia(datosCreados.anuncios, diaElegido) : [];
   const chartDays: CpaSpendDay[] = days.map((d) => ({
     key: d.date,
     label: shortDate(d.date),
@@ -207,7 +251,20 @@ function CpaTrendDialog({
       { key: "meta", label: "gasto en Meta", value: d.meta, color: ENTITY_COLORS.meta },
       { key: "tiktok", label: "gasto en TikTok", value: d.tiktok, color: ENTITY_COLORS.tiktok },
     ],
-    rows: dayRows(d),
+    created: datosCreados ? (creadosPorDia.get(d.date)?.total ?? 0) : undefined,
+    rows: [
+      ...dayRows(d),
+      ...(datosCreados
+        ? [
+            {
+              key: "ads",
+              color: ADS_COLOR,
+              value: count(creadosPorDia.get(d.date)?.total ?? 0),
+              label: "anuncios creados en Meta",
+            },
+          ]
+        : []),
+    ],
     notes: dayNotes(d),
   }));
   const shown = overspend.over.slice(0, SHOWN);
@@ -286,6 +343,9 @@ function CpaTrendDialog({
               altColor={CPA_ALL_COLOR}
               cpaFormat={(value) => usd(value)}
               spendFormat={(value) => usd(value).replace(/[,.]00$/, "")}
+              createdTitle="Anuncios creados en Meta por día"
+              createdColor={ADS_COLOR}
+              onPick={datosCreados ? (index) => setDiaElegido(days[index]?.date ?? null) : undefined}
             />
             <ChartLegend
               items={[
@@ -294,13 +354,83 @@ function CpaTrendDialog({
                 { key: "meta-rule", name: `Meta ${usd(t.cpaUsd)}`, color: "", mark: "rule" },
                 { key: "meta", name: "Gasto en Meta", color: ENTITY_COLORS.meta },
                 ...(hasTiktok ? [{ key: "tiktok", name: "Gasto en TikTok", color: ENTITY_COLORS.tiktok }] : []),
+                ...(datosCreados ? [{ key: "ads", name: "Anuncios creados en Meta", color: ADS_COLOR }] : []),
               ]}
             />
+            {creados.estado === "cargando" ? (
+              <p className={s.caption}>Leyendo los anuncios creados en Meta…</p>
+            ) : creados.estado === "error" ? (
+              <p className={s.caption}>Anuncios creados: {creados.mensaje}</p>
+            ) : !creados.datos.configured ? (
+              <p className={s.caption}>Anuncios creados: {creados.datos.mensaje}</p>
+            ) : (
+              <>
+                {creados.datos.noLeidas.length > 0 && (
+                  <p className={s.caption}>
+                    Anuncios creados sin {count(creados.datos.noLeidas.length)}{" "}
+                    {creados.datos.noLeidas.length === 1 ? "cuenta" : "cuentas"} de Meta que no se pudieron leer.
+                  </p>
+                )}
+                <details
+                  className={s.table}
+                  open={diaElegido != null}
+                  onToggle={(event) => {
+                    if (!(event.currentTarget as HTMLDetailsElement).open) setDiaElegido(null);
+                    else if (!diaElegido) setDiaElegido(days.at(-1)?.date ?? null);
+                  }}
+                >
+                  <summary>
+                    {diaElegido
+                      ? `Anuncios creados el ${shortDate(diaElegido)}: ${count(anunciosElegidos.length)}`
+                      : "Ver los anuncios creados (toca un día del gráfico)"}
+                  </summary>
+                  {diaElegido && (
+                    <div className={s.tableScroll}>
+                      {(creadosPorDia.get(diaElegido)?.porCuenta.length ?? 0) > 1 && (
+                        <p className={s.caption}>
+                          {creadosPorDia
+                            .get(diaElegido)!
+                            .porCuenta.map((c) => `${c.name}: ${count(c.count)}`)
+                            .join(" · ")}
+                        </p>
+                      )}
+                      {anunciosElegidos.length ? (
+                        <table>
+                          <thead>
+                            <tr>
+                              <th scope="col">Anuncio</th>
+                              <th scope="col">Campaña</th>
+                              <th scope="col">Cuenta</th>
+                              <th scope="col">Estado</th>
+                              <th scope="col">Gasto desde que se creó</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {anunciosElegidos.map((ad) => (
+                              <tr key={ad.id}>
+                                <th scope="row">{ad.name}</th>
+                                <td>{ad.campaign || "—"}</td>
+                                <td>{ad.accountName}</td>
+                                <td>{estadoAnuncio(ad.status)}</td>
+                                <td>{ad.spend == null ? "Sin dato" : money(ad.spend, ad.currency)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <p className={s.caption}>Ese día no se creó ningún anuncio en Meta.</p>
+                      )}
+                    </div>
+                  )}
+                </details>
+              </>
+            )}
             <p className={s.caption}>
               La distancia entre las dos líneas son los anulados de ese día. La escala del CPA no parte de cero:
               está ajustada para ver el cambio. Punto hueco: día abierto,
               todavía pueden anularse pedidos. Círculo punteado: día sin datos suficientes. La línea se corta donde
-              falta el gasto o no hay datos suficientes. Hoy no se dibuja: sigue en curso.
+              falta el gasto o no hay datos suficientes. Hoy no se dibuja: sigue en curso. Anuncios creados: los que
+              Meta tiene con fecha de creación ese día (hora de la tienda); los eliminados después pueden no aparecer.
             </p>
             <details className={s.table}>
               <summary>Ver los datos por día</summary>
@@ -313,6 +443,7 @@ function CpaTrendDialog({
                       <th scope="col">Gasto</th>
                       <th scope="col">CPA real</th>
                       <th scope="col">CPA con todos</th>
+                      {datosCreados && <th scope="col">Anuncios creados</th>}
                       <th scope="col">Nota</th>
                     </tr>
                   </thead>
@@ -326,6 +457,7 @@ function CpaTrendDialog({
                         <td>{d.spendUsd == null ? "Sin dato" : usd(d.spendUsd)}</td>
                         <td>{d.cpa == null ? "Sin dato" : usd(d.cpa)}</td>
                         <td>{d.cpaAll == null ? "Sin dato" : usd(d.cpaAll)}</td>
+                        {datosCreados && <td>{count(creadosPorDia.get(d.date)?.total ?? 0)}</td>}
                         <td>{dayNotes(d).join(" ") || "—"}</td>
                       </tr>
                     ))}

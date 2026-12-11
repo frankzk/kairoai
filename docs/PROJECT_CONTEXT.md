@@ -1951,3 +1951,11 @@ El botón de descarga del Excel no consulta nada más: arma el archivo con esa l
 - `lib/planilla-cierre.ts` (`verificarCierre`): por quincena compara los colones de cada abono vigente con su gasto (sin gasto, gasto borrado o monto distinto). `leerQuincena` devuelve `cierre` y `PlanillaTab` muestra “Los N abonos ya están en el Cierre mensual de <mes>” o la lista de abonos que no cuadran.
 - Al 09/12/2026 no había abonos registrados: la planilla del cierre eran filas manuales hasta 2026-08 (CR) y 2026-07 (HN).
 - Pruebas: `tests/planilla-cierre.test.ts`, `tests/expenses-route-planilla.test.ts`.
+
+## Marketing: anuncios creados por día (11/12/2026)
+
+- En Resumen › CPA real › Tendencia del CPA, debajo de "Gasto por día", un tercer panel de barras: **Anuncios creados en Meta por día** (mismo eje de días, su propia escala). Tooltip, leyenda y la tabla "Ver los datos por día" incluyen el conteo.
+- Tocar un día (clic o Enter) abre la lista de los anuncios creados ese día: nombre, campaña, cuenta, estado y gasto en el rango, más el reparto por cuenta.
+- Ruta `GET /api/marketing/anuncios-creados?store&from&to` (permiso marketing por el prefijo de `lib/permisos.ts`). Lee de cada cuenta Meta de la tienda `act_X/ads?updated_since=…` con `created_time` y filtra por el día en la hora de la tienda; el gasto sale de `insights?level=ad` en lotes de 50. Caché de 5 min por tienda+rango. Si una cuenta falla se dice cuántas faltaron; sin configuración de Meta, dice qué variables faltan.
+- Código: `lib/marketing-anuncios-creados.ts` (puro), `lib/marketing-anuncios-creados-server.ts`, `components/marketing/charts.tsx` (`CpaSpendChart` acepta `created` por día y `onPick`), `components/marketing/CpaTrend.tsx`. Pruebas: `tests/marketing-anuncios-creados.test.ts`.
+- Solo Meta: TikTok llega por Make como gasto diario, sin la lista de anuncios.
