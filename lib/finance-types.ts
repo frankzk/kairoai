@@ -338,6 +338,17 @@ export interface MoovinTrackingRow {
   checked_at: string;
 }
 
+/**
+ * Lo que la pantalla de Finanzas usa de una guia para pintar el estado del
+ * courier. Va SIN `events`: el historial es casi todo el peso de la tabla
+ * (12/12/2026: 55 MB de 57 en Moovin) y solo hace falta al abrir una guia o al
+ * exportar. Ver lib/courier-tracking-resumen.ts.
+ */
+export type MoovinTrackingResumen = Pick<
+  MoovinTrackingRow,
+  "id_package" | "latest_status" | "latest_group" | "latest_at" | "has_incident"
+>;
+
 export interface ForzaTrackingRow {
   store_id: number;
   guide_number: string;
@@ -355,6 +366,12 @@ export interface ForzaTrackingRow {
   historial?: boolean;
   checked_at: string;
 }
+
+/** Igual que MoovinTrackingResumen, para Forza. */
+export type ForzaTrackingResumen = Pick<
+  ForzaTrackingRow,
+  "guide_number" | "tracking_number" | "latest_status" | "latest_group" | "latest_at" | "has_incident"
+>;
 
 /**
  * Rastreo de los couriers de Honduras que Kairo lee de su pagina publica

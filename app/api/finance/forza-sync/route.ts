@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { normalizeForzaGuide } from "@/lib/forza";
 import { getRequiredStoreFromBody, getRequiredStoreFromSearchParams } from "@/lib/stores";
-import { getRecentlyCheckedForzaGuides, listForzaTracking } from "@/lib/finance";
+import { getRecentlyCheckedForzaGuides } from "@/lib/finance";
+import { leerPreparadoForza, listForzaTrackingResumen } from "@/lib/courier-tracking-resumen";
 import { refreshFinanceDatasetCache } from "@/app/api/finance/_shared/orders-dataset";
 import { syncForzaGuides } from "@/lib/forza-sync";
 
@@ -31,8 +32,13 @@ export async function GET(req: NextRequest) {
       { status: 400 }
     );
   }
+  // Igual que Moovin: el estado de cada guia sin su historial, y `?preparado=1`
+  // con solo la fecha de ingreso a "Por preparar" para el export.
   try {
-    const rows = await listForzaTracking(store.id);
+    if (req.nextUrl.searchParams.get("preparado") === "1") {
+      return NextResponse.json({ preparado: await leerPreparadoForza(store.id) });
+    }
+    const rows = await listForzaTrackingResumen(store.id);
     return NextResponse.json({ rows, total: rows.length });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Error al leer tracking Forza";

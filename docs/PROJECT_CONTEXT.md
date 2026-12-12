@@ -2007,4 +2007,16 @@ Qué cambia:
 
 No cambia qué datos ve cada pantalla ni su frescura (L2 sigue siendo la fuente). Pruebas: `tests/orders-dataset-memoria.test.ts`.
 
-Pendiente, fuera de este cambio: `GET /api/finance/moovin-sync` devuelve las 18 376 filas de `moovin_tracking` con sus eventos (unos 27 MB) cada vez que se abre Gestión; y el armado del dataset sigue leyendo todos los pedidos de la tienda.
+Pendiente, fuera de este cambio: el armado del dataset sigue leyendo todos los pedidos de la tienda (y `moovin_tracking` / `forza_tracking` completos, con eventos). La lista de guías que bajaba la pantalla se resolvió en la sección siguiente.
+
+## Finanzas: la lista de guías de Moovin y Forza viaja sin historial (12/12/2026)
+
+`GET /api/finance/moovin-sync` y `GET /api/finance/forza-sync` devolvían la tabla entera con `events` cada vez que se abría Finanzas (cualquier pestaña: lo dispara `reloadCarrierTracking` al elegir tienda). Medido el 12/12/2026: Moovin 18 376 guías = **62,5 MB** de JSON (55 MB son `events`); Forza Honduras 7 711 guías = **18 MB**. La función los cargaba completos para serializarlos (era una de las rutas que se cortaba por memoria) y el navegador los guardaba completos para pintar una etiqueta por fila.
+
+Qué usa la pantalla de esa lista: el estado, el grupo, la fecha y si hay novedad (botón de cada fila y dos columnas del export). El historial solo hacía falta en dos lugares, que ahora lo piden aparte:
+
+- **Lista liviana** (`lib/courier-tracking-resumen.ts`, tipos `MoovinTrackingResumen` / `ForzaTrackingResumen`): solo `id_package|guide_number, tracking_number (Forza), latest_status, latest_group, latest_at, has_incident`. Moovin baja a 2,7 MB y Forza a 1,4 MB. Paginada por la clave primaria (antes por `checked_at`, que cambia mientras el cron reconsulta).
+- **Modal de una guía de Moovin:** sigue consultando a Moovin en vivo; si falla, pide `GET /api/finance/moovin-tracking?idPackage=…&guardado=1`, que devuelve la fila guardada sin llamar a Moovin. Antes ese respaldo salía de la lista completa.
+- **Export de pedidos, columna «Fecha de ingreso a "Por preparar"»:** `?preparado=1` en las dos rutas devuelve `{ preparado: { guía: fecha } }`. El servidor recorre la tabla de a una página (paginado por clave, en serie) y de cada una se queda solo con la fecha, así el pico es una página y no la tabla. Si esa lectura falla, el export se corta con un aviso en vez de salir con la columna en blanco.
+
+`listMoovinTracking` / `listForzaTracking` (tabla completa) quedan solo para el armado del dataset y el cron de novedades. Pruebas: `tests/courier-tracking-resumen.test.ts`, `tests/courier-tracking-routes.test.ts`.
