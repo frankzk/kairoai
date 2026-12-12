@@ -1987,3 +1987,24 @@ Antes un lead nuevo tardaba hasta ~6 min en verse: Kairo iba a buscar los chats 
 
 - Código: `lib/marketing-pauta.ts` (puro: `clasificarEvento`, `resumirPorPersona`), `lib/marketing-pauta-server.ts` (`leerPautaDeTienda`, caché 5 min por tienda+rango, compartido por la gráfica y el tablero), `lib/marketing-anuncios-creados*.ts`, `lib/tiktok-anuncios-nuevos.ts`, `app/api/marketing/pauta-equipo/route.ts` (con `?actor=&dia=` devuelve el detalle), `components/marketing/EquipoPautaView.tsx`, `components/marketing/equipo.module.css`, `components/marketing/charts.tsx` (`created` apilado).
 - Pruebas: `tests/marketing-pauta.test.ts`, `tests/marketing-pauta-equipo-route.test.ts`, `tests/tiktok-anuncios-nuevos.test.ts`, `tests/marketing-anuncios-creados.test.ts`.
+
+## Finanzas: menos memoria en el caché del dataset (12/12/2026)
+
+Las funciones se cortaban por memoria (11 cortes en 16 h en `/api/finance/kpis`, `orders`, `logistics`, `settlements`, `moovin-sync` y el cron `shiphero-inventario`; como las rutas comparten instancia, se cae la que esté corriendo). Tamaños medidos en `finance_dataset_cache` (JSON sin comprimir): Costa Rica `rows` 33 MB, `shopifyOrders` 54 MB, `matchedSettlementRows` 19 MB, `logisticsRows` 11 MB, `settlementTraceByKey` 6 MB; Honduras 25 / 44 / 11 / 18 / 4 MB. Ya parseado ocupa varias veces eso.
+
+Qué pasaba en `app/api/finance/_shared/orders-dataset.ts`:
+- La copia en memoria (L1) vencía a los 60 s y se **volvía a bajar y parsear entera** aunque la base no hubiera cambiado, con la copia vieja todavía viva.
+- Una copia que nadie usaba **nunca se soltaba**.
+- Cada reconstrucción (crons de Moovin, iComfly, Shopify, Forza, WYN, Boxful, finance-index y finance-pendientes) dejaba el dataset **completo** fijado en la memoria de esa instancia (`setL1All`).
+- Si la lectura por secciones fallaba, se bajaba la fila vieja `full` (el dataset entero, 19 MB comprimidos, congelada el 09/12) y se servían datos de días atrás.
+
+Qué cambia:
+1. **Revalidar por marca:** vencida la copia, se piden solo `section, refreshed_at`; la sección con la misma marca se reusa y solo se baja la que cambió (`separarPorMarca`).
+2. **Soltar la copia vieja antes de parsear la nueva** (bloque sincrónico: ninguna ruta lee en el medio).
+3. **Soltar lo que no se usa hace 10 minutos** (`clavesOciosas`, `L1_IDLE_MS`).
+4. **Reconstruir ya no fija el dataset en memoria:** `reconstruirDataset` solo marca vencidas las copias de la tienda (`vencerL1`).
+5. **La fila `full` ya no se lee ni se escribe.** Si la base no contesta: copia vencida si la hay, o 503 protegido. Las filas `full` del 09/12 siguen en la tabla sin uso (34 MB): se pueden borrar.
+
+No cambia qué datos ve cada pantalla ni su frescura (L2 sigue siendo la fuente). Pruebas: `tests/orders-dataset-memoria.test.ts`.
+
+Pendiente, fuera de este cambio: `GET /api/finance/moovin-sync` devuelve las 18 376 filas de `moovin_tracking` con sus eventos (unos 27 MB) cada vez que se abre Gestión; y el armado del dataset sigue leyendo todos los pedidos de la tienda.
