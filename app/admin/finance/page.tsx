@@ -65,7 +65,6 @@ import {
   type Subetapa,
 } from "@/lib/confirmacion";
 import {
-  getPreparedAt,
   type CourierKairoStatus,
   type CourierGuideFilter,
   type CourierPerformanceReport,
@@ -84,9 +83,11 @@ import type {
   BusinessExpense,
   ExpenseType,
   FinanceClaim,
+  ForzaTrackingResumen,
   ForzaTrackingRow,
   LogisticsImport,
   LogisticsRow,
+  MoovinTrackingResumen,
   MoovinTrackingRow,
   PayrollStaff,
   ProductCost,
@@ -656,8 +657,8 @@ function LegacyFinancePage() {
   const [productsError, setProductsError] = useState("");
   const [expenses, setExpenses] = useState<BusinessExpense[]>([]);
   const [summary, setSummary] = useState<ProfitabilitySummary | null>(null);
-  const [moovinByPackage, setMoovinByPackage] = useState<Map<string, MoovinTrackingRow>>(new Map());
-  const [forzaByGuide, setForzaByGuide] = useState<Map<string, ForzaTrackingRow>>(new Map());
+  const [moovinByPackage, setMoovinByPackage] = useState<Map<string, MoovinTrackingResumen>>(new Map());
+  const [forzaByGuide, setForzaByGuide] = useState<Map<string, ForzaTrackingResumen>>(new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [importing, setImporting] = useState(false);
@@ -1114,7 +1115,7 @@ function LegacyFinancePage() {
         await fetch(withStore("/api/finance/moovin-sync", storeCode), { cache: "no-store" })
       );
       if (Array.isArray(json.rows)) {
-        setMoovinByPackage(new Map((json.rows as MoovinTrackingRow[]).map((r) => [r.id_package, r])));
+        setMoovinByPackage(new Map((json.rows as MoovinTrackingResumen[]).map((r) => [r.id_package, r])));
       }
     } catch {
       // sin cache; el estado cae al de Boxful/sistema.
@@ -1127,7 +1128,7 @@ function LegacyFinancePage() {
         await fetch(withStore("/api/finance/forza-sync", storeCode), { cache: "no-store" })
       );
       if (Array.isArray(json.rows)) {
-        setForzaByGuide(buildForzaTrackingMap(json.rows as ForzaTrackingRow[]));
+        setForzaByGuide(buildForzaTrackingMap(json.rows as ForzaTrackingResumen[]));
       }
     } catch {
       // sin cache; el estado cae a guia/Boxful/sistema.
@@ -1982,10 +1983,10 @@ function OrdersTab({
   logisticsImports: LogisticsImport[];
   latestLogisticsImport?: LogisticsImport;
   // moovinByPackage/forzaByGuide siguen en cliente: alimentan los botones de
-  // tracking en vivo y el estado de courier del export (cargas acotadas, NO las
-  // ~11k filas de Shopify).
-  moovinByPackage: Map<string, MoovinTrackingRow>;
-  forzaByGuide: Map<string, ForzaTrackingRow>;
+  // tracking en vivo y el estado de courier del export. Traen solo el estado
+  // de cada guia, sin su historial (ver lib/courier-tracking-resumen.ts).
+  moovinByPackage: Map<string, MoovinTrackingResumen>;
+  forzaByGuide: Map<string, ForzaTrackingResumen>;
   onReloadMoovin: () => Promise<void>;
   onReloadForza: () => Promise<void>;
   shopifyOrderCount: number;
@@ -2518,6 +2519,22 @@ function OrdersTab({
       });
       const json = await readApiJson(res);
       if (!res.ok) throw new Error(json.error ?? "No se pudo exportar");
+      // La fecha de ingreso a "Por preparar" sale del historial del courier, que
+      // ya no viaja con la lista de guias: se pide aparte y solo al exportar.
+      // Si falla, el export se corta: una columna en blanco se leeria como "sin
+      // dato" cuando en realidad no se pudo consultar.
+      const usaMoovin = selectedStore.logisticsProvider === "moovin";
+      const preparadoRes = await fetch(
+        withStore(`/api/finance/${usaMoovin ? "moovin" : "forza"}-sync?preparado=1`, selectedStore.code),
+        { cache: "no-store" }
+      );
+      const preparadoJson = await readApiJson(preparadoRes);
+      if (!preparadoRes.ok || !preparadoJson.preparado) {
+        throw new Error(
+          preparadoJson.error ?? 'No se pudo leer la fecha de ingreso a "Por preparar". Intenta exportar de nuevo.'
+        );
+      }
+      const preparado = preparadoJson.preparado as Record<string, string>;
       const exportRows = (Array.isArray(json.rows) ? (json.rows as OrderRowWithTraces[]) : []).map((row) => {
         const traces = row.traces ?? [];
         const status = mergeDispatchIntoTracking(getEffectiveTrackingStatus(row, traces), row.dispatch_view ?? null, row);
@@ -2559,7 +2576,13 @@ function OrdersTab({
           // "CREADO"): cuando el remitente empezo a preparar el paquete.
           // Vacio si el tracking de esa guia todavia no se consulto.
           'Fecha de ingreso a "Por preparar"': (() => {
-            const prepareAt = getPreparedAt(moovin?.events, forza?.events);
+            const prepareAt = usaMoovin
+              ? row.guide_number
+                ? preparado[row.guide_number]
+                : undefined
+              : forza
+                ? preparado[forza.guide_number]
+                : undefined;
             return prepareAt ? formatMoovinDate(prepareAt) : "";
           })(),
           Shopify: row.match_status === "matched" ? row.shopify_order_name : "sin match",
@@ -3390,8 +3413,8 @@ function OrdersTable({
   // Filas server-side: ya traen las trazas de liquidacion resueltas (Carril 2
   // inc.2), por eso no hace falta el settlementTraceByKey en cliente.
   rows: OrderRowWithTraces[];
-  moovinByPackage: Map<string, MoovinTrackingRow>;
-  forzaByGuide: Map<string, ForzaTrackingRow>;
+  moovinByPackage: Map<string, MoovinTrackingResumen>;
+  forzaByGuide: Map<string, ForzaTrackingResumen>;
   loading?: boolean;
   emptyLabel?: string;
   /** La ficha guardo una gestion: la tabla se relee para mover el pedido de subetapa. */
@@ -3772,8 +3795,8 @@ function normalizeGuideForStore(guide: string | undefined, store: FinanceStorePu
   return store.logisticsProvider === "forza" ? normalizeForzaGuide(trimmed) : trimmed;
 }
 
-function buildForzaTrackingMap(rows: ForzaTrackingRow[]): Map<string, ForzaTrackingRow> {
-  const map = new Map<string, ForzaTrackingRow>();
+function buildForzaTrackingMap(rows: ForzaTrackingResumen[]): Map<string, ForzaTrackingResumen> {
+  const map = new Map<string, ForzaTrackingResumen>();
   for (const row of rows) {
     const normalized = normalizeForzaGuide(row.guide_number || row.tracking_number);
     if (!normalized) continue;
@@ -3786,9 +3809,9 @@ function buildForzaTrackingMap(rows: ForzaTrackingRow[]): Map<string, ForzaTrack
 }
 
 function getForzaTrackingFromMap(
-  map: Map<string, ForzaTrackingRow>,
+  map: Map<string, ForzaTrackingResumen>,
   guide: string | undefined
-): ForzaTrackingRow | undefined {
+): ForzaTrackingResumen | undefined {
   const normalized = normalizeForzaGuide(String(guide ?? ""));
   if (!normalized) return undefined;
   return map.get(normalized) ?? map.get(normalized.replace(/^FD/i, "")) ?? map.get(String(guide).trim().toUpperCase());
@@ -3813,6 +3836,8 @@ interface MoovinTrackingResult {
   latest_at?: string | null;
   delivery_address?: string;
   events?: MoovinTrackingEvent[];
+  /** Solo en la respuesta de `guardado=1`: cuando Kairo consulto esa guia. */
+  checked_at?: string;
 }
 
 function MoovinTrackingButton({
@@ -3824,7 +3849,7 @@ function MoovinTrackingButton({
   idPackage: string;
   lastName: string;
   fullName?: string;
-  cached?: MoovinTrackingRow;
+  cached?: MoovinTrackingResumen;
 }) {
   const [open, setOpen] = useState(false);
   const groupClass =
@@ -3865,7 +3890,6 @@ function MoovinTrackingButton({
           idPackage={idPackage}
           lastName={lastName}
           fullName={fullName}
-          cached={cached}
           onClose={() => setOpen(false)}
         />
       )}
@@ -3877,51 +3901,67 @@ function MoovinTrackingModal({
   idPackage,
   lastName,
   fullName,
-  cached,
   onClose,
 }: {
   idPackage: string;
   lastName: string;
   fullName?: string;
-  cached?: MoovinTrackingRow;
   onClose: () => void;
 }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [data, setData] = useState<MoovinTrackingResult | null>(null);
+  const [guardado, setGuardado] = useState<MoovinTrackingResult | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError("");
+    setData(null);
+    setGuardado(null);
     const params = new URLSearchParams({ idPackage, lastName });
     if (fullName) params.set("fullName", fullName);
-    fetch(`/api/finance/moovin-tracking?${params.toString()}`, { cache: "no-store" })
-      .then((res) => res.json())
-      .then((json: MoovinTrackingResult) => {
+    // Si la consulta en vivo falla (Moovin bloquea, rota el id de Server Action
+    // o tarda de mas) se pide el ultimo seguimiento que Kairo guardo de esta
+    // guia, en lugar de dejar el modal vacio: el dato guardado sigue sirviendo,
+    // solo hay que avisar que no es de este momento.
+    const leerGuardado = async () => {
+      try {
+        const res = await fetch(
+          `/api/finance/moovin-tracking?${new URLSearchParams({ idPackage, guardado: "1" }).toString()}`,
+          { cache: "no-store" }
+        );
+        const json = (await res.json()) as MoovinTrackingResult;
+        if (!cancelled && json.ok && json.events?.length) setGuardado(json);
+      } catch {
+        // Sin guardado: queda el aviso del error en vivo.
+      }
+    };
+    (async () => {
+      try {
+        const res = await fetch(`/api/finance/moovin-tracking?${params.toString()}`, { cache: "no-store" });
+        const json = (await res.json()) as MoovinTrackingResult;
         if (cancelled) return;
         if (json.error || json.ok === false) {
           setError(json.error || "Moovin no devolvio datos para esta guia.");
+          await leerGuardado();
         } else {
           setData(json);
         }
-      })
-      .catch(() => {
-        if (!cancelled) setError("No se pudo consultar Moovin.");
-      })
-      .finally(() => {
+      } catch {
+        if (cancelled) return;
+        setError("No se pudo consultar Moovin.");
+        await leerGuardado();
+      } finally {
         if (!cancelled) setLoading(false);
-      });
+      }
+    })();
     return () => {
       cancelled = true;
     };
   }, [idPackage, lastName, fullName]);
 
-  // La fila ya trae la ruta completa cacheada en moovin_tracking. Si la consulta
-  // en vivo falla (Moovin bloquea, rota el id de Server Action o tarda de mas)
-  // se muestra ese historial en lugar de dejar el modal vacio: el dato guardado
-  // sigue sirviendo, solo hay que avisar que no es de este momento.
-  const fallback = !data && cached?.events?.length ? cached : null;
+  const fallback = !data ? guardado : null;
   const view = data ?? fallback;
   const events: Array<Omit<MoovinTrackingEvent, "group"> & { group: string }> = view?.events ?? [];
   // Apellido que finalmente resolvio el lookup: puede diferir del enviado cuando
@@ -4237,7 +4277,7 @@ function ForzaTrackingButton({
   cached,
 }: {
   guide: string;
-  cached?: ForzaTrackingRow;
+  cached?: ForzaTrackingResumen;
 }) {
   const groupClass =
     cached?.latest_group === "delivered"

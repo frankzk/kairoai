@@ -1,10 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { fetchMoovinTracking } from "@/lib/moovin";
-import {
-  getRecentlyCheckedMoovinPackages,
-  listMoovinTracking,
-  upsertMoovinTracking,
-} from "@/lib/finance";
+import { getRecentlyCheckedMoovinPackages, upsertMoovinTracking } from "@/lib/finance";
+import { leerPreparadoMoovin, listMoovinTrackingResumen } from "@/lib/courier-tracking-resumen";
 import { FINANCE_STORES, getStoreConfig } from "@/lib/stores";
 import { refreshFinanceDatasetCache } from "@/app/api/finance/_shared/orders-dataset";
 
@@ -37,9 +34,16 @@ interface RequestedPackage {
   fullName?: string;
 }
 
-export async function GET() {
+// La pantalla recibe el estado de cada guia SIN su historial (57 MB en Costa
+// Rica el 12/12/2026: la funcion se cortaba por memoria). El historial de una
+// guia sale de /api/finance/moovin-tracking; `?preparado=1` da solo la fecha
+// de "Por preparar" por guia, que usa el export.
+export async function GET(req: NextRequest) {
   try {
-    const rows = await listMoovinTracking();
+    if (req.nextUrl.searchParams.get("preparado") === "1") {
+      return NextResponse.json({ preparado: await leerPreparadoMoovin() });
+    }
+    const rows = await listMoovinTrackingResumen();
     return NextResponse.json({ rows, total: rows.length });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Error al leer tracking Moovin";
