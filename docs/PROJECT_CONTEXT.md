@@ -2020,3 +2020,22 @@ Qué usa la pantalla de esa lista: el estado, el grupo, la fecha y si hay noveda
 - **Export de pedidos, columna «Fecha de ingreso a "Por preparar"»:** `?preparado=1` en las dos rutas devuelve `{ preparado: { guía: fecha } }`. El servidor recorre la tabla de a una página (paginado por clave, en serie) y de cada una se queda solo con la fecha, así el pico es una página y no la tabla. Si esa lectura falla, el export se corta con un aviso en vez de salir con la columna en blanco.
 
 `listMoovinTracking` / `listForzaTracking` (tabla completa) quedan solo para el armado del dataset y el cron de novedades. Pruebas: `tests/courier-tracking-resumen.test.ts`, `tests/courier-tracking-routes.test.ts`.
+
+## Finanzas: el armado del dataset le pide menos a la base (13/12/2026)
+
+El 12/12/2026 a las 21:17 UTC la base (2 GB) dejó de responder y se reinició sola a las 21:25: ocho minutos sin Leads, telefonía, Finanzas ni inicio de sesión (139 cortes por tiempo en Vercel). Los errores 521/525 de Supabase ya habían aparecido el 26/11 (20:22), el 07/12 (18:21) y el 10/12 (14:24): **siempre entre el minuto :17 y el :25**, justo después del cron `finance-index` (:15).
+
+Qué corría en ese minuto (registros de Supabase):
+- `finance-index` reconstruye las tres tiendas seguidas y, solo él, **reescribía entero `finance_order_index`**: 54 176 filas, 283 MB con 8 índices, ninguna actualización HOT (`n_tup_hot_upd = 0`), 56 lotes de 1 000 filas por hora. Antes de la caída la base escribió unos 800 MB de WAL en dos minutos (lo normal: 40–90 MB cada cinco). **Nadie lee esa tabla** (era la Fase 1 de un rediseño que no siguió: ni código, ni funciones, ni vistas la consultan).
+- Cada reconstrucción leía `moovin_tracking` completa con `select *` (62 MB), **también para Honduras y El Salvador**, que no reparten con Moovin: la tabla no tiene `store_id`. Con 18 reconstrucciones por hora (6 por tienda, de día y de noche), 12 de esas lecturas eran para nada. Era la segunda tabla que más tiempo de base consumía (257 s por hora).
+
+Qué cambia:
+1. **El índice por pedido ya no se escribe.** `finance-index` llama a `refreshFinanceDatasetCache(store)` sin `writeOrderIndex`. El código queda (apagado) en `orders-dataset.ts` con la advertencia: antes de encenderlo para la Fase 2, escribir solo las filas que cambiaron.
+2. **Moovin se lee solo para las tiendas que lo usan** (`usaMoovin`, hoy Costa Rica). No cambia ningún dato: `isMoovinCourier` ya descartaba a las tiendas de Forza, y ninguna guía de Honduras o El Salvador coincide con una de Moovin (comprobado en `logistics_rows`, `forza_tracking` e `icomfly_order_payloads`).
+
+Pruebas: `tests/dataset-armado-carga.test.ts`.
+
+Pendiente, fuera de este cambio:
+- La tabla `finance_order_index` (283 MB) y las filas `full` de `finance_dataset_cache` (34 MB) quedan sin uso: se pueden vaciar.
+- Las 18 reconstrucciones por hora siguen corriendo aunque nada haya cambiado (a las 4 a. m. igual que al mediodía), y cada una reescribe las 9 secciones de la caché: los lectores las vuelven a bajar aunque sean idénticas. Escribir solo la sección que cambió ahorraría las dos cosas.
+- `icomfly_order_payloads` es la tabla que más tiempo de base consume (275 s por hora, consultas de hasta 6,5 s).

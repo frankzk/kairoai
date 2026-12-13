@@ -29,9 +29,10 @@ async function run(storeFilter: string | null) {
   for (const publicStore of targets) {
     const store = getStoreConfig(publicStore.code);
     try {
-      // El cron es el único que puebla el índice por pedido (finance_order_index,
-      // Fase 1): 1 vez/hora/tienda, fuera del path del request y de las mutaciones.
-      const rowCount = await refreshFinanceDatasetCache(store, { writeOrderIndex: true });
+      // Ya NO reescribe el indice por pedido (finance_order_index): nadie lo lee
+      // y hacerlo cada hora saturaba la base (ver writeFinanceOrderIndex en
+      // orders-dataset.ts). Queda como la reconstruccion horaria de respaldo.
+      const rowCount = await refreshFinanceDatasetCache(store);
       // EN_COLA: otra reconstruccion corria; la hace finance-pendientes.
       results.push({ store: store.code, row_count: rowCount === EN_COLA ? 0 : rowCount, ...(rowCount === EN_COLA ? { en_cola: true } : {}) });
     } catch (err) {

@@ -319,6 +319,11 @@ async function writeDatasetCache(store: FinanceStorePublic, data: OrdersDataset)
  */
 export const MAX_PEDIDOS_DATASET = 100_000;
 
+/** La tienda reparte con Moovin (hoy, solo Costa Rica). */
+export function usaMoovin(store: Pick<FinanceStorePublic, "logisticsProvider">): boolean {
+  return store.logisticsProvider === "moovin";
+}
+
 // Ensambla el dataset crudo->filas trackeables. Mismo orden de operaciones que
 // page.tsx: persistidos->summary, mapas de tracking por guia, traces de
 // liquidacion, y buildVisibleOrderRows.
@@ -333,7 +338,12 @@ async function buildDataset(store: FinanceStorePublic): Promise<OrdersDataset> {
   const [persisted, logisticsRows, moovin, forza, wyn, c807, cargo, settlementRows, imports, icomflyOrders, crudosIcomfly, dropOrders] = await Promise.all([
     listPersistedShopifyOrders(MAX_PEDIDOS_DATASET, 0, store.id),
     listLogisticsRows(undefined, store.id),
-    listMoovinTracking(),
+    // Moovin solo reparte en las tiendas que lo tienen de courier. La tabla es
+    // global (sin store_id) y pesa 62 MB con su historial: leerla tambien para
+    // Honduras y El Salvador eran 12 de las 18 lecturas por hora, para nada
+    // (13/12/2026: ninguna guia de esas tiendas coincide con una de Moovin, y
+    // isMoovinCourier ya las descarta).
+    usaMoovin(store) ? listMoovinTracking() : Promise.resolve([]),
     listForzaTracking(store.id),
     listWynTracking(store.id),
     envio("c807"),
@@ -623,6 +633,14 @@ export async function getOrdersDataset<S extends DatasetSection>(
 // filtro derivados, para que la Fase 2 filtre/pagine/cuente en SQL (O(página)).
 // Es ADITIVO: nada lo lee aún. Best-effort y time-boxed: si falla, NO rompe el
 // refresh del dataset cache (que es lo que hoy sirve al endpoint).
+//
+// APAGADO desde el 13/12/2026: ningun llamador pasa `writeOrderIndex`. El cron
+// finance-index lo reescribia entero cada hora: 54.176 filas con 8 indices,
+// ninguna actualizacion HOT, unos 800 MB de WAL en dos minutos, para una tabla
+// que nadie lee. Las cuatro caidas de la base registradas (26/11, 07/12, 10/12
+// y 12/12) fueron entre el minuto :17 y el :25, justo despues de ese cron
+// (:15). Antes de volver a encenderlo para la Fase 2: escribir solo las filas
+// que cambiaron, no la tabla entera.
 // ---------------------------------------------------------------------------
 const ORDER_INDEX_TABLE = "finance_order_index";
 const ORDER_INDEX_BATCH = 1000;
@@ -777,9 +795,8 @@ async function reconstruirDataset(
   // No se guarda el dataset recien armado en la memoria de esta instancia
   // (ver vencerL1): la proxima lectura baja de la base solo lo que cambio.
   vencerL1(store);
-  // Índice por pedido (Fase 1): SOLO cuando el llamador lo pide (el cron
-  // finance-index, 1/hora/tienda). Las mutaciones no lo escriben para no cargar
-  // ~15k filas en cada cambio; nada lo LEE aún, así que su frescura horaria basta.
+  // Índice por pedido (Fase 1): SOLO cuando el llamador lo pide. Hoy no lo pide
+  // nadie (ver el comentario de writeFinanceOrderIndex).
   // Best-effort: un fallo aquí NO debe tumbar el refresh del dataset cache.
   if (options.writeOrderIndex) {
     try {
