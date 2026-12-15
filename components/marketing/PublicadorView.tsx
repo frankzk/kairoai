@@ -94,6 +94,20 @@ const ETIQUETA_ESTADO: Record<Publicacion["estado"], string> = {
   cancelado: "Descartado",
 };
 
+/** Cómo llama Ads Manager a cada botón. Uno que no está aquí se muestra tal como viene. */
+const BOTON: Record<string, string> = {
+  WHATSAPP_MESSAGE: "Enviar mensaje de WhatsApp",
+  SEE_DETAILS: "Ver detalles",
+  LEARN_MORE: "Más información",
+  SHOP_NOW: "Comprar",
+  ORDER_NOW: "Pedir ahora",
+  BUY_NOW: "Comprar ahora",
+  GET_OFFER: "Obtener oferta",
+  SIGN_UP: "Registrarte",
+  CONTACT_US: "Contactarnos",
+  MESSAGE_PAGE: "Enviar mensaje",
+};
+
 const duracion = (ms: number | null) => {
   if (ms == null) return null;
   const seg = Math.round(ms / 1000);
@@ -112,6 +126,7 @@ export function PublicadorView() {
   const store = useMarketingStore();
   const zona = marketingStoreInfo(store).timezone;
   const fecha = useMemo(() => new Intl.DateTimeFormat("es-CR", { timeZone: zona, day: "2-digit", month: "2-digit", hour: "numeric", minute: "2-digit" }), [zona]);
+  const dia = useMemo(() => new Intl.DateTimeFormat("es-CR", { timeZone: zona, day: "2-digit", month: "2-digit" }), [zona]);
 
   const api = useCallback(
     async <T,>(consulta: string, cuerpo?: Record<string, unknown>): Promise<{ ok: true; datos: T } | { ok: false; error: string; status: number }> => {
@@ -628,7 +643,11 @@ export function PublicadorView() {
                         <span className={s.tarjetaMeta}>
                           {[peso(c.bytes), c.ancho && c.alto ? `${c.ancho}×${c.alto}` : null].filter(Boolean).join(" · ")}
                         </span>
-                        {c.publicado && <span className={s.yaPublicado}>Ya publicado · {fecha.format(new Date(c.publicado.ultimo.fecha))}</span>}
+                        {c.publicado && (
+                          <span className={s.yaPublicado} title={`${c.publicado.ultimo.anuncio} · ${c.publicado.ultimo.conjunto}`}>
+                            Ya publicado el {dia.format(new Date(c.publicado.ultimo.fecha))}
+                          </span>
+                        )}
                         {c.problemas[0] && <span className={s.error}>{c.problemas[0]}</span>}
                       </button>
                       <button type="button" className={s.ver} onClick={() => setViendo(c)} aria-label={`Ver ${c.nombre}`}>
@@ -741,7 +760,7 @@ export function PublicadorView() {
                 </div>
                 <div>
                   <dt>Botón</dt>
-                  <dd>{plantilla.boton?.type.replace(/_/g, " ").toLowerCase() ?? "Sin botón"}</dd>
+                  <dd>{plantilla.boton ? (BOTON[plantilla.boton.type] ?? plantilla.boton.type.replace(/_/g, " ").toLowerCase()) : "Sin botón"}</dd>
                 </div>
                 <div>
                   <dt>Opciones de texto</dt>
