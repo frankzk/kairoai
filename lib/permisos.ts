@@ -22,6 +22,7 @@ export const PERMISOS = [
   "pedidos",
   "finanzas",
   "marketing",
+  "marketing_publicar",
   "upsell",
   "config",
   "usuarios",
@@ -43,6 +44,10 @@ export const PERMISO_INFO: Record<Permiso, { label: string; detalle: string }> =
   pedidos: { label: "Gestión de pedidos", detalle: "Pedidos, despacho, auditoría, notas y archivos de logística" },
   finanzas: { label: "Finanzas", detalle: "Liquidaciones, gastos, cierre mensual, productos y costos" },
   marketing: { label: "Marketing", detalle: "Dashboard de campañas, inversión, costo por pedido, productos y stock de las tiendas Mireva que tenga asignadas (Costa Rica, Honduras, El Salvador)" },
+  marketing_publicar: {
+    label: "Marketing: publicar anuncios",
+    detalle: "Crea anuncios, conjuntos y campañas en Meta desde una carpeta de Drive y los activa. Necesita además el permiso de Marketing y la tienda",
+  },
   upsell: { label: "Upsells", detalle: "Reglas de venta adicional" },
   config: { label: "Configuración", detalle: "Agente de voz, telefonía y conexiones" },
   usuarios: { label: "Usuarios", detalle: "Crear usuarios y darles accesos" },
@@ -274,6 +279,10 @@ export const REGLAS: Regla[] = [
   // los cambios de Marketing.
   { ruta: "/api/marketing/cost-cap-move", exige: P("marketing") },
   { ruta: "/api/marketing/budget-change", exige: P("marketing") },
+  // Publicador (15/12/2026): la tercera escritura en Meta y la única que crea
+  // anuncios nuevos. Toda la ruta (hasta ver la carpeta de Drive) pide su
+  // permiso propio; cada ruta comprueba ADEMAS Marketing y la tienda.
+  { ruta: "/api/marketing/publicador", exige: P("marketing_publicar") },
   { ruta: "/api/finance/orders", exige: P(...OPERACION) },
   { ruta: "/api/woo/orders", exige: P(...OPERACION) },
   { ruta: "/api/italia", exige: P(...OPERACION) },
