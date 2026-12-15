@@ -2066,7 +2066,7 @@ Pestaña nueva **Publicar** en Marketing. Toma los videos e imágenes de una car
 
 **Drive** (`lib/drive.ts`, `lib/drive-server.ts`): cuenta de servicio de solo lectura; la clave va en `GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON` (el JSON de Google Cloud, sensible) y la carpeta se comparte como lector con su correo. Sin librería de Google: el token se firma con `node:crypto`. La cuadrícula usa la miniatura que Drive ya generó (`/api/marketing/publicador/miniatura`), no baja videos; al abrir uno se reproduce reenviando el `Range` del navegador (`/video`). «Ya publicado» se decide por contenido (md5), no por nombre.
 
-**Tabla** `marketing_publicaciones` (migración `20261215120000`, **pendiente de aplicar**): cola y registro, un renglón por anuncio (archivo de origen, destino, plantilla, paso, ids de Meta, quién lo publicó y quién lo activó). `tomado_hasta` evita que dos clics o dos pestañas trabajen el mismo renglón.
+**Tabla** `marketing_publicaciones` (migración `20261215120000`, aplicada en producción el 15/12/2026 con aprobación del dueño): cola y registro, un renglón por anuncio (archivo de origen, destino, plantilla, paso, ids de Meta, quién lo publicó y quién lo activó). `tomado_hasta` evita que dos clics o dos pestañas trabajen el mismo renglón.
 
 **Rutas**: `GET/POST /api/marketing/publicador` (estado, destinos, lote, paso, reintentar, cancelar, activar), `/carpeta`, `/miniatura`, `/video`.
 
@@ -2089,6 +2089,6 @@ Pestaña nueva **Publicar** en Marketing. Toma los videos e imágenes de una car
 1. Google Cloud: crear un proyecto (o usar uno), habilitar «Google Drive API», crear una cuenta de servicio y descargar su clave JSON.
 2. Vercel: variable `GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON` con el contenido del JSON, marcada como sensible, en Producción; volver a desplegar.
 3. Drive: compartir la carpeta de creativos, como lector, con el correo de la cuenta de servicio.
-4. Aplicar la migración `20261215120000_marketing_publicaciones.sql`.
+4. ~~Aplicar la migración `20261215120000_marketing_publicaciones.sql`.~~ Hecho el 15/12/2026.
 5. Usuarios: dar «Marketing: publicar anuncios» a quien vaya a publicar.
 6. Primera prueba: un solo video, en un conjunto nuevo, y revisarlo en Ads Manager antes de activarlo.
