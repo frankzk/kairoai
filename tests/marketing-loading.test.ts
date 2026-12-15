@@ -267,8 +267,10 @@ describe("Publicidad tab loading", () => {
     });
     // Equipo de pauta lee el historial de Meta por su propia ruta: tampoco pide nada compartido.
     expect(marketingLoadPlan("equipo")).toEqual(marketingLoadPlan("publicidad"));
+    // Publicar (el Publicador) solo habla con su propia ruta.
+    expect(marketingLoadPlan("publicar")).toEqual(marketingLoadPlan("publicidad"));
     // Every other view still asks for the shared sources.
-    for (const view of MARKETING_VIEWS.filter((v) => v !== "publicidad" && v !== "equipo"))
+    for (const view of MARKETING_VIEWS.filter((v) => v !== "publicidad" && v !== "equipo" && v !== "publicar"))
       expect(marketingLoadPlan(view).sourceScope, view).not.toBeNull();
   });
 });

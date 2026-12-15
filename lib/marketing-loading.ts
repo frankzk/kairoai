@@ -12,7 +12,8 @@ export type MarketingView =
   | "structure"
   | "subtraction"
   | "analysis"
-  | "equipo";
+  | "equipo"
+  | "publicar";
 /** The executive view must never depend on the account-wide creative catalogue. */
 export function marketingLoadPlan(
   view: MarketingView,
@@ -48,8 +49,9 @@ export function marketingLoadPlan(
     // Publicidad reads Meta through its own route (/api/marketing/publicidad):
     // null = the shared sources are not requested at all.
     // Equipo de pauta reads Meta's change history through its own route too.
+    // Publicar (el Publicador) solo habla con su propia ruta: Drive y Meta.
     sourceScope:
-      view === "publicidad" || view === "equipo"
+      view === "publicidad" || view === "equipo" || view === "publicar"
         ? null
         : view === "report" || view === "cpa"
           ? ("report" as const)
@@ -117,6 +119,7 @@ export type MarketingTab =
   | "acciones"
   | "cpa"
   | "publicidad"
+  | "publicar"
   | "detalle";
 
 /** Detalle's sub-tabs, in order: everything that existed before the redesign. */
@@ -138,6 +141,7 @@ export const MARKETING_VIEWS: readonly MarketingView[] = [
   "acciones",
   "cpa",
   "publicidad",
+  "publicar",
   ...DETAIL_VIEWS.map(([view]) => view),
 ];
 
@@ -145,7 +149,8 @@ export function marketingTab(view: MarketingView): MarketingTab {
   return view === "resumen" ||
     view === "acciones" ||
     view === "cpa" ||
-    view === "publicidad"
+    view === "publicidad" ||
+    view === "publicar"
     ? view
     : "detalle";
 }

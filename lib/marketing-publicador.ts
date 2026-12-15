@@ -274,6 +274,11 @@ export interface PlantillaCreativo {
   urlTags: string | null;
   /** Mejoras de Advantage+ creative tal como están en la plantilla. */
   mejoras: Record<string, { enroll_status: string }> | null;
+  /**
+   * Dominio de conversión del anuncio plantilla. Meta lo exige en el anuncio
+   * cuando la campaña comparte datos con un píxel (compras en el sitio).
+   */
+  dominioConversion: string | null;
   miniatura: string | null;
 }
 
@@ -346,13 +351,15 @@ export function plantillaDeAnuncio(fila: unknown): { plantilla: PlantillaCreativ
       variosTextos: cuerposFeed.length + titulosFeed.length + descripcionesFeed.length > 0,
       urlTags: texto(creativo.url_tags) || null,
       mejoras: Object.keys(mejoras).length ? mejoras : null,
+      dominioConversion: /^[a-z0-9.-]{3,200}$/i.test(texto(ad.conversion_domain)) ? texto(ad.conversion_domain) : null,
       miniatura: texto(creativo.thumbnail_url) || null,
     },
   };
 }
 
 export type MedioNuevo =
-  | { tipo: "video"; videoId: string; miniaturaUrl: string }
+  /** `miniaturaHash`: la portada del video, ya subida a la cuenta como imagen. */
+  | { tipo: "video"; videoId: string; miniaturaHash: string }
   | { tipo: "imagen"; imageHash: string };
 
 /**
@@ -393,7 +400,7 @@ export function creativoNuevo(
   if (medio.tipo === "video") {
     historia.video_data = {
       video_id: medio.videoId,
-      image_url: medio.miniaturaUrl,
+      image_hash: medio.miniaturaHash,
       ...comunes,
       ...(varios
         ? {}
@@ -486,6 +493,29 @@ export function falloDeMeta(error: {
   if (fallo !== "rechazado") return { fallo, texto: TEXTO_FALLO[fallo] };
   const detalle = [paraPersona(error.userTitle), paraPersona(error.userMsg)].filter(Boolean).join(": ");
   return { fallo, texto: detalle ? `Meta rechazó la solicitud. ${detalle}` : TEXTO_FALLO.rechazado };
+}
+
+/** Los parámetros de `POST /act_X/ads` del anuncio nuevo: siempre EN PAUSA. */
+export function anuncioNuevo(
+  plantilla: Pick<PlantillaCreativo, "dominioConversion">,
+  datos: { nombre: string; adsetId: string; creativeId: string },
+): Record<string, string> {
+  return {
+    name: limpiarNombre(datos.nombre),
+    adset_id: datos.adsetId,
+    creative: JSON.stringify({ creative_id: datos.creativeId }),
+    status: "PAUSED",
+    ...(plantilla.dominioConversion ? { conversion_domain: plantilla.dominioConversion } : {}),
+  };
+}
+
+/** Por qué rechazó Meta un anuncio (`ad_review_feedback.global`), en un texto corto. */
+export function motivoDeRechazo(feedback: unknown): string | null {
+  const global = objeto(objeto(feedback).global);
+  const partes = Object.entries(global)
+    .map(([clave, valor]) => paraPersona(typeof valor === "string" && valor ? valor : clave))
+    .filter(Boolean);
+  return partes.length ? partes.join(" · ").slice(0, 400) : null;
 }
 
 /** El resultado de la revisión de Meta, en una palabra para la pantalla. */

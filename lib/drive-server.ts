@@ -252,6 +252,7 @@ export const ANCHO_MINIATURA = 480;
 export async function miniaturaDe(
   archivo: string,
   deps: DriveDeps = {},
+  ancho = ANCHO_MINIATURA,
 ): Promise<{ bytes: Buffer; tipo: string } | null> {
   const consulta = new URLSearchParams({ fields: "thumbnailLink,mimeType", supportsAllDrives: "true" });
   const { respuesta } = await pedir(`/files/${encodeURIComponent(archivo)}?${consulta.toString()}`, {}, deps);
@@ -268,7 +269,7 @@ export async function miniaturaDe(
   // El token solo viaja a Google: cualquier otro destino se descarta.
   if (url.protocol !== "https:" || !/(^|\.)(googleusercontent\.com|google\.com)$/.test(url.hostname)) return null;
   // Drive la entrega a 220 px ("=s220"): se pide al ancho de la cuadrícula.
-  const conAncho = /=s\d+$/.test(enlace) ? enlace.replace(/=s\d+$/, `=s${ANCHO_MINIATURA}`) : enlace;
+  const conAncho = /=s\d+$/.test(enlace) ? enlace.replace(/=s\d+$/, `=s${ancho}`) : enlace;
   const imagen = await pedir(conAncho, {}, deps);
   const tipo = imagen.respuesta.headers.get("content-type") ?? "image/jpeg";
   if (!tipo.startsWith("image/")) return null;

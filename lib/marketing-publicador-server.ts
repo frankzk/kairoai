@@ -20,7 +20,7 @@
 // el título y la explicación que Meta escribe para la persona (falloDeMeta).
 // Lo que decide es puro y está en lib/marketing-publicador.ts.
 // Pruebas: tests/marketing-publicador-server.test.ts.
-import { descargarTramo, DriveError, leerCreativo, textoDeFalloDrive, type DriveDeps } from "./drive-server";
+import { descargarTramo, DriveError, leerCreativo, miniaturaDe, textoDeFalloDrive, type DriveDeps } from "./drive-server";
 import {
   metaAuthHeaders,
   metaConfigAccountIds,
@@ -29,9 +29,11 @@ import {
   metaVersionValid,
 } from "./marketing-meta-config";
 import {
+  anuncioNuevo,
   creativoNuevo,
   estadoEnMeta,
   falloDeMeta,
+  motivoDeRechazo,
   plantillaDeAnuncio,
   type AvanceSubida,
   type FalloPublicador,
@@ -284,7 +286,7 @@ export async function conjuntosDestino(cuenta: string, campana: string, deps: Pu
 }
 
 const CAMPOS_ANUNCIO =
-  "id,name,effective_status,adset_id,creative{id,name,object_type,thumbnail_url,url_tags,object_story_spec,asset_feed_spec,degrees_of_freedom_spec}";
+  "id,name,effective_status,adset_id,conversion_domain,creative{id,name,object_type,thumbnail_url,url_tags,object_story_spec,asset_feed_spec,degrees_of_freedom_spec}";
 
 async function anunciosPor(graph: Graph, cuenta: string, campo: "adset.id" | "id", ids: string[]): Promise<Json[]> {
   const url = new URL(`${cuentaDe(graph, cuenta)}/ads`);
@@ -353,19 +355,26 @@ export async function leerDestino(cuenta: string, conjunto: string, deps: Public
 }
 
 /** El estado en Meta (revisión incluida) de los anuncios que creó el Publicador. */
-export async function estadosEnMeta(cuenta: string, anuncios: string[], deps: PublicadorDeps): Promise<Map<string, { clave: string; etiqueta: string }>> {
-  const salida = new Map<string, { clave: string; etiqueta: string }>();
+export async function estadosEnMeta(
+  cuenta: string,
+  anuncios: string[],
+  deps: PublicadorDeps,
+): Promise<Map<string, { clave: string; etiqueta: string; motivo: string | null }>> {
+  const salida = new Map<string, { clave: string; etiqueta: string; motivo: string | null }>();
   if (!anuncios.length) return salida;
   const graph = graphOf(deps);
   const url = new URL(`${cuentaDe(graph, cuenta)}/ads`);
-  url.searchParams.set("fields", "id,effective_status");
+  url.searchParams.set("fields", "id,effective_status,ad_review_feedback");
   url.searchParams.set("filtering", filtroIn("id", anuncios));
   url.searchParams.set(
     "effective_status",
     JSON.stringify(["ACTIVE", "PAUSED", "PENDING_REVIEW", "DISAPPROVED", "PREAPPROVED", "PENDING_BILLING_INFO", "CAMPAIGN_PAUSED", "ADSET_PAUSED", "IN_PROCESS", "WITH_ISSUES", "ARCHIVED", "DELETED"]),
   );
   url.searchParams.set("limit", "100");
-  for (const f of await paginas(graph, "estado de anuncios", url)) salida.set(str(f.id), estadoEnMeta(f.effective_status));
+  for (const f of await paginas(graph, "estado de anuncios", url)) {
+    const estado = estadoEnMeta(f.effective_status);
+    salida.set(str(f.id), { ...estado, motivo: estado.clave === "rechazado" ? motivoDeRechazo(f.ad_review_feedback) : null });
+  }
   return salida;
 }
 
@@ -430,10 +439,13 @@ async function mandarTramo(graph: Graph, cuenta: string, avance: Required<Pick<A
   return { desde, hasta };
 }
 
-async function subirImagen(graph: Graph, cuenta: string, bytes: Buffer, nombre: string, tipo: string): Promise<string> {
+/**
+ * Sube una imagen a la biblioteca de la cuenta y devuelve su hash. Va en
+ * `bytes` (Base64), que es la forma que documenta la referencia de adimages.
+ */
+async function subirImagen(graph: Graph, cuenta: string, bytes: Buffer): Promise<string> {
   const formulario = new FormData();
-  const seguro = nombre.replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80) || "imagen.jpg";
-  formulario.set("filename", new Blob([new Uint8Array(bytes)], { type: tipo }), seguro);
+  formulario.set("bytes", bytes.toString("base64"));
   const cuerpo = await pedir(graph, "imagen", `${cuentaDe(graph, cuenta)}/adimages`, { method: "POST", body: formulario, timeout: CHUNK_TIMEOUT_MS });
   const hash = str(obj(Object.values(obj(cuerpo.images))[0]).hash);
   if (!/^[a-f0-9]{16,64}$/.test(hash)) throw errorDeCuerpo(graph, "imagen", 200, cuerpo);
@@ -448,14 +460,46 @@ async function estadoDeVideo(graph: Graph, video: string): Promise<"listo" | "pr
   return estado === "ready" ? "listo" : estado === "error" || estado === "expired" ? "error" : "procesando";
 }
 
-/** La miniatura que Meta eligió para el video (el creativo de video la exige). */
-async function miniaturaDeVideo(graph: Graph, video: string): Promise<string | null> {
-  const url = new URL(`${raiz(graph)}/${video}/thumbnails`);
-  url.searchParams.set("fields", "uri,is_preferred");
-  const filas = arr((await leer(graph, "video miniaturas", url)).data).map(obj);
-  const elegida = filas.find((f) => f.is_preferred === true) ?? filas[0];
-  const uri = str(elegida?.uri);
-  return /^https:\/\//.test(uri) ? uri : null;
+const MINIATURA_MAX_BYTES = 8 * 1024 * 1024;
+
+/** La miniatura que Meta eligió para el video, como bytes. null si no se pudo leer. */
+async function miniaturaDeMeta(graph: Graph, video: string): Promise<Buffer | null> {
+  try {
+    const url = new URL(`${raiz(graph)}/${video}/thumbnails`);
+    url.searchParams.set("fields", "uri,is_preferred");
+    const filas = arr((await leer(graph, "video miniaturas", url)).data).map(obj);
+    const uri = str((filas.find((f) => f.is_preferred === true) ?? filas[0])?.uri);
+    let destino: URL;
+    try {
+      destino = new URL(uri);
+    } catch {
+      return null;
+    }
+    // Se baja SIN el token: es un archivo público del CDN de Meta, y el token solo viaja al Graph.
+    if (destino.protocol !== "https:" || !/(^|\.)(fbcdn\.net|facebook\.com)$/.test(destino.hostname)) return null;
+    const respuesta = await graph.fetcher(destino.toString(), { signal: AbortSignal.timeout(READ_TIMEOUT_MS), cache: "no-store" });
+    if (!respuesta.ok || !(respuesta.headers.get("content-type") ?? "").startsWith("image/")) return null;
+    const bytes = Buffer.from(await respuesta.arrayBuffer());
+    return bytes.length > 0 && bytes.length <= MINIATURA_MAX_BYTES ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * La portada del video nuevo, subida a la cuenta como imagen. El creativo de
+ * video la necesita, y la referencia pide no pasarle una dirección del CDN de
+ * Meta: por eso se sube y se usa su hash. Se toma la que eligió Meta y, si no
+ * se puede leer, la que generó Drive. null = todavía no hay ninguna.
+ */
+async function portadaDeVideo(graph: Graph, pub: Publicacion, video: string, deps: PublicadorDeps): Promise<string | null> {
+  const bytes =
+    (await miniaturaDeMeta(graph, video)) ??
+    (await miniaturaDe(pub.drive_file_id, deps.drive, 1280).then(
+      (m) => m?.bytes ?? null,
+      () => null,
+    ));
+  return bytes ? subirImagen(graph, pub.account_id, bytes) : null;
 }
 
 /* ------------------------------------------------------- Un paso del anuncio */
@@ -493,6 +537,7 @@ export async function avanzarPublicacion(
     let imageHash = pub.image_hash;
     let creativeId = pub.creative_id;
     let avance: AvanceSubida = { ...pub.avance };
+    let plantilla: PlantillaCreativo | null = null;
 
     if (!creativeId) {
       // 1. El archivo: subirlo a Meta.
@@ -503,7 +548,7 @@ export async function avanzarPublicacion(
         if (pub.drive_md5 && archivo.md5 && archivo.md5 !== pub.drive_md5)
           return error("El archivo cambió en Drive después de armar el lote. Vuelve a elegirlo.");
         const bytes = await descargarTramo(pub.drive_file_id, 0, archivo.size, deps.drive);
-        imageHash = await subirImagen(graph, pub.account_id, bytes, archivo.name, archivo.mimeType);
+        imageHash = await subirImagen(graph, pub.account_id, bytes);
         await guardar({ estado: "subiendo", image_hash: imageHash });
       }
       // `consultas` existe desde que se mandó el "finish": el video ya está entero en Meta.
@@ -548,14 +593,18 @@ export async function avanzarPublicacion(
         const estado = await estadoDeVideo(graph, videoId as string);
         if (estado === "error") return error("Meta no pudo procesar el video. Revisa el archivo (formato, códec, duración).");
         if (estado === "procesando") return espera();
-        const miniaturaUrl = await miniaturaDeVideo(graph, videoId as string);
-        // Listo pero aún sin miniatura: Meta la genera unos segundos después.
-        if (!miniaturaUrl) return espera();
-        medio = { tipo: "video", videoId: videoId as string, miniaturaUrl };
+        // La portada se guarda en `image_hash` del renglón: si el paso se corta, no se sube dos veces.
+        if (!imageHash) {
+          imageHash = await portadaDeVideo(graph, pub, videoId as string, deps);
+          // Listo pero aún sin portada: Meta (o Drive) la genera unos segundos después.
+          if (!imageHash) return espera();
+          await guardar({ image_hash: imageHash });
+        }
+        medio = { tipo: "video", videoId: videoId as string, miniaturaHash: imageHash };
       } else medio = { tipo: "imagen", imageHash: imageHash as string };
 
       // 3. El creativo, con lo que se copia del anuncio plantilla.
-      const plantilla = await leerPlantilla(pub.account_id, pub.plantilla_ad_id, deps);
+      plantilla = await leerPlantilla(pub.account_id, pub.plantilla_ad_id, deps);
       creativeId = await crear(
         graph,
         "creativo",
@@ -572,12 +621,16 @@ export async function avanzarPublicacion(
     );
     const adId = yaEsta
       ? str(yaEsta.id)
-      : await crear(graph, "anuncio", `${cuentaDe(graph, pub.account_id)}/ads`, {
-          name: pub.ad_name,
-          adset_id: pub.adset_id,
-          creative: JSON.stringify({ creative_id: creativeId }),
-          status: "PAUSED",
-        });
+      : await crear(
+          graph,
+          "anuncio",
+          `${cuentaDe(graph, pub.account_id)}/ads`,
+          anuncioNuevo(plantilla ?? (await leerPlantilla(pub.account_id, pub.plantilla_ad_id, deps)), {
+            nombre: pub.ad_name,
+            adsetId: pub.adset_id,
+            creativeId,
+          }),
+        );
     return { cambios: { estado: "creado", ad_id: adId, creative_id: creativeId, error: null }, seguir: false };
   } catch (fallo) {
     if (fallo instanceof PublicadorError) return error(fallo.texto);

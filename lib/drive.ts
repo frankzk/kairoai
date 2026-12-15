@@ -31,8 +31,8 @@ export interface CreativoDrive extends ArchivoDrive {
 
 /** Tope que Kairo acepta por archivo. Meta admite más; esto cuida el tiempo de subida. */
 export const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
-/** Tope de Kairo, no de Meta: la imagen viaja entera en una sola petición. */
-export const MAX_IMAGEN_BYTES = 30 * 1024 * 1024;
+/** El tope que la referencia de Meta da para la imagen de un anuncio ("Not to exceed 8MB"). */
+export const MAX_IMAGEN_BYTES = 8 * 1024 * 1024;
 /** Un video de anuncio más corto que esto casi siempre es un archivo equivocado. */
 export const MIN_VIDEO_MS = 1000;
 

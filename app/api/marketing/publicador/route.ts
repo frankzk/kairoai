@@ -84,7 +84,7 @@ function fallo(error: unknown) {
 }
 
 /** El renglón tal como lo ve la pantalla (sin datos internos de la subida). */
-function paraPantalla(p: Publicacion, enMeta?: { clave: string; etiqueta: string }) {
+function paraPantalla(p: Publicacion, enMeta?: { clave: string; etiqueta: string; motivo: string | null }) {
   const total = p.drive_size ?? 0;
   return {
     id: p.id,
@@ -113,7 +113,7 @@ function paraPantalla(p: Publicacion, enMeta?: { clave: string; etiqueta: string
 async function conEstadoEnMeta(filas: Publicacion[], store: string) {
   const porCuenta = new Map<string, string[]>();
   for (const f of filas) if (f.ad_id) porCuenta.set(f.account_id, [...(porCuenta.get(f.account_id) ?? []), f.ad_id]);
-  const estados = new Map<string, { clave: string; etiqueta: string }>();
+  const estados = new Map<string, { clave: string; etiqueta: string; motivo: string | null }>();
   await Promise.all(
     Array.from(porCuenta.entries()).map(async ([cuenta, ids]) => {
       try {
