@@ -80,7 +80,8 @@ describe("qué archivo sirve como anuncio", () => {
     expect(creativoDe(archivo({ mimeType: "video/x-matroska" }))?.problemas).toEqual(["Formato no admitido: usa MP4 o MOV."]);
     expect(creativoDe(archivo({ size: MAX_VIDEO_BYTES + 1 }))?.problemas[0]).toMatch(/máximo es 1024 MB/);
     expect(creativoDe(archivo({ durationMs: 400 }))?.problemas).toEqual(["El video dura menos de un segundo."]);
-    expect(creativoDe(archivo({ mimeType: "image/webp", name: "a.webp" }))?.problemas).toEqual(["Formato no admitido: usa JPG o PNG."]);
+    expect(creativoDe(archivo({ mimeType: "image/webp", name: "a.webp", size: 500_000 }))?.problemas).toEqual(["Formato no admitido: usa JPG o PNG."]);
+    expect(creativoDe(archivo({ mimeType: "image/jpeg", name: "a.jpg", size: 9 * 1024 * 1024 }))?.problemas).toEqual(["Pesa 9 MB; el máximo es 8 MB."]);
     expect(creativoDe(archivo({ size: null }))?.problemas).toEqual(["Drive no informa el tamaño del archivo."]);
   });
 
