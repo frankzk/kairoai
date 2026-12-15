@@ -238,3 +238,282 @@ export function cabenEnConjunto(actuales: number, nuevos: number): { ok: boolean
   const libres = Math.max(0, ANUNCIOS_POR_CONJUNTO - actuales);
   return { ok: nuevos <= libres, libres };
 }
+
+/* ----------------------------------------------------- Anuncio plantilla */
+
+type Json = Record<string, unknown>;
+const texto = (valor: unknown): string => (typeof valor === "string" ? valor.trim() : "");
+const lista = (valor: unknown): unknown[] => (Array.isArray(valor) ? valor : []);
+const textosDe = (valor: unknown): string[] =>
+  lista(valor)
+    .map((t) => texto(objeto(t).text))
+    .filter(Boolean);
+
+export interface Boton {
+  type: string;
+  value: Json;
+}
+
+/** Lo que se copia de un anuncio que ya existe. Nunca su video ni su imagen. */
+export interface PlantillaCreativo {
+  adId: string;
+  adName: string;
+  creativeId: string;
+  tipo: TipoCreativo;
+  pageId: string;
+  instagramUserId: string | null;
+  boton: Boton | null;
+  /** A dónde lleva: el sitio (web) o el enlace de WhatsApp. */
+  enlace: string | null;
+  destino: "whatsapp" | "web" | "otro";
+  cuerpos: string[];
+  titulos: string[];
+  descripciones: string[];
+  /** El anuncio guarda varias opciones de texto (como las arma Ads Manager). */
+  variosTextos: boolean;
+  urlTags: string | null;
+  /** Mejoras de Advantage+ creative tal como están en la plantilla. */
+  mejoras: Record<string, { enroll_status: string }> | null;
+  miniatura: string | null;
+}
+
+/**
+ * `standard_enhancements` quedó obsoleta en la v22 de la API: cada mejora se
+ * declara por separado. Si se reenvía, Meta puede rechazar el creativo.
+ */
+const MEJORAS_OBSOLETAS = new Set(["standard_enhancements"]);
+
+/**
+ * Lee un anuncio de Meta (con su `creative`) como plantilla. Devuelve el
+ * motivo cuando no sirve: carrusel, catálogo, creatividad dinámica o flexible
+ * (varios videos o imágenes en un mismo anuncio), o sin página.
+ */
+export function plantillaDeAnuncio(fila: unknown): { plantilla: PlantillaCreativo } | { error: string } {
+  const ad = objeto(fila);
+  const creativo = objeto(ad.creative);
+  const adId = idMeta(ad.id);
+  const creativeId = idMeta(creativo.id);
+  if (!adId || !creativeId) return { error: "El anuncio no tiene creativo." };
+  const historia = objeto(creativo.object_story_spec);
+  const pageId = idMeta(historia.page_id);
+  if (!pageId)
+    return { error: "Este anuncio usa una publicación ya existente o un catálogo: no sirve de plantilla. Elige otro." };
+  const video = objeto(historia.video_data);
+  const enlaceDatos = objeto(historia.link_data);
+  const esVideo = Object.keys(video).length > 0;
+  const esImagen = Object.keys(enlaceDatos).length > 0;
+  if (!esVideo && !esImagen) return { error: "Este anuncio no es de un video ni de una imagen: no sirve de plantilla." };
+  if (lista(enlaceDatos.child_attachments).length) return { error: "Este anuncio es un carrusel: no sirve de plantilla." };
+
+  const feed = objeto(creativo.asset_feed_spec);
+  if (lista(feed.videos).length > 1 || lista(feed.images).length > 1 || lista(feed.asset_customization_rules).length)
+    return { error: "Este anuncio combina varios videos o imágenes: no sirve de plantilla. Elige uno de un solo creativo." };
+
+  const datos = esVideo ? video : enlaceDatos;
+  const botonCrudo = objeto(datos.call_to_action);
+  const boton: Boton | null = texto(botonCrudo.type) ? { type: texto(botonCrudo.type), value: objeto(botonCrudo.value) } : null;
+  const enlace = texto(enlaceDatos.link) || texto(boton?.value.link) || null;
+  if (!boton && !enlace) return { error: "Este anuncio no tiene botón ni enlace: no sirve de plantilla." };
+
+  const cuerposFeed = textosDe(feed.bodies);
+  const titulosFeed = textosDe(feed.titles);
+  const descripcionesFeed = textosDe(feed.descriptions);
+  const uno = (valor: unknown) => (texto(valor) ? [texto(valor)] : []);
+
+  const mejorasCrudas = objeto(objeto(creativo.degrees_of_freedom_spec).creative_features_spec);
+  const mejoras: Record<string, { enroll_status: string }> = {};
+  for (const [nombre, valor] of Object.entries(mejorasCrudas)) {
+    const estado = texto(objeto(valor).enroll_status);
+    if (!MEJORAS_OBSOLETAS.has(nombre) && /^[a-z0-9_]{1,80}$/.test(nombre) && (estado === "OPT_IN" || estado === "OPT_OUT"))
+      mejoras[nombre] = { enroll_status: estado };
+  }
+
+  const esWhatsapp = boton?.type === "WHATSAPP_MESSAGE" || /(^|\/\/)(api\.whatsapp\.com|wa\.me)\b/.test(enlace ?? "");
+  return {
+    plantilla: {
+      adId,
+      adName: texto(ad.name),
+      creativeId,
+      tipo: esVideo ? "video" : "imagen",
+      pageId,
+      instagramUserId: idMeta(historia.instagram_user_id) ?? idMeta(historia.instagram_actor_id),
+      boton,
+      enlace,
+      destino: esWhatsapp ? "whatsapp" : /^https:\/\//.test(enlace ?? "") ? "web" : "otro",
+      cuerpos: cuerposFeed.length ? cuerposFeed : uno(datos.message),
+      titulos: titulosFeed.length ? titulosFeed : uno(esVideo ? datos.title : datos.name),
+      descripciones: descripcionesFeed.length ? descripcionesFeed : uno(esVideo ? datos.link_description : datos.description),
+      variosTextos: cuerposFeed.length + titulosFeed.length + descripcionesFeed.length > 0,
+      urlTags: texto(creativo.url_tags) || null,
+      mejoras: Object.keys(mejoras).length ? mejoras : null,
+      miniatura: texto(creativo.thumbnail_url) || null,
+    },
+  };
+}
+
+export type MedioNuevo =
+  | { tipo: "video"; videoId: string; miniaturaUrl: string }
+  | { tipo: "imagen"; imageHash: string };
+
+/**
+ * Los parámetros de `POST /act_X/adcreatives` para el anuncio nuevo: lo de la
+ * plantilla (página, Instagram, botón, enlace, textos, UTM) con el video o la
+ * imagen nuevos.
+ *
+ * `simple` = un solo texto y sin mejoras de Advantage+: es la forma más básica
+ * que acepta la API, para reintentar cuando Meta rechaza la forma completa.
+ */
+export function creativoNuevo(
+  plantilla: PlantillaCreativo,
+  medio: MedioNuevo,
+  opciones: { nombre: string; textos?: TextosAnuncio; simple?: boolean },
+): Record<string, string> {
+  const textos = opciones.textos ?? {};
+  const cuerpos = textos.cuerpos ?? plantilla.cuerpos;
+  const titulos = textos.titulos ?? plantilla.titulos;
+  const descripciones = textos.descripciones ?? plantilla.descripciones;
+  // El enlace solo se cambia en anuncios a sitio web: el de WhatsApp es fijo.
+  const enlace = plantilla.destino === "web" && textos.enlace ? textos.enlace : plantilla.enlace;
+  const boton: Boton | null = plantilla.boton
+    ? {
+        type: plantilla.boton.type,
+        value: plantilla.destino === "web" && enlace ? { ...plantilla.boton.value, link: enlace } : { ...plantilla.boton.value },
+      }
+    : null;
+  const varios =
+    !opciones.simple && (plantilla.variosTextos || cuerpos.length > 1 || titulos.length > 1 || descripciones.length > 1);
+
+  const comunes = {
+    ...(boton ? { call_to_action: boton } : {}),
+  };
+  const historia: Json = {
+    page_id: plantilla.pageId,
+    ...(plantilla.instagramUserId ? { instagram_user_id: plantilla.instagramUserId } : {}),
+  };
+  if (medio.tipo === "video") {
+    historia.video_data = {
+      video_id: medio.videoId,
+      image_url: medio.miniaturaUrl,
+      ...comunes,
+      ...(varios
+        ? {}
+        : {
+            ...(cuerpos[0] ? { message: cuerpos[0] } : {}),
+            ...(titulos[0] ? { title: titulos[0] } : {}),
+            ...(descripciones[0] ? { link_description: descripciones[0] } : {}),
+          }),
+    };
+  } else {
+    historia.link_data = {
+      image_hash: medio.imageHash,
+      ...(enlace ? { link: enlace } : {}),
+      ...comunes,
+      ...(varios
+        ? {}
+        : {
+            ...(cuerpos[0] ? { message: cuerpos[0] } : {}),
+            ...(titulos[0] ? { name: titulos[0] } : {}),
+            ...(descripciones[0] ? { description: descripciones[0] } : {}),
+          }),
+    };
+  }
+
+  const parametros: Record<string, string> = {
+    name: limpiarNombre(opciones.nombre),
+    object_story_spec: JSON.stringify(historia),
+  };
+  if (varios) {
+    const enLista = (valores: string[]) => valores.map((text) => ({ text }));
+    parametros.asset_feed_spec = JSON.stringify({
+      ...(cuerpos.length ? { bodies: enLista(cuerpos) } : {}),
+      ...(titulos.length ? { titles: enLista(titulos) } : {}),
+      ...(descripciones.length ? { descriptions: enLista(descripciones) } : {}),
+      optimization_type: "DEGREES_OF_FREEDOM",
+    });
+  }
+  if (!opciones.simple && plantilla.mejoras)
+    parametros.degrees_of_freedom_spec = JSON.stringify({ creative_features_spec: plantilla.mejoras });
+  if (plantilla.urlTags) parametros.url_tags = plantilla.urlTags;
+  return parametros;
+}
+
+/* ------------------------------------------------------- Errores de Meta */
+
+export type FalloPublicador = "token" | "permiso" | "limite" | "temporal" | "rechazado";
+
+const TEXTO_FALLO: Record<FalloPublicador, string> = {
+  token: "El token de Meta de esta tienda venció o no es válido.",
+  permiso: "El token de Meta no tiene permiso para esto en esa cuenta o página.",
+  limite: "Meta está limitando las solicitudes de esta cuenta. Espera unos minutos antes de seguir.",
+  temporal: "Meta no respondió a tiempo. No se sabe si lo creó: revisa antes de reintentar.",
+  rechazado: "Meta rechazó la solicitud.",
+};
+
+/** Lo que Meta escribe para la persona en un error (título y explicación), acotado. */
+const paraPersona = (valor: unknown): string =>
+  typeof valor === "string"
+    ? valor
+        .replace(/[\u0000-\u001f\u007f]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 220)
+    : "";
+
+/**
+ * Traduce un error del Graph. Para un rechazo se muestra el título y la
+ * explicación que Meta escribe PARA la persona (`error_user_title` y
+ * `error_user_msg`): sin eso no se sabe qué corregir. El mensaje técnico
+ * (`message`) no se muestra nunca: va solo al registro del servidor.
+ */
+export function falloDeMeta(error: {
+  http: number;
+  code?: number | null;
+  transient?: boolean;
+  userTitle?: unknown;
+  userMsg?: unknown;
+}): { fallo: FalloPublicador; texto: string } {
+  const { http, code } = error;
+  const fallo: FalloPublicador =
+    code === 190 || http === 401
+      ? "token"
+      : code === 10 || code === 3 || code === 294 || (code != null && code >= 200 && code <= 299) || http === 403
+        ? "permiso"
+        : code === 4 || code === 17 || code === 32 || code === 613 || (code != null && code >= 80000 && code <= 80014) || http === 429
+          ? "limite"
+          : error.transient || code === 1 || code === 2 || http === 0 || http >= 500
+            ? "temporal"
+            : "rechazado";
+  if (fallo !== "rechazado") return { fallo, texto: TEXTO_FALLO[fallo] };
+  const detalle = [paraPersona(error.userTitle), paraPersona(error.userMsg)].filter(Boolean).join(": ");
+  return { fallo, texto: detalle ? `Meta rechazó la solicitud. ${detalle}` : TEXTO_FALLO.rechazado };
+}
+
+/** El resultado de la revisión de Meta, en una palabra para la pantalla. */
+export function estadoEnMeta(effectiveStatus: unknown): { clave: string; etiqueta: string } {
+  switch (texto(effectiveStatus)) {
+    case "ACTIVE":
+      return { clave: "activo", etiqueta: "Activo" };
+    case "PAUSED":
+      return { clave: "pausa", etiqueta: "En pausa" };
+    case "ADSET_PAUSED":
+      return { clave: "pausa", etiqueta: "En pausa (conjunto en pausa)" };
+    case "CAMPAIGN_PAUSED":
+      return { clave: "pausa", etiqueta: "En pausa (campaña en pausa)" };
+    case "PENDING_REVIEW":
+    case "IN_PROCESS":
+      return { clave: "revision", etiqueta: "En revisión de Meta" };
+    case "PREAPPROVED":
+      return { clave: "pausa", etiqueta: "Aprobado, sin activar" };
+    case "DISAPPROVED":
+      return { clave: "rechazado", etiqueta: "Rechazado por Meta" };
+    case "WITH_ISSUES":
+      return { clave: "rechazado", etiqueta: "Con problemas" };
+    case "PENDING_BILLING_INFO":
+      return { clave: "rechazado", etiqueta: "Falta método de pago" };
+    case "DELETED":
+    case "ARCHIVED":
+      return { clave: "borrado", etiqueta: "Borrado o archivado en Meta" };
+    default:
+      return { clave: "desconocido", etiqueta: "Sin dato de Meta" };
+  }
+}

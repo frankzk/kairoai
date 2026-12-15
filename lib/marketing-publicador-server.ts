@@ -1,0 +1,602 @@
+// Publicador de Marketing (15/12/2026): lectura y ESCRITURA en Meta. Solo
+// servidor: el token se lee aquí y nunca sale.
+//
+// Es la tercera escritura de Kairo en Meta (las otras: "Pasar a COST CAP" y
+// "Cambiar presupuesto"). Lo que puede escribir ESTE módulo:
+//   POST /act_X/advideos              → sube UN video por partes (start, transfer, finish).
+//   POST /act_X/adimages              → sube UNA imagen.
+//   POST /act_X/adcreatives           → UN creativo con ese video o imagen.
+//   POST /act_X/ads                   → UN anuncio EN PAUSA en un conjunto que existe.
+//   POST /<conjunto>/copies           → UN conjunto EN PAUSA, copia de otro, en una CBO que existe.
+//   POST /<conjunto> name=…           → el nombre de ese conjunto recién copiado.
+//   POST /<anuncio|conjunto> status=ACTIVE → activar lo que este módulo creó, con otro clic.
+// Nunca toca presupuestos ni pujas, nunca borra, nunca crea campañas (eso es
+// otra entrega) y nada es automático: no hay cron, cada paso sale de un clic.
+//
+// Lecturas, siempre por los bordes de la cuenta (NUNCA `?ids=`: Meta rechazó
+// esa consulta en estas cuentas, ver lib/marketing-publicidad-server.ts).
+//
+// Nunca se reenvía el mensaje técnico de Meta; de un rechazo se muestra solo
+// el título y la explicación que Meta escribe para la persona (falloDeMeta).
+// Lo que decide es puro y está en lib/marketing-publicador.ts.
+// Pruebas: tests/marketing-publicador-server.test.ts.
+import { descargarTramo, DriveError, leerCreativo, textoDeFalloDrive, type DriveDeps } from "./drive-server";
+import {
+  metaAuthHeaders,
+  metaConfigAccountIds,
+  metaConfigFor,
+  metaPendingMessage,
+  metaVersionValid,
+} from "./marketing-meta-config";
+import {
+  creativoNuevo,
+  estadoEnMeta,
+  falloDeMeta,
+  plantillaDeAnuncio,
+  type AvanceSubida,
+  type FalloPublicador,
+  type MedioNuevo,
+  type PlantillaCreativo,
+  type Publicacion,
+} from "./marketing-publicador";
+import type { FinanceStoreCode } from "./store-config";
+
+type Env = Record<string, string | undefined>;
+type Json = Record<string, unknown>;
+const obj = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {});
+const str = (value: unknown): string => (typeof value === "string" ? value : typeof value === "number" ? String(value) : "");
+const arr = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+const ID = /^\d{1,40}$/;
+
+const READ_TIMEOUT_MS = 20_000;
+const WRITE_TIMEOUT_MS = 30_000;
+const CHUNK_TIMEOUT_MS = 90_000;
+/** Cuánto trabaja una llamada antes de devolver el control (la función corta a los 300 s). */
+export const PRESUPUESTO_MS = 150_000;
+/** Un tramo más grande que esto no se baja a memoria: se pide a Meta otro corte. */
+const TRAMO_MAX_BYTES = 64 * 1024 * 1024;
+const PAGINAS_MAX = 5;
+
+export interface PublicadorDeps {
+  store?: FinanceStoreCode | string;
+  env?: Env;
+  fetcher?: typeof fetch;
+  now?: () => number;
+  drive?: DriveDeps;
+}
+
+interface Graph {
+  version: string;
+  token: string;
+  headers: Record<string, string>;
+  fetcher: typeof fetch;
+  ids: string[];
+}
+
+export class PublicadorError extends Error {
+  constructor(
+    readonly fallo: FalloPublicador | "config" | "datos",
+    readonly texto: string,
+    readonly status = 502,
+  ) {
+    super(texto);
+    this.name = "PublicadorError";
+  }
+}
+
+function graphOf(deps: PublicadorDeps): Graph {
+  const config = metaConfigFor(deps.store, deps.env ?? process.env);
+  if (!config.configured || !metaVersionValid(config)) throw new PublicadorError("config", metaPendingMessage(config), 409);
+  let ids: string[];
+  try {
+    ids = metaConfigAccountIds(config);
+  } catch {
+    throw new PublicadorError("config", metaPendingMessage(config), 409);
+  }
+  return { version: config.version, token: config.token, headers: metaAuthHeaders(config), fetcher: deps.fetcher ?? fetch, ids };
+}
+
+const raiz = (graph: Graph) => `https://graph.facebook.com/${graph.version}`;
+const cuentaDe = (graph: Graph, cuenta: string) => {
+  if (!graph.ids.includes(cuenta)) throw new PublicadorError("datos", "Esa cuenta publicitaria no es de esta tienda.", 400);
+  return `${raiz(graph)}/act_${cuenta}`;
+};
+const filtroIn = (field: string, value: string[]) => JSON.stringify([{ field, operator: "IN", value }]);
+
+/** Detalle técnico al registro del servidor, sin el token. */
+function avisar(graph: Pick<Graph, "token">, paso: string, detalle: Json) {
+  const text = JSON.stringify(detalle).slice(0, 700);
+  console.warn(`[publicador] ${paso}: ${graph.token ? text.split(graph.token).join("***") : text}`);
+}
+
+function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json): PublicadorError {
+  const error = obj(cuerpo.error);
+  const code = Number.isInteger(Number(error.code)) ? Number(error.code) : null;
+  avisar(graph, paso, {
+    http,
+    code,
+    subcode: error.error_subcode ?? null,
+    type: error.type ?? null,
+    trace: error.fbtrace_id ?? null,
+    message: typeof error.message === "string" ? error.message : null,
+  });
+  const f = falloDeMeta({
+    // Un 200 sin lo esperado no se entiende: no se sabe si creó algo.
+    http: http >= 200 && http < 300 ? 0 : http,
+    code,
+    transient: error.is_transient === true,
+    userTitle: error.error_user_title,
+    userMsg: error.error_user_msg,
+  });
+  return new PublicadorError(f.fallo, f.texto, f.fallo === "limite" ? 429 : f.fallo === "rechazado" ? 422 : 502);
+}
+
+async function pedir(graph: Graph, paso: string, url: string, init: RequestInit & { timeout: number }): Promise<Json> {
+  let respuesta: Response;
+  try {
+    const { timeout, ...resto } = init;
+    respuesta = await graph.fetcher(url, {
+      ...resto,
+      headers: { ...graph.headers, ...(resto.headers as Record<string, string> | undefined) },
+      signal: AbortSignal.timeout(timeout),
+      cache: "no-store",
+      redirect: "error",
+    });
+  } catch (error) {
+    avisar(graph, paso, { error: error instanceof Error ? error.name : "error" });
+    const f = falloDeMeta({ http: 0 });
+    throw new PublicadorError(f.fallo, f.texto);
+  }
+  const cuerpo = obj(await respuesta.json().catch(() => null));
+  if (!respuesta.ok || cuerpo.error) throw errorDeCuerpo(graph, paso, respuesta.status, cuerpo);
+  return cuerpo;
+}
+
+const leer = (graph: Graph, paso: string, url: URL) => pedir(graph, paso, url.toString(), { method: "GET", timeout: READ_TIMEOUT_MS });
+
+const escribir = (graph: Graph, paso: string, url: string, params: Record<string, string>, timeout = WRITE_TIMEOUT_MS) =>
+  pedir(graph, paso, url, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(params).toString(),
+    timeout,
+  });
+
+/** Todas las páginas de un borde de la cuenta (con tope). */
+async function paginas(graph: Graph, paso: string, primera: URL): Promise<Json[]> {
+  const filas: Json[] = [];
+  let url: URL | null = primera;
+  for (let i = 0; url && i < PAGINAS_MAX; i++) {
+    const cuerpo: Json = await leer(graph, paso, url);
+    for (const fila of arr(cuerpo.data)) filas.push(obj(fila));
+    const siguiente = str(obj(obj(cuerpo.paging).cursors).after);
+    if (!siguiente || !obj(cuerpo.paging).next) break;
+    url = new URL(primera.toString());
+    url.searchParams.set("after", siguiente);
+  }
+  return filas;
+}
+
+/* ---------------------------------------------------------------- Lecturas */
+
+export interface CuentaPublicador {
+  id: string;
+  nombre: string;
+  activa: boolean;
+  moneda: string | null;
+}
+
+/** Las cuentas de la tienda y si están activas (una caída no tumba a las demás). */
+export async function cuentasDelPublicador(deps: PublicadorDeps): Promise<CuentaPublicador[]> {
+  const graph = graphOf(deps);
+  return Promise.all(
+    graph.ids.map(async (id) => {
+      try {
+        const url = new URL(`${raiz(graph)}/act_${id}`);
+        url.searchParams.set("fields", "id,name,account_status,currency");
+        const cuerpo = await leer(graph, "cuenta", url);
+        return { id, nombre: str(cuerpo.name) || id, activa: Number(cuerpo.account_status) === 1, moneda: str(cuerpo.currency) || null };
+      } catch {
+        return { id, nombre: id, activa: false, moneda: null };
+      }
+    }),
+  );
+}
+
+/** ¿El token puede crear anuncios? "desconocido" si Meta no lo dice (no bloquea). */
+export async function permisoDeEscritura(deps: PublicadorDeps): Promise<"si" | "no" | "desconocido"> {
+  const graph = graphOf(deps);
+  try {
+    const cuerpo = await leer(graph, "permisos", new URL(`${raiz(graph)}/me/permissions`));
+    const filas = arr(cuerpo.data).map(obj);
+    if (!filas.length) return "desconocido";
+    return filas.some((f) => str(f.permission) === "ads_management" && str(f.status) === "granted") ? "si" : "no";
+  } catch {
+    return "desconocido";
+  }
+}
+
+export interface CampanaDestino {
+  id: string;
+  nombre: string;
+  estado: string;
+  objetivo: string;
+  /** El presupuesto está en la campaña (CBO). */
+  cbo: boolean;
+  puja: string;
+}
+
+/** Campañas activas o en pausa de la cuenta, las CBO primero. */
+export async function campanasDestino(cuenta: string, deps: PublicadorDeps): Promise<CampanaDestino[]> {
+  const graph = graphOf(deps);
+  const url = new URL(`${cuentaDe(graph, cuenta)}/campaigns`);
+  url.searchParams.set("fields", "id,name,effective_status,objective,daily_budget,lifetime_budget,bid_strategy");
+  url.searchParams.set("effective_status", JSON.stringify(["ACTIVE", "PAUSED"]));
+  url.searchParams.set("limit", "200");
+  const filas = await paginas(graph, "campañas", url);
+  return filas
+    .filter((f) => ID.test(str(f.id)))
+    .map((f) => ({
+      id: str(f.id),
+      nombre: str(f.name),
+      estado: str(f.effective_status),
+      objetivo: str(f.objective),
+      cbo: Number(f.daily_budget) > 0 || Number(f.lifetime_budget) > 0,
+      puja: str(f.bid_strategy),
+    }))
+    .sort((a, b) => Number(b.estado === "ACTIVE") - Number(a.estado === "ACTIVE") || Number(b.cbo) - Number(a.cbo) || a.nombre.localeCompare(b.nombre, "es"));
+}
+
+export interface ConjuntoDestino {
+  id: string;
+  nombre: string;
+  campaignId: string;
+  estado: string;
+  meta: string;
+  destino: string;
+}
+
+const CAMPOS_CONJUNTO = "id,name,campaign_id,effective_status,optimization_goal,destination_type";
+
+function conjuntoDe(f: Json): ConjuntoDestino {
+  return {
+    id: str(f.id),
+    nombre: str(f.name),
+    campaignId: str(f.campaign_id),
+    estado: str(f.effective_status),
+    meta: str(f.optimization_goal),
+    destino: str(f.destination_type),
+  };
+}
+
+async function conjuntosPor(graph: Graph, cuenta: string, campo: "campaign.id" | "id", ids: string[]): Promise<ConjuntoDestino[]> {
+  const url = new URL(`${cuentaDe(graph, cuenta)}/adsets`);
+  url.searchParams.set("fields", CAMPOS_CONJUNTO);
+  url.searchParams.set("filtering", filtroIn(campo, ids));
+  url.searchParams.set("limit", "200");
+  return (await paginas(graph, "conjuntos", url)).filter((f) => ID.test(str(f.id))).map(conjuntoDe);
+}
+
+/** Los conjuntos de una campaña (sin los borrados ni archivados). */
+export async function conjuntosDestino(cuenta: string, campana: string, deps: PublicadorDeps): Promise<ConjuntoDestino[]> {
+  const graph = graphOf(deps);
+  return (await conjuntosPor(graph, cuenta, "campaign.id", [campana])).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+}
+
+const CAMPOS_ANUNCIO =
+  "id,name,effective_status,adset_id,creative{id,name,object_type,thumbnail_url,url_tags,object_story_spec,asset_feed_spec,degrees_of_freedom_spec}";
+
+async function anunciosPor(graph: Graph, cuenta: string, campo: "adset.id" | "id", ids: string[]): Promise<Json[]> {
+  const url = new URL(`${cuentaDe(graph, cuenta)}/ads`);
+  url.searchParams.set("fields", CAMPOS_ANUNCIO);
+  url.searchParams.set("filtering", filtroIn(campo, ids));
+  url.searchParams.set("limit", "100");
+  return paginas(graph, "anuncios", url);
+}
+
+export interface AnuncioPlantilla {
+  id: string;
+  nombre: string;
+  estado: string;
+  /** null = no sirve de plantilla; `motivo` dice por qué. */
+  plantilla: PlantillaCreativo | null;
+  motivo: string | null;
+}
+
+/** Los anuncios de un conjunto, cada uno leído como posible plantilla. */
+export async function anunciosDeConjunto(cuenta: string, conjunto: string, deps: PublicadorDeps): Promise<AnuncioPlantilla[]> {
+  const graph = graphOf(deps);
+  return (await anunciosPor(graph, cuenta, "adset.id", [conjunto]))
+    .filter((f) => ID.test(str(f.id)))
+    .map((f) => {
+      const leida = plantillaDeAnuncio(f);
+      return {
+        id: str(f.id),
+        nombre: str(f.name),
+        estado: str(f.effective_status),
+        plantilla: "plantilla" in leida ? leida.plantilla : null,
+        motivo: "error" in leida ? leida.error : null,
+      };
+    })
+    .sort((a, b) => Number(b.estado === "ACTIVE") - Number(a.estado === "ACTIVE") || a.nombre.localeCompare(b.nombre, "es", { numeric: true }));
+}
+
+/** La plantilla de UN anuncio, releída en el servidor. */
+export async function leerPlantilla(cuenta: string, anuncio: string, deps: PublicadorDeps): Promise<PlantillaCreativo> {
+  const graph = graphOf(deps);
+  const fila = (await anunciosPor(graph, cuenta, "id", [anuncio])).find((f) => str(f.id) === anuncio);
+  if (!fila) throw new PublicadorError("datos", "El anuncio plantilla ya no existe en esa cuenta.", 409);
+  const leida = plantillaDeAnuncio(fila);
+  if ("error" in leida) throw new PublicadorError("datos", leida.error, 409);
+  return leida.plantilla;
+}
+
+export interface DestinoLeido {
+  conjunto: ConjuntoDestino;
+  campana: CampanaDestino;
+  /** Anuncios que ya tiene el conjunto (Meta admite 50). */
+  anuncios: number;
+}
+
+/** El conjunto de destino con su campaña y cuántos anuncios tiene. */
+export async function leerDestino(cuenta: string, conjunto: string, deps: PublicadorDeps): Promise<DestinoLeido> {
+  const graph = graphOf(deps);
+  const [encontrado] = await conjuntosPor(graph, cuenta, "id", [conjunto]);
+  if (!encontrado) throw new PublicadorError("datos", "El conjunto de anuncios ya no existe en esa cuenta.", 409);
+  const campana = (await campanasDestino(cuenta, deps)).find((c) => c.id === encontrado.campaignId);
+  if (!campana) throw new PublicadorError("datos", "La campaña de ese conjunto no está activa ni en pausa.", 409);
+  const url = new URL(`${cuentaDe(graph, cuenta)}/ads`);
+  url.searchParams.set("fields", "id");
+  url.searchParams.set("filtering", filtroIn("adset.id", [conjunto]));
+  url.searchParams.set("limit", "100");
+  return { conjunto: encontrado, campana, anuncios: (await paginas(graph, "anuncios del conjunto", url)).length };
+}
+
+/** El estado en Meta (revisión incluida) de los anuncios que creó el Publicador. */
+export async function estadosEnMeta(cuenta: string, anuncios: string[], deps: PublicadorDeps): Promise<Map<string, { clave: string; etiqueta: string }>> {
+  const salida = new Map<string, { clave: string; etiqueta: string }>();
+  if (!anuncios.length) return salida;
+  const graph = graphOf(deps);
+  const url = new URL(`${cuentaDe(graph, cuenta)}/ads`);
+  url.searchParams.set("fields", "id,effective_status");
+  url.searchParams.set("filtering", filtroIn("id", anuncios));
+  url.searchParams.set(
+    "effective_status",
+    JSON.stringify(["ACTIVE", "PAUSED", "PENDING_REVIEW", "DISAPPROVED", "PREAPPROVED", "PENDING_BILLING_INFO", "CAMPAIGN_PAUSED", "ADSET_PAUSED", "IN_PROCESS", "WITH_ISSUES", "ARCHIVED", "DELETED"]),
+  );
+  url.searchParams.set("limit", "100");
+  for (const f of await paginas(graph, "estado de anuncios", url)) salida.set(str(f.id), estadoEnMeta(f.effective_status));
+  return salida;
+}
+
+/* --------------------------------------------------------------- Escrituras */
+
+/**
+ * Copia un conjunto dentro de una campaña (CBO) que ya existe: hereda la
+ * segmentación, las exclusiones, el píxel o el WhatsApp y la puja del
+ * original, y usa el presupuesto de la campaña. Queda EN PAUSA y sin anuncios.
+ */
+export async function copiarConjunto(
+  entrada: { origen: string; campana: string; nombre: string },
+  deps: PublicadorDeps,
+): Promise<string> {
+  const graph = graphOf(deps);
+  const copia = await escribir(graph, "copiar conjunto", `${raiz(graph)}/${entrada.origen}/copies`, {
+    campaign_id: entrada.campana,
+    deep_copy: "false",
+    status_option: "PAUSED",
+    rename_options: JSON.stringify({ rename_strategy: "NO_RENAME" }),
+  });
+  const id = str(copia.copied_adset_id);
+  if (!ID.test(id)) throw errorDeCuerpo(graph, "copiar conjunto", 200, copia);
+  await escribir(graph, "nombrar conjunto", `${raiz(graph)}/${id}`, { name: entrada.nombre });
+  return id;
+}
+
+async function crear(graph: Graph, paso: string, url: string, params: Record<string, string>): Promise<string> {
+  const cuerpo = await escribir(graph, paso, url, params);
+  const id = str(cuerpo.id);
+  if (!ID.test(id)) throw errorDeCuerpo(graph, paso, 200, cuerpo);
+  return id;
+}
+
+const numero = (valor: unknown): number | null => {
+  const n = Number(valor);
+  return valor != null && valor !== "" && Number.isSafeInteger(n) && n >= 0 ? n : null;
+};
+
+/** Abre la sesión de subida por partes de un video. */
+async function iniciarSubida(graph: Graph, cuenta: string, bytes: number): Promise<{ videoId: string; avance: AvanceSubida }> {
+  const cuerpo = await escribir(graph, "video start", `${cuentaDe(graph, cuenta)}/advideos`, { upload_phase: "start", file_size: String(bytes) });
+  const videoId = str(cuerpo.video_id);
+  const sesion = str(cuerpo.upload_session_id);
+  const desde = numero(cuerpo.start_offset);
+  const hasta = numero(cuerpo.end_offset);
+  if (!ID.test(videoId) || !ID.test(sesion) || desde == null || hasta == null) throw errorDeCuerpo(graph, "video start", 200, cuerpo);
+  return { videoId, avance: { sesion, desde, hasta } };
+}
+
+/** Manda a Meta el tramo [desde, hasta) y devuelve el siguiente que pide. */
+async function mandarTramo(graph: Graph, cuenta: string, avance: Required<Pick<AvanceSubida, "sesion" | "desde" | "hasta">>, tramo: Buffer): Promise<{ desde: number; hasta: number }> {
+  const formulario = new FormData();
+  formulario.set("upload_phase", "transfer");
+  formulario.set("upload_session_id", avance.sesion);
+  formulario.set("start_offset", String(avance.desde));
+  formulario.set("video_file_chunk", new Blob([new Uint8Array(tramo)], { type: "application/octet-stream" }), "chunk");
+  const cuerpo = await pedir(graph, "video transfer", `${cuentaDe(graph, cuenta)}/advideos`, { method: "POST", body: formulario, timeout: CHUNK_TIMEOUT_MS });
+  const desde = numero(cuerpo.start_offset);
+  const hasta = numero(cuerpo.end_offset);
+  if (desde == null || hasta == null || desde < avance.hasta) throw errorDeCuerpo(graph, "video transfer", 200, cuerpo);
+  return { desde, hasta };
+}
+
+async function subirImagen(graph: Graph, cuenta: string, bytes: Buffer, nombre: string, tipo: string): Promise<string> {
+  const formulario = new FormData();
+  const seguro = nombre.replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80) || "imagen.jpg";
+  formulario.set("filename", new Blob([new Uint8Array(bytes)], { type: tipo }), seguro);
+  const cuerpo = await pedir(graph, "imagen", `${cuentaDe(graph, cuenta)}/adimages`, { method: "POST", body: formulario, timeout: CHUNK_TIMEOUT_MS });
+  const hash = str(obj(Object.values(obj(cuerpo.images))[0]).hash);
+  if (!/^[a-f0-9]{16,64}$/.test(hash)) throw errorDeCuerpo(graph, "imagen", 200, cuerpo);
+  return hash;
+}
+
+/** "listo", "procesando" o "error" según Meta. */
+async function estadoDeVideo(graph: Graph, video: string): Promise<"listo" | "procesando" | "error"> {
+  const url = new URL(`${raiz(graph)}/${video}`);
+  url.searchParams.set("fields", "status");
+  const estado = str(obj(obj(await leer(graph, "video estado", url)).status).video_status);
+  return estado === "ready" ? "listo" : estado === "error" || estado === "expired" ? "error" : "procesando";
+}
+
+/** La miniatura que Meta eligió para el video (el creativo de video la exige). */
+async function miniaturaDeVideo(graph: Graph, video: string): Promise<string | null> {
+  const url = new URL(`${raiz(graph)}/${video}/thumbnails`);
+  url.searchParams.set("fields", "uri,is_preferred");
+  const filas = arr((await leer(graph, "video miniaturas", url)).data).map(obj);
+  const elegida = filas.find((f) => f.is_preferred === true) ?? filas[0];
+  const uri = str(elegida?.uri);
+  return /^https:\/\//.test(uri) ? uri : null;
+}
+
+/* ------------------------------------------------------- Un paso del anuncio */
+
+/** Lo que cambia en el renglón tras un paso. `seguir` = hay que volver a llamar. */
+export interface ResultadoPaso {
+  cambios: Partial<Pick<Publicacion, "estado" | "avance" | "video_id" | "image_hash" | "creative_id" | "ad_id" | "error">>;
+  seguir: boolean;
+}
+
+/** Guarda el avance a mitad de un paso (la subida de un video dura varias llamadas). */
+export type GuardarAvance = (cambios: ResultadoPaso["cambios"]) => Promise<void>;
+
+const error = (texto: string): ResultadoPaso => ({ cambios: { estado: "error", error: texto.slice(0, 500) }, seguir: false });
+
+/**
+ * Avanza UN anuncio todo lo que alcance en el presupuesto de tiempo:
+ *   pendiente → subir el video (por partes, retomable) o la imagen
+ *   procesando → esperar a que Meta procese el video
+ *   → crear el creativo y el anuncio EN PAUSA → "creado"
+ * Cada id que devuelve Meta se guarda antes de seguir: si la función se corta,
+ * la siguiente llamada retoma sin crear nada dos veces.
+ */
+export async function avanzarPublicacion(
+  pub: Publicacion,
+  opciones: { simple?: boolean },
+  guardar: GuardarAvance,
+  deps: PublicadorDeps,
+): Promise<ResultadoPaso> {
+  const ahora = deps.now ?? Date.now;
+  const limite = ahora() + PRESUPUESTO_MS;
+  try {
+    const graph = graphOf(deps);
+    let videoId = pub.video_id;
+    let imageHash = pub.image_hash;
+    let creativeId = pub.creative_id;
+    let avance: AvanceSubida = { ...pub.avance };
+
+    if (!creativeId) {
+      // 1. El archivo: subirlo a Meta.
+      if (pub.tipo === "imagen" && !imageHash) {
+        const archivo = await leerCreativo(pub.drive_file_id, deps.drive);
+        if (!archivo || archivo.tipo !== "imagen" || archivo.problemas.length || !archivo.size)
+          return error(archivo?.problemas[0] ?? "El archivo ya no está en Drive o dejó de ser una imagen.");
+        if (pub.drive_md5 && archivo.md5 && archivo.md5 !== pub.drive_md5)
+          return error("El archivo cambió en Drive después de armar el lote. Vuelve a elegirlo.");
+        const bytes = await descargarTramo(pub.drive_file_id, 0, archivo.size, deps.drive);
+        imageHash = await subirImagen(graph, pub.account_id, bytes, archivo.name, archivo.mimeType);
+        await guardar({ estado: "subiendo", image_hash: imageHash });
+      }
+      // `consultas` existe desde que se mandó el "finish": el video ya está entero en Meta.
+      if (pub.tipo === "video" && !(videoId && avance.consultas != null)) {
+        if (!videoId || !avance.sesion) {
+          const archivo = await leerCreativo(pub.drive_file_id, deps.drive);
+          if (!archivo || archivo.tipo !== "video" || archivo.problemas.length || !archivo.size)
+            return error(archivo?.problemas[0] ?? "El archivo ya no está en Drive o dejó de ser un video.");
+          if (pub.drive_md5 && archivo.md5 && archivo.md5 !== pub.drive_md5)
+            return error("El archivo cambió en Drive después de armar el lote. Vuelve a elegirlo.");
+          const inicio = await iniciarSubida(graph, pub.account_id, archivo.size);
+          videoId = inicio.videoId;
+          avance = inicio.avance;
+          await guardar({ estado: "subiendo", video_id: videoId, avance });
+        }
+        while ((avance.desde ?? 0) < (avance.hasta ?? 0)) {
+          if (ahora() > limite) return { cambios: { estado: "subiendo", video_id: videoId, avance }, seguir: true };
+          const desde = avance.desde as number;
+          const hasta = avance.hasta as number;
+          if (hasta - desde > TRAMO_MAX_BYTES) return error("Meta pidió un tramo demasiado grande para subirlo desde Kairo.");
+          const tramo = await descargarTramo(pub.drive_file_id, desde, hasta, deps.drive);
+          const siguiente = await mandarTramo(graph, pub.account_id, { sesion: avance.sesion as string, desde, hasta }, tramo);
+          avance = { ...avance, ...siguiente };
+          await guardar({ estado: "subiendo", video_id: videoId, avance });
+        }
+        await escribir(graph, "video finish", `${cuentaDe(graph, pub.account_id)}/advideos`, {
+          upload_phase: "finish",
+          upload_session_id: avance.sesion as string,
+          title: pub.ad_name,
+        });
+        avance = { ...avance, consultas: 0 };
+        await guardar({ estado: "procesando", video_id: videoId, avance });
+      }
+
+      // 2. El video: esperar a que Meta lo procese.
+      let medio: MedioNuevo;
+      if (pub.tipo === "video") {
+        const espera = (): ResultadoPaso => ({
+          cambios: { estado: "procesando", video_id: videoId, avance: { ...avance, consultas: (avance.consultas ?? 0) + 1 } },
+          seguir: true,
+        });
+        const estado = await estadoDeVideo(graph, videoId as string);
+        if (estado === "error") return error("Meta no pudo procesar el video. Revisa el archivo (formato, códec, duración).");
+        if (estado === "procesando") return espera();
+        const miniaturaUrl = await miniaturaDeVideo(graph, videoId as string);
+        // Listo pero aún sin miniatura: Meta la genera unos segundos después.
+        if (!miniaturaUrl) return espera();
+        medio = { tipo: "video", videoId: videoId as string, miniaturaUrl };
+      } else medio = { tipo: "imagen", imageHash: imageHash as string };
+
+      // 3. El creativo, con lo que se copia del anuncio plantilla.
+      const plantilla = await leerPlantilla(pub.account_id, pub.plantilla_ad_id, deps);
+      creativeId = await crear(
+        graph,
+        "creativo",
+        `${cuentaDe(graph, pub.account_id)}/adcreatives`,
+        creativoNuevo(plantilla, medio, { nombre: pub.ad_name, textos: pub.textos, simple: opciones.simple }),
+      );
+      await guardar({ creative_id: creativeId });
+    }
+
+    // 4. El anuncio, EN PAUSA. Si un intento anterior no supo si Meta lo creó,
+    //    primero se mira si ya está en el conjunto.
+    const yaEsta = (await anunciosPor(graph, pub.account_id, "adset.id", [pub.adset_id])).find(
+      (f) => str(obj(f.creative).id) === creativeId,
+    );
+    const adId = yaEsta
+      ? str(yaEsta.id)
+      : await crear(graph, "anuncio", `${cuentaDe(graph, pub.account_id)}/ads`, {
+          name: pub.ad_name,
+          adset_id: pub.adset_id,
+          creative: JSON.stringify({ creative_id: creativeId }),
+          status: "PAUSED",
+        });
+    return { cambios: { estado: "creado", ad_id: adId, creative_id: creativeId, error: null }, seguir: false };
+  } catch (fallo) {
+    if (fallo instanceof PublicadorError) return error(fallo.texto);
+    if (fallo instanceof DriveError) return error(textoDeFalloDrive(fallo));
+    console.warn("[publicador] paso:", fallo instanceof Error ? fallo.message : fallo);
+    return error("Algo falló al publicar este anuncio. Vuelve a intentarlo.");
+  }
+}
+
+/** Activa un anuncio que creó el Publicador (y su conjunto, si también es nuevo). */
+export async function activarPublicacion(pub: Publicacion, deps: PublicadorDeps): Promise<{ ok: true } | { ok: false; texto: string }> {
+  try {
+    const graph = graphOf(deps);
+    cuentaDe(graph, pub.account_id);
+    if (!pub.ad_id) return { ok: false, texto: "Este anuncio todavía no se creó en Meta." };
+    if (pub.adset_nuevo) await escribir(graph, "activar conjunto", `${raiz(graph)}/${pub.adset_id}`, { status: "ACTIVE" });
+    await escribir(graph, "activar anuncio", `${raiz(graph)}/${pub.ad_id}`, { status: "ACTIVE" });
+    return { ok: true };
+  } catch (fallo) {
+    return { ok: false, texto: fallo instanceof PublicadorError ? fallo.texto : "No se pudo activar. Vuelve a intentarlo." };
+  }
+}
