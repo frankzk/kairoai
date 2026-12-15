@@ -165,7 +165,8 @@ async function pedir(ruta: string, cabeceras: Record<string, string>, deps: Driv
   const token = await tokenDe(cuenta, deps);
   let respuesta: Response;
   try {
-    respuesta = await (deps.fetcher ?? fetch)(`${API}${ruta}`, {
+    // Ruta de la API, o la URL completa de una miniatura (ver miniaturaDe).
+    respuesta = await (deps.fetcher ?? fetch)(ruta.startsWith("https://") ? ruta : `${API}${ruta}`, {
       headers: { Authorization: `Bearer ${token}`, ...cabeceras },
       signal: AbortSignal.timeout(cabeceras.Range ? 120_000 : TIMEOUT_MS),
       cache: "no-store",
@@ -235,4 +236,52 @@ export async function descargarTramo(archivo: string, desde: number, hasta: numb
   const tramo = respuesta.status === 206 ? bytes : bytes.subarray(desde, hasta);
   if (tramo.length !== hasta - desde) throw new DriveError("temporal", cuenta.correo);
   return tramo;
+}
+
+/** Ancho en píxeles de la miniatura de la cuadrícula. */
+export const ANCHO_MINIATURA = 480;
+
+/**
+ * La miniatura que Drive ya generó del archivo (un JPEG chico): es lo que hace
+ * que la cuadrícula cargue rápido sin bajar ningún video. null si Drive
+ * todavía no la tiene (archivo recién subido).
+ *
+ * `thumbnailLink` dura unas horas y, en archivos privados, solo responde a una
+ * petición con credenciales: por eso la pide el servidor y no el navegador.
+ */
+export async function miniaturaDe(
+  archivo: string,
+  deps: DriveDeps = {},
+): Promise<{ bytes: Buffer; tipo: string } | null> {
+  const consulta = new URLSearchParams({ fields: "thumbnailLink,mimeType", supportsAllDrives: "true" });
+  const { respuesta } = await pedir(`/files/${encodeURIComponent(archivo)}?${consulta.toString()}`, {}, deps);
+  const json = (await respuesta.json().catch(() => null)) as { thumbnailLink?: unknown; mimeType?: unknown } | null;
+  const enlace = typeof json?.thumbnailLink === "string" ? json.thumbnailLink : "";
+  const mime = typeof json?.mimeType === "string" ? json.mimeType : "";
+  if (!enlace || !/^(video|image)\//.test(mime)) return null;
+  let url: URL;
+  try {
+    url = new URL(enlace);
+  } catch {
+    return null;
+  }
+  // El token solo viaja a Google: cualquier otro destino se descarta.
+  if (url.protocol !== "https:" || !/(^|\.)(googleusercontent\.com|google\.com)$/.test(url.hostname)) return null;
+  // Drive la entrega a 220 px ("=s220"): se pide al ancho de la cuadrícula.
+  const conAncho = /=s\d+$/.test(enlace) ? enlace.replace(/=s\d+$/, `=s${ANCHO_MINIATURA}`) : enlace;
+  const imagen = await pedir(conAncho, {}, deps);
+  const tipo = imagen.respuesta.headers.get("content-type") ?? "image/jpeg";
+  if (!tipo.startsWith("image/")) return null;
+  return { bytes: Buffer.from(await imagen.respuesta.arrayBuffer()), tipo };
+}
+
+/**
+ * El archivo tal como lo entrega Drive, para reproducirlo en la pantalla. Se
+ * reenvía el `Range` del navegador: el reproductor pide solo el tramo que va
+ * a mostrar, y el cuerpo pasa de largo sin guardarse en memoria.
+ */
+export async function flujoDeArchivo(archivo: string, rango: string | null, deps: DriveDeps = {}): Promise<Response> {
+  const cabeceras: Record<string, string> = /^bytes=\d*-\d*$/.test(rango ?? "") ? { Range: rango as string } : { Range: "bytes=0-" };
+  const { respuesta } = await pedir(`/files/${encodeURIComponent(archivo)}?alt=media&supportsAllDrives=true`, cabeceras, deps);
+  return respuesta;
 }

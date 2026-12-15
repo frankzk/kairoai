@@ -17,8 +17,10 @@ import {
   DRIVE_ENV,
   DriveError,
   driveConfigurado,
+  flujoDeArchivo,
   jwtDeCuenta,
   listarCreativos,
+  miniaturaDe,
   olvidarTokenDrive,
   textoDeFalloDrive,
 } from "../lib/drive-server";
@@ -186,5 +188,43 @@ describe("descargar por tramos", () => {
   it("un tramo incompleto es un fallo, no un video cortado", async () => {
     const { fetcher } = respuestas([TOKEN, { status: 206, bytes: Buffer.from("cd") }]);
     await expect(descargarTramo("f1", 2, 6, { env: ENV, fetcher })).rejects.toMatchObject({ fallo: "temporal" });
+  });
+});
+
+describe("miniatura y reproducción", () => {
+  it("pide la miniatura a Google con credenciales y al ancho de la cuadrícula", async () => {
+    const { fetcher, llamadas } = respuestas([
+      TOKEN,
+      { json: { thumbnailLink: "https://lh3.googleusercontent.com/drive-storage/abc=s220", mimeType: "video/mp4" } },
+      { bytes: Buffer.from("jpeg") },
+    ]);
+    const mini = await miniaturaDe("f1", { env: ENV, fetcher });
+    expect(mini?.bytes.toString()).toBe("jpeg");
+    expect(llamadas[2].url).toBe("https://lh3.googleusercontent.com/drive-storage/abc=s480");
+    expect((llamadas[2].init.headers as Record<string, string>).Authorization).toBe("Bearer tok");
+  });
+
+  it("nunca manda el token a un sitio que no sea de Google", async () => {
+    const { fetcher, llamadas } = respuestas([TOKEN, { json: { thumbnailLink: "https://ejemplo.com/x=s220", mimeType: "video/mp4" } }]);
+    expect(await miniaturaDe("f1", { env: ENV, fetcher })).toBeNull();
+    expect(llamadas).toHaveLength(2);
+  });
+
+  it("sin miniatura todavía, o si no es video ni imagen, devuelve null", async () => {
+    const sin = respuestas([TOKEN, { json: { mimeType: "video/mp4" } }]);
+    expect(await miniaturaDe("f1", { env: ENV, fetcher: sin.fetcher })).toBeNull();
+    olvidarTokenDrive();
+    const pdf = respuestas([TOKEN, { json: { thumbnailLink: "https://lh3.googleusercontent.com/a=s220", mimeType: "application/pdf" } }]);
+    expect(await miniaturaDe("f1", { env: ENV, fetcher: pdf.fetcher })).toBeNull();
+  });
+
+  it("reenvía el rango que pide el reproductor y descarta uno mal formado", async () => {
+    const a = respuestas([TOKEN, { status: 206, bytes: Buffer.from("xy") }]);
+    await flujoDeArchivo("f1", "bytes=100-199", { env: ENV, fetcher: a.fetcher });
+    expect((a.llamadas[1].init.headers as Record<string, string>).Range).toBe("bytes=100-199");
+    olvidarTokenDrive();
+    const b = respuestas([TOKEN, { status: 206, bytes: Buffer.from("xy") }]);
+    await flujoDeArchivo("f1", "bytes=0-10, 20-30\r\nX: y", { env: ENV, fetcher: b.fetcher });
+    expect((b.llamadas[1].init.headers as Record<string, string>).Range).toBe("bytes=0-");
   });
 });
