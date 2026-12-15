@@ -71,6 +71,25 @@ export async function publicadosPorMd5(storeId: number, md5s: string[]): Promise
   return salida;
 }
 
+/**
+ * Archivos que YA tienen un anuncio a medio publicar en esa campaña (sin
+ * terminar ni descartar). Evita el lote doble cuando la respuesta del primero
+ * se perdió, o cuando se arma el mismo desde dos pestañas.
+ */
+export async function archivosEnCurso(storeId: number, campana: string, archivos: string[]): Promise<string[]> {
+  if (!archivos.length) return [];
+  const { data, error } = await getDB()
+    .from(TABLA)
+    .select("drive_file_name")
+    .eq("store_id", storeId)
+    .eq("campaign_id", campana)
+    .in("drive_file_id", archivos)
+    .in("estado", ["pendiente", "subiendo", "procesando"])
+    .limit(50);
+  if (error) fallo(error, "en curso");
+  return Array.from(new Set(((data ?? []) as unknown as Array<{ drive_file_name: string }>).map((r) => r.drive_file_name)));
+}
+
 export async function insertarLote(filas: PublicacionNueva[]): Promise<Publicacion[]> {
   const { data, error } = await getDB().from(TABLA).insert(filas).select(COLUMNAS);
   if (error || !data) fallo(error, "insertar");

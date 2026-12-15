@@ -22,6 +22,10 @@ const SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const API = "https://www.googleapis.com/drive/v3";
 const TIMEOUT_MS = 20_000;
+/** Un tramo de video camino a Meta: acotado para que el paso entero quepa en la función. */
+const TRAMO_TIMEOUT_MS = 75_000;
+/** La reproducción en la pantalla: el cuerpo pasa de largo mientras dure. */
+const FLUJO_TIMEOUT_MS = 280_000;
 /** Drive devuelve como mucho 1.000 por página; 200 alcanza para una carpeta de creativos. */
 const PAGINA = 200;
 const MAX_PAGINAS = 5;
@@ -160,7 +164,7 @@ function falloDeEstado(estado: number): DriveFallo {
   return "temporal";
 }
 
-async function pedir(ruta: string, cabeceras: Record<string, string>, deps: DriveDeps): Promise<{ respuesta: Response; cuenta: Cuenta }> {
+async function pedir(ruta: string, cabeceras: Record<string, string>, deps: DriveDeps, timeout = TIMEOUT_MS): Promise<{ respuesta: Response; cuenta: Cuenta }> {
   const cuenta = cuentaDeServicio(deps.env);
   const token = await tokenDe(cuenta, deps);
   let respuesta: Response;
@@ -168,7 +172,7 @@ async function pedir(ruta: string, cabeceras: Record<string, string>, deps: Driv
     // Ruta de la API, o la URL completa de una miniatura (ver miniaturaDe).
     respuesta = await (deps.fetcher ?? fetch)(ruta.startsWith("https://") ? ruta : `${API}${ruta}`, {
       headers: { Authorization: `Bearer ${token}`, ...cabeceras },
-      signal: AbortSignal.timeout(cabeceras.Range ? 120_000 : TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeout),
       cache: "no-store",
     });
   } catch {
@@ -230,10 +234,17 @@ export async function descargarTramo(archivo: string, desde: number, hasta: numb
     `/files/${encodeURIComponent(archivo)}?alt=media&supportsAllDrives=true`,
     { Range: `bytes=${desde}-${hasta - 1}` },
     deps,
+    TRAMO_TIMEOUT_MS,
   );
-  const bytes = Buffer.from(await respuesta.arrayBuffer());
-  // Si Drive ignoró el Range devuelve el archivo entero (200): se recorta.
-  const tramo = respuesta.status === 206 ? bytes : bytes.subarray(desde, hasta);
+  // Si Drive ignoró el Range devuelve el archivo entero (200). Solo sirve cuando
+  // lo pedido ERA el archivo entero; si no, se corta sin leerlo: un video de
+  // 1 GB no entra en memoria.
+  const largo = Number(respuesta.headers.get("content-length"));
+  if (respuesta.status !== 206 && (desde !== 0 || !Number.isFinite(largo) || largo !== hasta)) {
+    await respuesta.body?.cancel().catch(() => undefined);
+    throw new DriveError("temporal", cuenta.correo);
+  }
+  const tramo = Buffer.from(await respuesta.arrayBuffer());
   if (tramo.length !== hasta - desde) throw new DriveError("temporal", cuenta.correo);
   return tramo;
 }
@@ -283,6 +294,6 @@ export async function miniaturaDe(
  */
 export async function flujoDeArchivo(archivo: string, rango: string | null, deps: DriveDeps = {}): Promise<Response> {
   const cabeceras: Record<string, string> = /^bytes=\d*-\d*$/.test(rango ?? "") ? { Range: rango as string } : { Range: "bytes=0-" };
-  const { respuesta } = await pedir(`/files/${encodeURIComponent(archivo)}?alt=media&supportsAllDrives=true`, cabeceras, deps);
+  const { respuesta } = await pedir(`/files/${encodeURIComponent(archivo)}?alt=media&supportsAllDrives=true`, cabeceras, deps, FLUJO_TIMEOUT_MS);
   return respuesta;
 }

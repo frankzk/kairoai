@@ -33,6 +33,7 @@ import {
   creativoNuevo,
   estadoEnMeta,
   falloDeMeta,
+  limpiarNombre,
   motivoDeRechazo,
   plantillaDeAnuncio,
   type AvanceSubida,
@@ -54,7 +55,7 @@ const READ_TIMEOUT_MS = 20_000;
 const WRITE_TIMEOUT_MS = 30_000;
 const CHUNK_TIMEOUT_MS = 90_000;
 /** Cuánto trabaja una llamada antes de devolver el control (la función corta a los 300 s). */
-export const PRESUPUESTO_MS = 150_000;
+export const PRESUPUESTO_MS = 90_000;
 /** Un tramo más grande que esto no se baja a memoria: se pide a Meta otro corte. */
 const TRAMO_MAX_BYTES = 64 * 1024 * 1024;
 const PAGINAS_MAX = 5;
@@ -286,7 +287,7 @@ export async function conjuntosDestino(cuenta: string, campana: string, deps: Pu
 }
 
 const CAMPOS_ANUNCIO =
-  "id,name,effective_status,adset_id,conversion_domain,creative{id,name,object_type,thumbnail_url,url_tags,object_story_spec,asset_feed_spec,degrees_of_freedom_spec}";
+  "id,name,effective_status,adset_id,created_time,conversion_domain,creative{id,name,object_type,thumbnail_url,url_tags,object_story_spec,asset_feed_spec,degrees_of_freedom_spec}";
 
 async function anunciosPor(graph: Graph, cuenta: string, campo: "adset.id" | "id", ids: string[]): Promise<Json[]> {
   const url = new URL(`${cuentaDe(graph, cuenta)}/ads`);
@@ -343,7 +344,7 @@ export interface DestinoLeido {
 /** El conjunto de destino con su campaña y cuántos anuncios tiene. */
 export async function leerDestino(cuenta: string, conjunto: string, deps: PublicadorDeps): Promise<DestinoLeido> {
   const graph = graphOf(deps);
-  const [encontrado] = await conjuntosPor(graph, cuenta, "id", [conjunto]);
+  const encontrado = (await conjuntosPor(graph, cuenta, "id", [conjunto])).find((c) => c.id === conjunto);
   if (!encontrado) throw new PublicadorError("datos", "El conjunto de anuncios ya no existe en esa cuenta.", 409);
   const campana = (await campanasDestino(cuenta, deps)).find((c) => c.id === encontrado.campaignId);
   if (!campana) throw new PublicadorError("datos", "La campaña de ese conjunto no está activa ni en pausa.", 409);
@@ -388,7 +389,7 @@ export async function estadosEnMeta(
 export async function copiarConjunto(
   entrada: { origen: string; campana: string; nombre: string },
   deps: PublicadorDeps,
-): Promise<string> {
+): Promise<{ id: string; renombrado: boolean }> {
   const graph = graphOf(deps);
   const copia = await escribir(graph, "copiar conjunto", `${raiz(graph)}/${entrada.origen}/copies`, {
     campaign_id: entrada.campana,
@@ -398,8 +399,15 @@ export async function copiarConjunto(
   });
   const id = str(copia.copied_adset_id);
   if (!ID.test(id)) throw errorDeCuerpo(graph, "copiar conjunto", 200, copia);
-  await escribir(graph, "nombrar conjunto", `${raiz(graph)}/${id}`, { name: entrada.nombre });
-  return id;
+  // El conjunto YA existe en Meta: si el nombre no se pudo poner, se sigue con
+  // él (queda con el nombre del original) en vez de dejarlo suelto y sin registro.
+  let renombrado = true;
+  try {
+    await escribir(graph, "nombrar conjunto", `${raiz(graph)}/${id}`, { name: entrada.nombre });
+  } catch {
+    renombrado = false;
+  }
+  return { id, renombrado };
 }
 
 async function crear(graph: Graph, paso: string, url: string, params: Record<string, string>): Promise<string> {
@@ -538,6 +546,9 @@ export async function avanzarPublicacion(
     let creativeId = pub.creative_id;
     let avance: AvanceSubida = { ...pub.avance };
     let plantilla: PlantillaCreativo | null = null;
+    // Cada id ya quedó guardado: cortar aquí y volver a llamar no repite nada.
+    const sinTiempo = () => ahora() > limite;
+    const pausa = (): ResultadoPaso => ({ cambios: {}, seguir: true });
 
     if (!creativeId) {
       // 1. El archivo: subirlo a Meta.
@@ -581,7 +592,10 @@ export async function avanzarPublicacion(
         });
         avance = { ...avance, consultas: 0 };
         await guardar({ estado: "procesando", video_id: videoId, avance });
+        // Recién subido: Meta tarda en procesarlo. Se consulta en la llamada siguiente.
+        return { cambios: { estado: "procesando", video_id: videoId, avance }, seguir: true };
       }
+      if (sinTiempo()) return pausa();
 
       // 2. El video: esperar a que Meta lo procese.
       let medio: MedioNuevo;
@@ -591,7 +605,12 @@ export async function avanzarPublicacion(
           seguir: true,
         });
         const estado = await estadoDeVideo(graph, videoId as string);
-        if (estado === "error") return error("Meta no pudo procesar el video. Revisa el archivo (formato, códec, duración).");
+        // Ese video ya no sirve: se suelta para que «Reintentar» lo suba de nuevo.
+        if (estado === "error")
+          return {
+            cambios: { estado: "error", error: "Meta no pudo procesar el video. Revisa el archivo (formato, códec, duración).", video_id: null, avance: {} },
+            seguir: false,
+          };
         if (estado === "procesando") return espera();
         // La portada se guarda en `image_hash` del renglón: si el paso se corta, no se sube dos veces.
         if (!imageHash) {
@@ -599,6 +618,7 @@ export async function avanzarPublicacion(
           // Listo pero aún sin portada: Meta (o Drive) la genera unos segundos después.
           if (!imageHash) return espera();
           await guardar({ image_hash: imageHash });
+          if (sinTiempo()) return pausa();
         }
         medio = { tipo: "video", videoId: videoId as string, miniaturaHash: imageHash };
       } else medio = { tipo: "imagen", imageHash: imageHash as string };
@@ -612,12 +632,19 @@ export async function avanzarPublicacion(
         creativoNuevo(plantilla, medio, { nombre: pub.ad_name, textos: pub.textos, simple: opciones.simple }),
       );
       await guardar({ creative_id: creativeId });
+      if (sinTiempo()) return pausa();
     }
 
     // 4. El anuncio, EN PAUSA. Si un intento anterior no supo si Meta lo creó,
     //    primero se mira si ya está en el conjunto.
+    //    Se reconoce por su creativo o, si Meta le cambió el id al creativo, por
+    //    su nombre (único en el lote) y por haber nacido después que el renglón.
+    const nombreAnuncio = limpiarNombre(pub.ad_name);
+    const nacido = Date.parse(pub.created_at);
     const yaEsta = (await anunciosPor(graph, pub.account_id, "adset.id", [pub.adset_id])).find(
-      (f) => str(obj(f.creative).id) === creativeId,
+      (f) =>
+        str(obj(f.creative).id) === creativeId ||
+        (str(f.name) === nombreAnuncio && Number.isFinite(nacido) && Date.parse(str(f.created_time)) >= nacido),
     );
     const adId = yaEsta
       ? str(yaEsta.id)

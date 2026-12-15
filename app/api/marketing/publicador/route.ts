@@ -27,6 +27,7 @@ import { DriveError, driveConfigurado, leerCreativo, textoDeFalloDrive } from "@
 import { marketingAuthor, marketingReply, readJsonBody } from "@/lib/marketing-access";
 import { publicadorAccess, sinAccesoAlPublicador } from "@/lib/marketing-publicador-access";
 import {
+  archivosEnCurso,
   guardarPublicacion,
   insertarLote,
   leerLote,
@@ -220,6 +221,17 @@ export async function POST(req: NextRequest) {
         let adsetId = leido.conjunto.id;
         let adsetNombre = leido.conjunto.nombre;
         let campana = leido.campana;
+        let aviso: string | null = null;
+        const campanaDestino = pedido.destino.tipo === "conjunto" ? leido.campana.id : pedido.destino.campaignId;
+        // Antes de tocar Meta: ¿alguno de estos archivos ya está a medio publicar ahí?
+        const repetidos = await archivosEnCurso(storeId, campanaDestino, archivos.map(({ archivo }) => archivo.id));
+        if (repetidos.length)
+          return marketingReply(
+            {
+              error: `Ya hay una publicación sin terminar de ${repetidos.slice(0, 3).map((n) => `«${n}»`).join(", ")}${repetidos.length > 3 ? ` y ${repetidos.length - 3} más` : ""} en esa campaña. Continúala o descártala en «Publicados recientemente» antes de volver a crearla.`,
+            },
+            409,
+          );
         if (pedido.destino.tipo === "conjunto") {
           const cabe = cabenEnConjunto(leido.anuncios, archivos.length);
           if (!cabe.ok)
@@ -229,13 +241,17 @@ export async function POST(req: NextRequest) {
             );
         } else {
           const campanaPedida = pedido.destino.campaignId;
+          if (leido.conjunto.campaignId !== campanaPedida)
+            return marketingReply({ error: "El conjunto que se copia tiene que ser de la misma campaña de destino." }, 400);
           const destino = (await campanasDestino(pedido.cuenta, { store })).find((c) => c.id === campanaPedida);
           if (!destino) return marketingReply({ error: "La campaña de destino no está activa ni en pausa." }, 409);
           if (!destino.cbo)
             return marketingReply({ error: "Esa campaña no tiene el presupuesto en la campaña (CBO): un conjunto nuevo ahí necesitaría su propio presupuesto." }, 409);
           campana = destino;
-          adsetNombre = pedido.destino.nombre;
-          adsetId = await copiarConjunto({ origen, campana: destino.id, nombre: adsetNombre }, { store });
+          const copia = await copiarConjunto({ origen, campana: destino.id, nombre: pedido.destino.nombre }, { store });
+          adsetId = copia.id;
+          if (copia.renombrado) adsetNombre = pedido.destino.nombre;
+          else aviso = `El conjunto nuevo se creó, pero Meta no dejó ponerle el nombre: quedó como «${adsetNombre}», igual que el original. Renómbralo en Ads Manager.`;
         }
 
         const lote = randomUUID();
@@ -261,7 +277,7 @@ export async function POST(req: NextRequest) {
         }));
         try {
           const creadas = await insertarLote(filas);
-          return marketingReply({ lote, publicaciones: creadas.map((p) => paraPantalla(p)) });
+          return marketingReply({ lote, publicaciones: creadas.map((p) => paraPantalla(p)), aviso });
         } catch (error) {
           if (pedido.destino.tipo === "conjunto_nuevo")
             return marketingReply(
@@ -283,6 +299,8 @@ export async function POST(req: NextRequest) {
       if (!tomada) {
         const [actual] = await leerPublicaciones(storeId, [id]);
         if (!actual) return marketingReply({ error: "Ese anuncio no existe en esta tienda." }, 404);
+        if (body.accion !== "paso")
+          return marketingReply({ error: "Ese anuncio se está trabajando en este momento. Espera unos segundos y vuelve a intentarlo." }, 409);
         return marketingReply({ publicacion: paraPantalla(actual), ocupado: true, seguir: true });
       }
 

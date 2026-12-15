@@ -102,12 +102,15 @@ const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 20
 const CLAVE = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 const ENV = { [DRIVE_ENV]: JSON.stringify({ client_email: "kairo@proyecto.iam.gserviceaccount.com", private_key: CLAVE }) };
 
-function respuestas(cola: Array<{ status?: number; json?: unknown; bytes?: Buffer }>) {
+function respuestas(cola: Array<{ status?: number; json?: unknown; bytes?: Buffer; largo?: number }>) {
   const llamadas: Array<{ url: string; init: RequestInit }> = [];
   const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     llamadas.push({ url: String(url), init: init ?? {} });
     const r = cola.shift() ?? { status: 500, json: {} };
-    return new Response(r.bytes ? new Uint8Array(r.bytes) : JSON.stringify(r.json ?? {}), { status: r.status ?? 200 });
+    return new Response(r.bytes ? new Uint8Array(r.bytes) : JSON.stringify(r.json ?? {}), {
+      status: r.status ?? 200,
+      headers: r.largo != null ? { "content-length": String(r.largo) } : undefined,
+    });
   });
   return { fetcher: fetcher as unknown as typeof fetch, llamadas };
 }
@@ -184,6 +187,17 @@ describe("descargar por tramos", () => {
     expect(tramo.toString()).toBe("cdef");
     expect((llamadas[1].init.headers as Record<string, string>).Range).toBe("bytes=2-5");
     expect(llamadas[1].url).toContain("alt=media");
+  });
+
+  it("si Drive ignora el rango y manda el archivo entero, corta sin leerlo", async () => {
+    const entero = Buffer.alloc(1000, 1);
+    const { fetcher } = respuestas([TOKEN, { status: 200, bytes: entero, largo: 1000 }]);
+    await expect(descargarTramo("f1", 2, 6, { env: ENV, fetcher })).rejects.toMatchObject({ fallo: "temporal" });
+  });
+
+  it("un 200 sirve solo cuando lo pedido era el archivo entero (una imagen)", async () => {
+    const { fetcher } = respuestas([TOKEN, { status: 200, bytes: Buffer.from("foto"), largo: 4 }]);
+    expect((await descargarTramo("f1", 0, 4, { env: ENV, fetcher })).toString()).toBe("foto");
   });
 
   it("un tramo incompleto es un fallo, no un video cortado", async () => {

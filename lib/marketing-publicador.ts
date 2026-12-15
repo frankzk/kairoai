@@ -279,6 +279,13 @@ export interface PlantillaCreativo {
    * cuando la campaña comparte datos con un píxel (compras en el sitio).
    */
   dominioConversion: string | null;
+  /**
+   * El mensaje de bienvenida del chat (el saludo o el texto prellenado de un
+   * anuncio a WhatsApp o Messenger), tal como lo guarda Meta. Se copia igual.
+   */
+  bienvenida: string | null;
+  /** El enlace que se muestra bajo la imagen (`caption` de `link_data`). */
+  enlaceVisible: string | null;
   miniatura: string | null;
 }
 
@@ -352,9 +359,17 @@ export function plantillaDeAnuncio(fila: unknown): { plantilla: PlantillaCreativ
       urlTags: texto(creativo.url_tags) || null,
       mejoras: Object.keys(mejoras).length ? mejoras : null,
       dominioConversion: /^[a-z0-9.-]{3,200}$/i.test(texto(ad.conversion_domain)) ? texto(ad.conversion_domain) : null,
+      bienvenida: bienvenidaDe(datos.page_welcome_message),
+      enlaceVisible: !esVideo && texto(enlaceDatos.caption).length <= 300 ? texto(enlaceDatos.caption) || null : null,
       miniatura: texto(creativo.thumbnail_url) || null,
     },
   };
+}
+
+/** Meta lo devuelve como texto (JSON) o ya como objeto: se guarda como texto. */
+function bienvenidaDe(valor: unknown): string | null {
+  const crudo = typeof valor === "string" ? valor.trim() : valor && typeof valor === "object" ? JSON.stringify(valor) : "";
+  return crudo && crudo !== "{}" && crudo.length <= 8000 ? crudo : null;
 }
 
 export type MedioNuevo =
@@ -392,6 +407,7 @@ export function creativoNuevo(
 
   const comunes = {
     ...(boton ? { call_to_action: boton } : {}),
+    ...(plantilla.bienvenida ? { page_welcome_message: plantilla.bienvenida } : {}),
   };
   const historia: Json = {
     page_id: plantilla.pageId,
@@ -414,6 +430,8 @@ export function creativoNuevo(
     historia.link_data = {
       image_hash: medio.imageHash,
       ...(enlace ? { link: enlace } : {}),
+      // El enlace visible es del sitio de la plantilla: si se cambió el enlace, no se arrastra.
+      ...(plantilla.enlaceVisible && enlace === plantilla.enlace ? { caption: plantilla.enlaceVisible } : {}),
       ...comunes,
       ...(varios
         ? {}

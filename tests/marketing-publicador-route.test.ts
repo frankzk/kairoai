@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   identity: null as null | { id: number; nombre: string; permisos: string[]; tiendas: string[] },
   db: {
     tablaLista: vi.fn(),
+    archivosEnCurso: vi.fn(),
     insertarLote: vi.fn(),
     leerLote: vi.fn(),
     leerPublicaciones: vi.fn(),
@@ -94,6 +95,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.identity = { ...PUBLICADOR };
   mocks.db.tablaLista.mockResolvedValue(true);
+  mocks.db.archivosEnCurso.mockResolvedValue([]);
   mocks.db.insertarLote.mockImplementation(async (filas: Array<Record<string, unknown>>) => filas.map((f, i) => fila({ ...f, id: 10 + i })));
   mocks.db.guardarPublicacion.mockImplementation(async (_s: number, id: number, cambios: Record<string, unknown>) => fila({ id, ...cambios }));
   mocks.meta.cuentasDelPublicador.mockResolvedValue([{ id: "977543905316404", nombre: "CR4", activa: true, moneda: "USD" }]);
@@ -104,7 +106,7 @@ beforeEach(() => {
     anuncios: 10,
   });
   mocks.meta.campanasDestino.mockResolvedValue([{ id: "111", nombre: "CBO X", cbo: true, estado: "ACTIVE" }, { id: "112", nombre: "ABO Y", cbo: false, estado: "ACTIVE" }]);
-  mocks.meta.copiarConjunto.mockResolvedValue("2220002");
+  mocks.meta.copiarConjunto.mockResolvedValue({ id: "2220002", renombrado: true });
   mocks.meta.estadosEnMeta.mockResolvedValue(new Map());
   mocks.drive.leerCreativo.mockResolvedValue({ id: ARCHIVO, name: "a.mp4", md5: "m", size: 100, tipo: "video", problemas: [] });
 });
@@ -173,7 +175,33 @@ describe("armar un lote", () => {
     expect(mocks.db.insertarLote.mock.calls[0][0][0]).toMatchObject({ adset_id: "2220002", adset_name: "Creativos 1512", adset_nuevo: true, adset_origen: "222" });
   });
 
+  it("si Meta no dejó renombrar la copia, el lote sigue en ella y se avisa con qué nombre quedó", async () => {
+    mocks.meta.copiarConjunto.mockResolvedValue({ id: "2220002", renombrado: false });
+    const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "Creativos 1512" } })));
+    expect(res.status).toBe(200);
+    expect((await res.json()).aviso).toMatch(/quedó como «Conj»/);
+    expect(mocks.db.insertarLote.mock.calls[0][0][0]).toMatchObject({ adset_id: "2220002", adset_name: "Conj", adset_nuevo: true });
+  });
+
+  it("no arma dos veces el mismo archivo en la misma campaña mientras el primero sigue sin terminar", async () => {
+    mocks.db.archivosEnCurso.mockResolvedValue(["a.mp4"]);
+    const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "x" } })));
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toMatch(/sin terminar de «a\.mp4»/);
+    expect(mocks.db.archivosEnCurso).toHaveBeenCalledWith(1, "111", [ARCHIVO]);
+    expect(mocks.meta.copiarConjunto).not.toHaveBeenCalled();
+    expect(mocks.db.insertarLote).not.toHaveBeenCalled();
+  });
+
+  it("el conjunto que se copia tiene que ser de la campaña de destino", async () => {
+    mocks.meta.leerDestino.mockResolvedValue({ conjunto: { id: "222", nombre: "Conj", campaignId: "999" }, campana: { id: "999", nombre: "Otra", cbo: true }, anuncios: 1 });
+    const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "x" } })));
+    expect(res.status).toBe(400);
+    expect(mocks.meta.copiarConjunto).not.toHaveBeenCalled();
+  });
+
   it("no crea un conjunto nuevo en una campaña que no es CBO", async () => {
+    mocks.meta.leerDestino.mockResolvedValue({ conjunto: { id: "222", nombre: "Conj", campaignId: "112" }, campana: { id: "112", nombre: "ABO Y", cbo: false }, anuncios: 1 });
     const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "112", adsetOrigen: "222", nombre: "x" } })));
     expect(res.status).toBe(409);
     expect((await res.json()).error).toMatch(/CBO/);
@@ -220,6 +248,17 @@ describe("avanzar, reintentar y activar", () => {
     const json = await (await POST(post({ accion: "paso", id: 7 }))).json();
     expect(json).toMatchObject({ ocupado: true, seguir: true });
     expect(mocks.meta.avanzarPublicacion).not.toHaveBeenCalled();
+  });
+
+  it("descartar o reintentar un anuncio que se está trabajando avisa en vez de callar", async () => {
+    mocks.db.tomarPublicacion.mockResolvedValue(null);
+    mocks.db.leerPublicaciones.mockResolvedValue([fila({ estado: "subiendo" })]);
+    for (const accion of ["cancelar", "reintentar"]) {
+      const res = await POST(post({ accion, id: 7 }));
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toMatch(/se está trabajando/);
+    }
+    expect(mocks.db.guardarPublicacion).not.toHaveBeenCalled();
   });
 
   it("avanza el anuncio tomado y guarda el resultado", async () => {

@@ -2058,7 +2058,7 @@ Pestaña nueva **Publicar** en Marketing. Toma los videos e imágenes de una car
 
 **Cómo viaja el video** (`lib/marketing-publicador-server.ts`)
 1. Kairo lee el archivo de Drive **por tramos** (`Range`) y lo pasa a Meta con la subida por partes de `POST /act_X/advideos` (`upload_phase` start → transfer → finish). Nunca está entero en memoria.
-2. Una llamada trabaja hasta 150 s y devuelve el control; la pantalla vuelve a llamar y la subida **retoma** donde quedó (la sesión y el byte van en `marketing_publicaciones.avance`).
+2. Una llamada trabaja hasta 90 s (más el tramo en curso) y devuelve el control; la pantalla vuelve a llamar y la subida **retoma** donde quedó (la sesión y el byte van en `marketing_publicaciones.avance`).
 3. Cuando Meta termina de procesarlo, la **portada** (la miniatura que eligió Meta; si no se puede leer, la de Drive) se sube como imagen a la cuenta y se usa su `image_hash`: la referencia pide no pasar direcciones del CDN de Meta en `image_url`.
 4. Se crea el creativo y el anuncio. Cada id que devuelve Meta se guarda antes del paso siguiente, y antes de crear el anuncio se mira si ya está en el conjunto: un corte a mitad no crea nada dos veces.
 
@@ -2071,6 +2071,19 @@ Pestaña nueva **Publicar** en Marketing. Toma los videos e imágenes de una car
 **Rutas**: `GET/POST /api/marketing/publicador` (estado, destinos, lote, paso, reintentar, cancelar, activar), `/carpeta`, `/miniatura`, `/video`.
 
 **Sin probar contra Meta ni Drive reales.** Lo que se envía está fijado por pruebas con un Graph de mentira (`tests/marketing-publicador*.test.ts`, `tests/drive.test.ts`), armado con la documentación oficial y con la forma de un anuncio real de la tienda. Puntos que solo confirma la primera publicación real: las respuestas de la subida por partes (la referencia lista los parámetros pero ya no describe el protocolo), el `asset_feed_spec` de solo textos, si el token puede leer las miniaturas del video, y si Meta revisa un anuncio en pausa dentro de un conjunto en pausa.
+
+**Revisión independiente antes de abrir el PR (15/12/2026)** — una segunda lectura del código encontró y se corrigió:
+- **Seguridad:** `/video` servía cualquier `image/*` o `video/*` de Drive desde el dominio de Kairo, incluido un SVG (que puede llevar código). A la cuenta de servicio le puede compartir archivos cualquiera que conozca su correo, así que «solo ve lo que le compartieron» no es una frontera. Ahora hay lista cerrada (mp4, mov, jpeg, png), `nosniff` y `Content-Security-Policy: … sandbox`; la miniatura igual (`tests/marketing-publicador-archivos.test.ts`).
+- **Tiempo:** el presupuesto por llamada bajó a 90 s y cada tramo está acotado (75 s Drive + 90 s Meta), así que una llamada no pasa de los 300 s de la función; tras el `finish` y entre portada, creativo y anuncio se devuelve el control si el tiempo se acabó.
+- **Duplicados:** no se arma un lote con un archivo que ya tiene un anuncio sin terminar en la misma campaña (`archivosEnCurso`); el anuncio propio se reconoce por su creativo o por nombre + fecha; si el conjunto copiado no se puede renombrar, el lote sigue en él y avisa, en vez de dejarlo suelto en Meta.
+- **Pantalla:** un renglón cuyo paso se cortó (504, red) ofrece «Continuar» y «Descartar» en vez de quedar atascado; descartar o reintentar algo que se está trabajando avisa.
+- **Plantilla:** también se copia `page_welcome_message` (el saludo o texto prellenado del chat de WhatsApp) y el enlace visible.
+- `leerDestino` comprueba que el conjunto devuelto sea el pedido; el conjunto que se copia tiene que ser de la campaña de destino; si Drive ignora el `Range`, se corta sin leer el archivo entero; un video que Meta no pudo procesar se suelta para subirlo de nuevo.
+
+**Límites conocidos**
+- La cuenta de servicio es una sola para las tres tiendas: no hay lista de carpetas por tienda. Quien tenga el permiso de publicar en una tienda y el enlace de una carpeta compartida con la cuenta puede verla desde su tienda.
+- Si una llamada se corta justo mientras Meta recibía un tramo, al retomar se reenvía ese tramo; qué responde Meta a un tramo repetido no está documentado. Si lo rechaza, «Reintentar» empieza la subida de cero.
+- El aviso de lote repetido no es una traba atómica: dos personas que pulsen «Crear» en el mismo segundo con el mismo archivo pueden pasar las dos. Todo nace en pausa.
 
 **Puesta en marcha**
 1. Google Cloud: crear un proyecto (o usar uno), habilitar «Google Drive API», crear una cuenta de servicio y descargar su clave JSON.

@@ -154,12 +154,42 @@ beforeEach(() => {
   drive.miniaturaDe.mockResolvedValue(null);
 });
 
+/**
+ * Lo que hace la pantalla: llama al paso una y otra vez hasta que no haya que
+ * seguir, y cada llamada parte del renglón tal como quedó guardado.
+ */
+async function hastaTerminar(inicial: Publicacion, deps: Parameters<typeof avanzarPublicacion>[3], opciones: { simple?: boolean } = {}) {
+  let renglon = inicial;
+  const guardados: unknown[] = [];
+  const pasos: Array<Awaited<ReturnType<typeof avanzarPublicacion>>> = [];
+  for (let vuelta = 0; vuelta < 10; vuelta++) {
+    const r = await avanzarPublicacion(
+      renglon,
+      opciones,
+      async (c) => {
+        guardados.push(c);
+        renglon = { ...renglon, ...c } as Publicacion;
+      },
+      deps,
+    );
+    pasos.push(r);
+    renglon = { ...renglon, ...r.cambios } as Publicacion;
+    if (!r.seguir) break;
+  }
+  return { ultimo: pasos.at(-1)!, pasos, guardados, renglon };
+}
+
 describe("publicar un video", () => {
   it("sube por tramos, espera, crea el creativo y el anuncio EN PAUSA, en ese orden", async () => {
     const g = graph(REGLAS_VIDEO());
-    const guardados: unknown[] = [];
-    const r = await avanzarPublicacion(pub(), {}, async (c) => void guardados.push(c), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    const { ultimo: r, pasos, guardados } = await hastaTerminar(pub(), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
 
+    // Recién subido, el paso devuelve el control: Meta todavía lo procesa.
+    expect(pasos).toHaveLength(2);
+    expect(pasos[0]).toEqual({
+      cambios: { estado: "procesando", video_id: "5550001", avance: { sesion: "8880001", desde: 25, hasta: 25, consultas: 0 } },
+      seguir: true,
+    });
     expect(r).toEqual({ cambios: { estado: "creado", ad_id: "7770001", creative_id: "6660001", error: null }, seguir: false });
     expect(g.rutas()).toEqual([
       `POST /act_${CUENTA}/advideos`, // start
@@ -212,7 +242,8 @@ describe("publicar un video", () => {
 
   it("el token va solo en la cabecera, nunca en una URL, y no viaja al CDN", async () => {
     const g = graph(REGLAS_VIDEO());
-    await avanzarPublicacion(pub(), {}, async () => undefined, { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    await hastaTerminar(pub(), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(g.rutas()).toContain("GET https://scontent.xx.fbcdn.net/v/portada.jpg");
     for (const l of g.llamadas) {
       expect(l.url).not.toContain(TOKEN);
       if (l.url.startsWith(BASE)) expect(l.cabeceras.Authorization).toBe(`Bearer ${TOKEN}`);
@@ -238,12 +269,11 @@ describe("publicar un video", () => {
     // Segunda llamada: sigue desde el byte 10 con la misma sesión, sin abrir otra.
     const g2 = graph(REGLAS_VIDEO());
     drive.descargarTramo.mockImplementation(async (_id: string, desde: number, hasta: number) => Buffer.alloc(hasta - desde, 1));
-    const segunda = await avanzarPublicacion(
-      pub({ estado: "subiendo", video_id: "5550001", avance: { sesion: "8880001", desde: 10, hasta: 25 } }),
-      {},
-      async () => undefined,
-      { store: "mireva-cr", env: ENV, fetcher: g2.fetcher },
-    );
+    const { ultimo: segunda } = await hastaTerminar(pub({ estado: "subiendo", video_id: "5550001", avance: { sesion: "8880001", desde: 10, hasta: 25 } }), {
+      store: "mireva-cr",
+      env: ENV,
+      fetcher: g2.fetcher,
+    });
     expect(segunda.cambios.estado).toBe("creado");
     expect(g2.llamadas.filter((l) => l.params.upload_phase === "start")).toHaveLength(0);
     expect(drive.descargarTramo.mock.calls.at(-1)!.slice(1, 3)).toEqual([10, 25]);
@@ -297,11 +327,80 @@ describe("publicar un video", () => {
       ]),
     );
     const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const r = await avanzarPublicacion(pub(), {}, async () => undefined, { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    const { ultimo: r } = await hastaTerminar(pub(), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
     expect(r).toEqual({ cambios: { estado: "error", error: "Meta rechazó la solicitud. Texto no admitido: Revisa las opciones de texto." }, seguir: false });
     expect(g.rutas().filter((x) => x === `POST /act_${CUENTA}/ads`)).toHaveLength(0);
     expect(aviso.mock.calls.flat().join(" ")).not.toContain(TOKEN);
     aviso.mockRestore();
+  });
+
+  it("si Meta le cambió el id al creativo, reconoce su anuncio por el nombre y por haber nacido después del renglón", async () => {
+    const enConjunto = (creado: string) =>
+      graph(REGLAS_VIDEO([[/^GET \/act_\d+\/ads$/, (l) => ({ json: { data: l.params.filtering.includes('"id"') ? [PLANTILLA_AD] : [{ id: "7770009", name: "BATANA_1512_A 1", created_time: creado, creative: { id: "otro" } }] } })]]));
+    const renglon = pub({ estado: "procesando", video_id: "5550001", creative_id: "6660001" });
+
+    const propio = enConjunto("2026-12-15T10:05:00+0000");
+    const r = await avanzarPublicacion(renglon, {}, async () => undefined, { store: "mireva-cr", env: ENV, fetcher: propio.fetcher });
+    expect(r.cambios).toMatchObject({ estado: "creado", ad_id: "7770009" });
+    expect(propio.rutas().filter((x) => x.startsWith("POST"))).toHaveLength(0);
+
+    // Uno con el mismo nombre pero ANTERIOR al renglón es de otra tanda: no se adopta.
+    const viejo = enConjunto("2026-12-14T09:00:00+0000");
+    const r2 = await avanzarPublicacion(renglon, {}, async () => undefined, { store: "mireva-cr", env: ENV, fetcher: viejo.fetcher });
+    expect(r2.cambios).toMatchObject({ estado: "creado", ad_id: "7770001" });
+  });
+
+  it("si Meta no pudo procesar el video, lo suelta para que reintentar lo suba de nuevo", async () => {
+    const g = graph(REGLAS_VIDEO([[/^GET \/5550001$/, () => ({ json: { status: { video_status: "error" } } })]]));
+    const r = await avanzarPublicacion(
+      pub({ estado: "procesando", video_id: "5550001", avance: { sesion: "8880001", desde: 25, hasta: 25, consultas: 1 } }),
+      {},
+      async () => undefined,
+      { store: "mireva-cr", env: ENV, fetcher: g.fetcher },
+    );
+    expect(r).toEqual({ cambios: { estado: "error", error: expect.stringContaining("no pudo procesar"), video_id: null, avance: {} }, seguir: false });
+  });
+
+  it("no encadena pasos largos: si el tiempo se acabó tras subir la portada, devuelve el control sin perder nada", async () => {
+    let reloj = 1_000_000;
+    const g = graph(
+      REGLAS_VIDEO([
+        [
+          /^POST \/act_\d+\/adimages$/,
+          () => {
+            reloj += PRESUPUESTO_MS + 1;
+            return { json: { images: { bytes: { hash: "aaaabbbbccccdddd" } } } };
+          },
+        ],
+      ]),
+    );
+    const guardados: unknown[] = [];
+    const r = await avanzarPublicacion(
+      pub({ estado: "procesando", video_id: "5550001", avance: { sesion: "8880001", desde: 25, hasta: 25, consultas: 0 } }),
+      {},
+      async (c) => void guardados.push(c),
+      { store: "mireva-cr", env: ENV, fetcher: g.fetcher, now: () => reloj },
+    );
+    expect(r).toEqual({ cambios: {}, seguir: true });
+    expect(guardados).toEqual([{ image_hash: "aaaabbbbccccdddd" }]);
+    expect(g.rutas().some((x) => x.endsWith("/adcreatives"))).toBe(false);
+  });
+
+  it("copia de la plantilla el mensaje de bienvenida del chat", async () => {
+    const conSaludo = {
+      ...PLANTILLA_AD,
+      creative: {
+        ...PLANTILLA_AD.creative,
+        object_story_spec: {
+          page_id: "876784432194385",
+          video_data: { ...PLANTILLA_AD.creative.object_story_spec.video_data, page_welcome_message: '{"type":"VISUAL_EDITOR","version":2}' },
+        },
+      },
+    };
+    const g = graph(REGLAS_VIDEO([[/^GET \/act_\d+\/ads$/, (l) => ({ json: { data: l.params.filtering.includes('"id"') ? [conSaludo] : [] } })]]));
+    await hastaTerminar(pub(), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    const creativo = g.llamadas.find((l) => l.ruta.endsWith("/adcreatives"))!.params;
+    expect(JSON.parse(creativo.object_story_spec).video_data.page_welcome_message).toBe('{"type":"VISUAL_EDITOR","version":2}');
   });
 
   it("si el archivo cambió en Drive después de armar el lote, no sube nada", async () => {
@@ -338,10 +437,27 @@ describe("conjunto nuevo, destino y activación", () => {
       [/^POST \/222\/copies$/, () => ({ json: { copied_adset_id: "2220002" } })],
       [/^POST \/2220002$/, () => ({ json: { success: true } })],
     ]);
-    const id = await copiarConjunto({ origen: "222", campana: "111", nombre: "Creativos 1512" }, { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
-    expect(id).toBe("2220002");
+    const copia = await copiarConjunto({ origen: "222", campana: "111", nombre: "Creativos 1512" }, { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(copia).toEqual({ id: "2220002", renombrado: true });
     expect(g.llamadas[0].params).toEqual({ campaign_id: "111", deep_copy: "false", status_option: "PAUSED", rename_options: '{"rename_strategy":"NO_RENAME"}' });
     expect(g.llamadas[1].params).toEqual({ name: "Creativos 1512" });
+  });
+
+  it("si el nombre no se puede poner, la copia no queda suelta: se devuelve igual, marcada sin renombrar", async () => {
+    const g = graph([
+      [/^POST \/222\/copies$/, () => ({ json: { copied_adset_id: "2220002" } })],
+      [/^POST \/2220002$/, () => ({ status: 500, json: { error: { code: 2, is_transient: true } } })],
+    ]);
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(await copiarConjunto({ origen: "222", campana: "111", nombre: "x" }, { store: "mireva-cr", env: ENV, fetcher: g.fetcher })).toEqual({ id: "2220002", renombrado: false });
+    aviso.mockRestore();
+  });
+
+  it("no da por bueno un conjunto distinto del que se pidió", async () => {
+    const g = graph([
+      [/^GET \/act_\d+\/adsets$/, () => ({ json: { data: [{ id: "999", name: "Otro", campaign_id: "111", effective_status: "ACTIVE" }] } })],
+    ]);
+    await expect(leerDestino(CUENTA, "222", { store: "mireva-cr", env: ENV, fetcher: g.fetcher })).rejects.toMatchObject({ texto: expect.stringContaining("ya no existe") });
   });
 
   it("reconoce una campaña CBO por su presupuesto y cuenta los anuncios del conjunto", async () => {

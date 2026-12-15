@@ -245,6 +245,7 @@ export function PublicadorView() {
   useEffect(() => {
     setCampanas(null);
     setCampana("");
+    setDestinoError("");
     if (!cuenta) return;
     let vivo = true;
     api<{ campanas: Campana[] }>(`?ver=campanas&cuenta=${cuenta}`).then((r) => {
@@ -333,6 +334,13 @@ export function PublicadorView() {
     cargarRecientes();
   }, [cargarRecientes]);
 
+  /** Anuncios que esta pestaña está avanzando ahora mismo. */
+  const [activos, setActivos] = useState<number[]>([]);
+  const [loteAviso, setLoteAviso] = useState("");
+  const ponerError = useCallback((id: number, error: string) => {
+    setLote((actual) => actual.map((x) => (x.id === id ? { ...x, error } : x)));
+    setRecientes((actual) => (actual ? actual.map((x) => (x.id === id ? { ...x, error } : x)) : actual));
+  }, []);
   const poner = useCallback((p: Publicacion) => {
     setLote((actual) => actual.map((x) => (x.id === p.id ? { ...x, ...p } : x)));
     setRecientes((actual) => (actual ? actual.map((x) => (x.id === p.id ? { ...x, ...p } : x)) : actual));
@@ -343,12 +351,13 @@ export function PublicadorView() {
     async (id: number, simple = false) => {
       if (corriendo.current.has(id)) return;
       corriendo.current.add(id);
+      setActivos((actual) => [...actual, id]);
       try {
         for (let vuelta = 0; vuelta < 400; vuelta++) {
           const r = await api<{ publicacion: Publicacion; seguir?: boolean; ocupado?: boolean }>("", { accion: "paso", id, simple });
           if (!r.ok) {
-            // 429/502: se corta aquí; la persona decide si continúa.
-            setLote((actual) => actual.map((x) => (x.id === id ? { ...x, error: r.error } : x)));
+            // 429/502/504 o sin red: se corta aquí y el renglón ofrece «Continuar».
+            ponerError(id, `${r.error} Lo ya subido no se pierde: pulsa «Continuar».`);
             return;
           }
           poner(r.datos.publicacion);
@@ -357,9 +366,10 @@ export function PublicadorView() {
         }
       } finally {
         corriendo.current.delete(id);
+        setActivos((actual) => actual.filter((x) => x !== id));
       }
     },
-    [api, poner],
+    [api, poner, ponerError],
   );
   /** Varios anuncios, de a dos a la vez: sin ráfagas contra Meta. */
   const correrVarios = useCallback(
@@ -408,7 +418,7 @@ export function PublicadorView() {
     setConfirmar(null);
     setEnviando(true);
     setEnvioError("");
-    const r = await api<{ lote: string; publicaciones: Publicacion[] }>("", {
+    const r = await api<{ lote: string; publicaciones: Publicacion[]; aviso?: string | null }>("", {
       accion: "lote",
       cuenta,
       destino: modo === "conjunto" ? { tipo: "conjunto", adsetId: conjunto } : { tipo: "conjunto_nuevo", campaignId: campana, adsetOrigen: conjunto, nombre: nombreConjunto.trim() },
@@ -422,6 +432,7 @@ export function PublicadorView() {
       return;
     }
     setLote(r.datos.publicaciones);
+    setLoteAviso(r.datos.aviso ?? "");
     setElegidos([]);
     correrVarios(r.datos.publicaciones.map((p) => p.id));
   };
@@ -443,11 +454,12 @@ export function PublicadorView() {
     if (r.ok) {
       poner(r.datos.publicacion);
       correrVarios([p.id], simple);
-    }
+    } else ponerError(p.id, r.error);
   };
   const descartar = async (p: Publicacion) => {
     const r = await api<{ publicacion: Publicacion }>("", { accion: "cancelar", id: p.id });
     if (r.ok) poner(r.datos.publicacion);
+    else ponerError(p.id, r.error);
   };
 
   /* ---------------------------------------------------------------- Vista */
@@ -464,7 +476,8 @@ export function PublicadorView() {
 
   const listo = estado.drive.listo && estado.meta.listo && estado.tabla;
   const porActivar = lote.filter((p) => p.estado === "creado").map((p) => p.id);
-  const enMarcha = lote.some((p) => ["pendiente", "subiendo", "procesando"].includes(p.estado));
+  const sinTerminar = (p: Publicacion) => ["pendiente", "subiendo", "procesando"].includes(p.estado);
+  const enMarcha = lote.some((p) => sinTerminar(p) && activos.includes(p.id));
 
   const fila = (p: Publicacion, conLote: boolean) => (
     <li key={p.id} className={s.fila} data-estado={p.estado}>
@@ -512,10 +525,18 @@ export function PublicadorView() {
             )}
           </>
         )}
-        {!conLote && ["pendiente", "subiendo", "procesando"].includes(p.estado) && (
-          <button type="button" className={s.boton} onClick={() => correrVarios([p.id])}>
-            Continuar
-          </button>
+        {/* Sin terminar y nadie lo está avanzando en esta pestaña: se cortó (red, tiempo) o viene de antes. */}
+        {sinTerminar(p) && !activos.includes(p.id) && (
+          <>
+            <button type="button" className={s.boton} onClick={() => correrVarios([p.id])}>
+              Continuar
+            </button>
+            {!p.adId && (
+              <button type="button" className={s.botonPlano} onClick={() => descartar(p)}>
+                Descartar
+              </button>
+            )}
+          </>
         )}
         {p.estado === "creado" && (
           <button type="button" className={s.boton} onClick={() => setConfirmar({ activar: [p.id] })}>
@@ -826,6 +847,7 @@ export function PublicadorView() {
       {lote.length > 0 && (
         <section className={s.paso}>
           <h3>Este lote</h3>
+          {loteAviso && <p className={s.aviso}>{loteAviso}</p>}
           <ul className={s.filas}>{lote.map((p) => fila(p, true))}</ul>
           <div className={s.cierre}>
             <button type="button" className={s.botonFuerte} disabled={!porActivar.length || enviando} onClick={() => setConfirmar({ activar: porActivar })}>
