@@ -1,0 +1,332 @@
+// Publicador de Marketing: lo que decide antes de hablar con Meta.
+//
+// POR QUE ESTE TEST EXISTE: es la única parte de Kairo que crea anuncios desde
+// cero, en cuentas donde varias ya fueron deshabilitadas. Lo que se manda a
+// Meta sale de estas funciones: aquí se fija que cada anuncio nace en pausa,
+// que un lote tiene tope, y que el creativo nuevo copia del anuncio plantilla
+// exactamente lo que debe (y nunca su video).
+import { describe, expect, it } from "vitest";
+import {
+  ANUNCIOS_POR_CONJUNTO,
+  anuncioNuevo,
+  cabenEnConjunto,
+  creativoNuevo,
+  estadoEnMeta,
+  falloDeMeta,
+  LOTE_MAX,
+  motivoDeRechazo,
+  nombreDeAnuncio,
+  plantillaDeAnuncio,
+  validarPedido,
+  validarTextos,
+  type PlantillaCreativo,
+} from "../lib/marketing-publicador";
+
+const ARCHIVO = "1AbCdEfGhIjKlMnOpQrStUvWxYz012345";
+const pedido = (extra: Record<string, unknown> = {}) => ({
+  cuenta: "act_977543905316404",
+  destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "  Creativos  1512 " },
+  plantillaAd: "333",
+  archivos: [{ id: ARCHIVO, nombre: "FATBURN_1512_A 1" }],
+  ...extra,
+});
+
+describe("lo que puede pedir la pantalla", () => {
+  it("acepta un conjunto nuevo dentro de una campaña y limpia los nombres", () => {
+    const r = validarPedido(pedido());
+    expect(r).toEqual({
+      pedido: {
+        cuenta: "977543905316404",
+        destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "Creativos 1512" },
+        plantillaAd: "333",
+        archivos: [{ id: ARCHIVO, nombre: "FATBURN_1512_A 1" }],
+        textos: {},
+      },
+    });
+  });
+
+  it("acepta anuncios en un conjunto existente", () => {
+    expect(validarPedido(pedido({ destino: { tipo: "conjunto", adsetId: "222" } }))).toMatchObject({
+      pedido: { destino: { tipo: "conjunto", adsetId: "222" } },
+    });
+  });
+
+  it("no acepta crear una campaña: eso todavía no existe", () => {
+    expect(validarPedido(pedido({ destino: { tipo: "campana_nueva", nombre: "x" } }))).toEqual({ error: "Destino no reconocido." });
+  });
+
+  it(`un lote tiene tope de ${LOTE_MAX} anuncios`, () => {
+    const archivos = Array.from({ length: LOTE_MAX + 1 }, (_, i) => ({ id: `${ARCHIVO.slice(0, -2)}${String(i).padStart(2, "0")}`, nombre: `a ${i}` }));
+    expect(validarPedido(pedido({ archivos }))).toEqual({ error: expect.stringContaining(`hasta ${LOTE_MAX} anuncios`) });
+    expect(validarPedido(pedido({ archivos: archivos.slice(0, LOTE_MAX) }))).toHaveProperty("pedido");
+  });
+
+  it("rechaza el mismo archivo dos veces y dos anuncios con el mismo nombre", () => {
+    expect(validarPedido(pedido({ archivos: [{ id: ARCHIVO, nombre: "a" }, { id: ARCHIVO, nombre: "b" }] }))).toEqual({
+      error: "El mismo archivo está dos veces en el lote.",
+    });
+    expect(
+      validarPedido(pedido({ archivos: [{ id: ARCHIVO, nombre: "Video 1" }, { id: `${ARCHIVO.slice(0, -1)}9`, nombre: "video 1" }] })),
+    ).toEqual({ error: expect.stringContaining("se llaman") });
+  });
+
+  it("rechaza ids que no son de Meta o de Drive, y un lote vacío", () => {
+    expect(validarPedido(pedido({ cuenta: "1; drop" }))).toHaveProperty("error");
+    expect(validarPedido(pedido({ plantillaAd: "" }))).toHaveProperty("error");
+    expect(validarPedido(pedido({ archivos: [] }))).toEqual({ error: "Elige al menos un archivo." });
+    expect(validarPedido(pedido({ archivos: [{ id: "../etc", nombre: "a" }] }))).toHaveProperty("error");
+    expect(validarPedido(pedido({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: " " } }))).toEqual({
+      error: "Escribe el nombre del conjunto nuevo.",
+    });
+  });
+
+  it("los textos editados se limpian; sin texto principal o con enlace que no es https, no pasa", () => {
+    expect(validarTextos({ cuerpos: [" Uno ", "", "Dos"], titulos: [] })).toEqual({ textos: { cuerpos: ["Uno", "Dos"], titulos: [] } });
+    expect(validarTextos({ cuerpos: ["  "] })).toEqual({ error: "Hace falta al menos un texto principal." });
+    expect(validarTextos({ cuerpos: ["a", "a"] })).toEqual({ error: expect.stringContaining("repetidas") });
+    expect(validarTextos({ enlace: "http://sitio.com" })).toHaveProperty("error");
+    expect(validarTextos({ enlace: "https://mirevacostarica.com/producto/x" })).toEqual({ textos: { enlace: "https://mirevacostarica.com/producto/x" } });
+    expect(validarTextos(undefined)).toEqual({ textos: {} });
+  });
+
+  it("el nombre del anuncio sale del archivo, sin extensión ni saltos de línea", () => {
+    expect(nombreDeAnuncio("WSP BATANA OIL_0712_CB 19.mp4")).toBe("WSP BATANA OIL_0712_CB 19");
+    expect(nombreDeAnuncio("uno\n dos.mov")).toBe("uno dos");
+  });
+
+  it(`un conjunto no pasa de los ${ANUNCIOS_POR_CONJUNTO} anuncios de Meta`, () => {
+    expect(cabenEnConjunto(40, 10)).toEqual({ ok: true, libres: 10 });
+    expect(cabenEnConjunto(40, 11)).toEqual({ ok: false, libres: 10 });
+    expect(cabenEnConjunto(60, 1)).toEqual({ ok: false, libres: 0 });
+  });
+});
+
+// Con la forma real de un anuncio de WhatsApp de la tienda (15/12/2026): el
+// video va en object_story_spec y las opciones de texto en asset_feed_spec.
+const ANUNCIO_WSP = {
+  id: "52744576146730",
+  name: "WSP BATANA OIL_0712_CB 19",
+  creative: {
+    id: "1868957404367971",
+    url_tags: "",
+    thumbnail_url: "https://scontent.xx.fbcdn.net/t.jpg",
+    object_story_spec: {
+      page_id: "876784432194385",
+      instagram_user_id: "17841479975101051",
+      video_data: {
+        video_id: "2335808980539388",
+        image_hash: "cca847deb0b6525c9bead2f1bb76980d",
+        image_url: "https://www.facebook.com/ads/image/?d=AQJ",
+        call_to_action: { type: "WHATSAPP_MESSAGE", value: { link: "https://api.whatsapp.com/send" } },
+      },
+    },
+    asset_feed_spec: {
+      bodies: [{ text: "Texto A" }, { text: "Texto B" }],
+      titles: [{ text: "Chatea con nosotros" }, { text: "Título B" }],
+      descriptions: [{ text: "Descripción" }],
+      optimization_type: "DEGREES_OF_FREEDOM",
+    },
+    degrees_of_freedom_spec: {
+      creative_features_spec: {
+        standard_enhancements: { enroll_status: "OPT_IN" },
+        text_optimizations: { enroll_status: "OPT_IN" },
+        video_auto_crop: { enroll_status: "OPT_OUT" },
+        "raro; nombre": { enroll_status: "OPT_IN" },
+      },
+    },
+  },
+};
+const ANUNCIO_WEB = {
+  id: "9001",
+  name: "CBO PELADOR 1",
+  conversion_domain: "mirevacostarica.com",
+  creative: {
+    id: "9002",
+    url_tags: "utm_source={{placement}}&utm_campaign={{campaign.name}}",
+    object_story_spec: {
+      page_id: "876784432194385",
+      video_data: {
+        video_id: "777",
+        image_hash: "abc",
+        message: "Un solo texto",
+        title: "Título",
+        link_description: "Desc",
+        call_to_action: { type: "SEE_DETAILS", value: { link: "https://mirevacostarica.com/producto/pelador" } },
+      },
+    },
+  },
+};
+const plantilla = (ad: unknown): PlantillaCreativo => {
+  const r = plantillaDeAnuncio(ad);
+  if ("error" in r) throw new Error(r.error);
+  return r.plantilla;
+};
+
+describe("el anuncio plantilla", () => {
+  it("lee página, Instagram, botón, destino y todas las opciones de texto", () => {
+    expect(plantilla(ANUNCIO_WSP)).toMatchObject({
+      adId: "52744576146730",
+      tipo: "video",
+      pageId: "876784432194385",
+      instagramUserId: "17841479975101051",
+      boton: { type: "WHATSAPP_MESSAGE", value: { link: "https://api.whatsapp.com/send" } },
+      destino: "whatsapp",
+      cuerpos: ["Texto A", "Texto B"],
+      titulos: ["Chatea con nosotros", "Título B"],
+      descripciones: ["Descripción"],
+      variosTextos: true,
+      urlTags: null,
+      dominioConversion: null,
+    });
+  });
+
+  it("no arrastra la mejora obsoleta ni nombres de mejora raros", () => {
+    expect(plantilla(ANUNCIO_WSP).mejoras).toEqual({
+      text_optimizations: { enroll_status: "OPT_IN" },
+      video_auto_crop: { enroll_status: "OPT_OUT" },
+    });
+  });
+
+  it("un anuncio a sitio web trae su enlace, sus UTM y el dominio de conversión", () => {
+    expect(plantilla(ANUNCIO_WEB)).toMatchObject({
+      destino: "web",
+      enlace: "https://mirevacostarica.com/producto/pelador",
+      cuerpos: ["Un solo texto"],
+      titulos: ["Título"],
+      descripciones: ["Desc"],
+      variosTextos: false,
+      urlTags: "utm_source={{placement}}&utm_campaign={{campaign.name}}",
+      dominioConversion: "mirevacostarica.com",
+      mejoras: null,
+    });
+  });
+
+  it("dice por qué no sirven un carrusel, una publicación existente o un anuncio de varios videos", () => {
+    const con = (creative: Record<string, unknown>) => plantillaDeAnuncio({ id: "1", creative: { id: "2", ...creative } });
+    expect(con({ object_story_id: "1_2" })).toEqual({ error: expect.stringContaining("publicación ya existente") });
+    expect(con({ object_story_spec: { page_id: "5", link_data: { child_attachments: [{}, {}] } } })).toEqual({ error: expect.stringContaining("carrusel") });
+    expect(
+      con({ object_story_spec: { page_id: "5", video_data: { video_id: "1", call_to_action: { type: "LEARN_MORE", value: { link: "https://a.com" } } } }, asset_feed_spec: { videos: [{}, {}] } }),
+    ).toEqual({ error: expect.stringContaining("varios videos") });
+    expect(con({ object_story_spec: { page_id: "5", video_data: { video_id: "1" } } })).toEqual({ error: expect.stringContaining("botón ni enlace") });
+    expect(plantillaDeAnuncio({ id: "1" })).toEqual({ error: "El anuncio no tiene creativo." });
+  });
+});
+
+describe("el creativo nuevo", () => {
+  const VIDEO = { tipo: "video", videoId: "5550001", miniaturaHash: "aaaabbbbccccdddd" } as const;
+
+  it("lleva el video NUEVO con lo demás de la plantilla, y las opciones de texto aparte", () => {
+    const p = creativoNuevo(plantilla(ANUNCIO_WSP), VIDEO, { nombre: "BATANA_1512_A 1" });
+    expect(p.name).toBe("BATANA_1512_A 1");
+    expect(JSON.parse(p.object_story_spec)).toEqual({
+      page_id: "876784432194385",
+      instagram_user_id: "17841479975101051",
+      video_data: {
+        video_id: "5550001",
+        image_hash: "aaaabbbbccccdddd",
+        call_to_action: { type: "WHATSAPP_MESSAGE", value: { link: "https://api.whatsapp.com/send" } },
+      },
+    });
+    expect(JSON.parse(p.asset_feed_spec)).toEqual({
+      bodies: [{ text: "Texto A" }, { text: "Texto B" }],
+      titles: [{ text: "Chatea con nosotros" }, { text: "Título B" }],
+      descriptions: [{ text: "Descripción" }],
+      optimization_type: "DEGREES_OF_FREEDOM",
+    });
+    expect(JSON.parse(p.degrees_of_freedom_spec).creative_features_spec).not.toHaveProperty("standard_enhancements");
+    // Nunca el video ni la portada del anuncio plantilla.
+    expect(JSON.stringify(p)).not.toContain("2335808980539388");
+    expect(JSON.stringify(p)).not.toContain("cca847deb0b6525c9bead2f1bb76980d");
+    expect(p).not.toHaveProperty("url_tags");
+  });
+
+  it("la forma simple manda un solo texto dentro del video y nada más", () => {
+    const p = creativoNuevo(plantilla(ANUNCIO_WSP), VIDEO, { nombre: "x", simple: true });
+    expect(JSON.parse(p.object_story_spec).video_data).toMatchObject({ message: "Texto A", title: "Chatea con nosotros", link_description: "Descripción" });
+    expect(p).not.toHaveProperty("asset_feed_spec");
+    expect(p).not.toHaveProperty("degrees_of_freedom_spec");
+  });
+
+  it("una plantilla de un solo texto queda de un solo texto, con sus UTM", () => {
+    const p = creativoNuevo(plantilla(ANUNCIO_WEB), VIDEO, { nombre: "x" });
+    expect(JSON.parse(p.object_story_spec).video_data).toEqual({
+      video_id: "5550001",
+      image_hash: "aaaabbbbccccdddd",
+      call_to_action: { type: "SEE_DETAILS", value: { link: "https://mirevacostarica.com/producto/pelador" } },
+      message: "Un solo texto",
+      title: "Título",
+      link_description: "Desc",
+    });
+    expect(p).not.toHaveProperty("asset_feed_spec");
+    expect(p.url_tags).toBe("utm_source={{placement}}&utm_campaign={{campaign.name}}");
+  });
+
+  it("los textos y el enlace editados reemplazan a los de la plantilla", () => {
+    const p = creativoNuevo(plantilla(ANUNCIO_WEB), VIDEO, {
+      nombre: "x",
+      textos: { cuerpos: ["Nuevo 1", "Nuevo 2"], enlace: "https://mirevacostarica.com/producto/otro" },
+    });
+    expect(JSON.parse(p.asset_feed_spec).bodies).toEqual([{ text: "Nuevo 1" }, { text: "Nuevo 2" }]);
+    expect(JSON.parse(p.object_story_spec).video_data.call_to_action.value.link).toBe("https://mirevacostarica.com/producto/otro");
+    expect(JSON.parse(p.object_story_spec).video_data).not.toHaveProperty("message");
+  });
+
+  it("el enlace de WhatsApp no se puede cambiar por otro", () => {
+    const p = creativoNuevo(plantilla(ANUNCIO_WSP), VIDEO, { nombre: "x", textos: { enlace: "https://otro-sitio.com" } });
+    expect(JSON.stringify(p)).not.toContain("otro-sitio.com");
+  });
+
+  it("una imagen con plantilla de video conserva botón y destino", () => {
+    const p = creativoNuevo(plantilla(ANUNCIO_WSP), { tipo: "imagen", imageHash: "1111222233334444" }, { nombre: "img", simple: true });
+    expect(JSON.parse(p.object_story_spec).link_data).toEqual({
+      image_hash: "1111222233334444",
+      link: "https://api.whatsapp.com/send",
+      call_to_action: { type: "WHATSAPP_MESSAGE", value: { link: "https://api.whatsapp.com/send" } },
+      message: "Texto A",
+      name: "Chatea con nosotros",
+      description: "Descripción",
+    });
+  });
+});
+
+describe("el anuncio nuevo", () => {
+  it("siempre nace en pausa", () => {
+    expect(anuncioNuevo({ dominioConversion: null }, { nombre: "A 1", adsetId: "222", creativeId: "999" })).toEqual({
+      name: "A 1",
+      adset_id: "222",
+      creative: '{"creative_id":"999"}',
+      status: "PAUSED",
+    });
+  });
+
+  it("copia el dominio de conversión cuando la plantilla lo tiene", () => {
+    expect(anuncioNuevo({ dominioConversion: "mirevacostarica.com" }, { nombre: "A", adsetId: "2", creativeId: "9" }).conversion_domain).toBe("mirevacostarica.com");
+  });
+});
+
+describe("errores y estados de Meta", () => {
+  it("de un rechazo muestra lo que Meta escribe para la persona, nunca el mensaje técnico", () => {
+    const f = falloDeMeta({ http: 400, code: 100, userTitle: "Video demasiado corto", userMsg: "El video debe durar al menos 1 segundo." });
+    expect(f).toEqual({ fallo: "rechazado", texto: "Meta rechazó la solicitud. Video demasiado corto: El video debe durar al menos 1 segundo." });
+    expect(falloDeMeta({ http: 400, code: 100 }).texto).toBe("Meta rechazó la solicitud.");
+  });
+
+  it("distingue token, permiso, límite y un fallo del que no se sabe el resultado", () => {
+    expect(falloDeMeta({ http: 400, code: 190 }).fallo).toBe("token");
+    expect(falloDeMeta({ http: 403, code: 200 }).fallo).toBe("permiso");
+    expect(falloDeMeta({ http: 400, code: 80004 }).fallo).toBe("limite");
+    expect(falloDeMeta({ http: 400, code: 17 }).fallo).toBe("limite");
+    expect(falloDeMeta({ http: 0 })).toEqual({ fallo: "temporal", texto: expect.stringContaining("No se sabe si lo creó") });
+    expect(falloDeMeta({ http: 500 }).fallo).toBe("temporal");
+  });
+
+  it("traduce el estado del anuncio en Meta y el motivo de un rechazo", () => {
+    expect(estadoEnMeta("PENDING_REVIEW")).toEqual({ clave: "revision", etiqueta: "En revisión de Meta" });
+    expect(estadoEnMeta("ADSET_PAUSED").clave).toBe("pausa");
+    expect(estadoEnMeta("DISAPPROVED").clave).toBe("rechazado");
+    expect(estadoEnMeta(undefined).clave).toBe("desconocido");
+    expect(motivoDeRechazo({ global: { HEALTH: "Afirmaciones de salud\nno permitidas" } })).toBe("Afirmaciones de salud no permitidas");
+    expect(motivoDeRechazo({})).toBeNull();
+  });
+});

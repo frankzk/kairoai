@@ -1,0 +1,271 @@
+// La ruta del Publicador: quién entra y qué reglas hace cumplir antes de
+// tocar Meta. Lo que se le manda a Meta está en marketing-publicador-server.test.ts.
+import { NextRequest } from "next/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cumple, exigenciaDe } from "../lib/permisos";
+
+const mocks = vi.hoisted(() => ({
+  identity: null as null | { id: number; nombre: string; permisos: string[]; tiendas: string[] },
+  db: {
+    tablaLista: vi.fn(),
+    insertarLote: vi.fn(),
+    leerLote: vi.fn(),
+    leerPublicaciones: vi.fn(),
+    publicacionesRecientes: vi.fn(),
+    tomarPublicacion: vi.fn(),
+    guardarPublicacion: vi.fn(),
+    publicadosPorMd5: vi.fn(),
+  },
+  meta: {
+    cuentasDelPublicador: vi.fn(),
+    permisoDeEscritura: vi.fn(),
+    campanasDestino: vi.fn(),
+    conjuntosDestino: vi.fn(),
+    anunciosDeConjunto: vi.fn(),
+    leerPlantilla: vi.fn(),
+    leerDestino: vi.fn(),
+    copiarConjunto: vi.fn(),
+    avanzarPublicacion: vi.fn(),
+    activarPublicacion: vi.fn(),
+    estadosEnMeta: vi.fn(),
+  },
+  drive: { leerCreativo: vi.fn(), driveConfigurado: vi.fn(), listarCreativos: vi.fn() },
+}));
+
+vi.mock("@/lib/identidad", () => ({ identidadActual: () => mocks.identity }));
+vi.mock("@/lib/stores", () => ({
+  getRequiredStoreFromSearchParams: (params: URLSearchParams) =>
+    params.get("store") === "mireva-cr" ? { id: 1, code: "mireva-cr" } : params.get("store") === "mireva-hn" ? { id: 2, code: "mireva-hn" } : null,
+}));
+vi.mock("@/lib/tiktok-diario", () => ({ anunciantesTiktok: async () => [] }));
+vi.mock("@/lib/marketing-publicador-db", async (original) => ({
+  ...(await original<typeof import("../lib/marketing-publicador-db")>()),
+  ...mocks.db,
+}));
+vi.mock("@/lib/marketing-publicador-server", async (original) => ({
+  ...(await original<typeof import("../lib/marketing-publicador-server")>()),
+  ...mocks.meta,
+}));
+vi.mock("@/lib/drive-server", async (original) => ({ ...(await original<typeof import("../lib/drive-server")>()), ...mocks.drive }));
+
+import { GET, POST } from "@/app/api/marketing/publicador/route";
+import { GET as carpeta } from "@/app/api/marketing/publicador/carpeta/route";
+
+const PUBLICADOR = { id: 5, nombre: "Persona A", permisos: ["marketing", "marketing_publicar"], tiendas: ["mireva-cr"] };
+const ARCHIVO = "1AbCdEfGhIjKlMnOpQrStUvWxYz012345";
+const get = (consulta = "") => new NextRequest(`http://x/api/marketing/publicador?store=mireva-cr${consulta}`);
+const post = (cuerpo: unknown, store = "mireva-cr") =>
+  new NextRequest(`http://x/api/marketing/publicador?store=${store}`, { method: "POST", body: JSON.stringify(cuerpo), headers: { "content-type": "application/json" } });
+const lote = (extra: Record<string, unknown> = {}) => ({
+  accion: "lote",
+  cuenta: "977543905316404",
+  destino: { tipo: "conjunto", adsetId: "222" },
+  plantillaAd: "333",
+  archivos: [{ id: ARCHIVO, nombre: "BATANA_1512_A 1" }],
+  ...extra,
+});
+const fila = (extra: Record<string, unknown> = {}) => ({
+  id: 7,
+  lote: "0f0f0f0f-0000-4000-8000-000000000001",
+  account_id: "977543905316404",
+  campaign_id: "111",
+  campaign_name: "CBO X",
+  adset_id: "222",
+  adset_name: "Conj",
+  adset_nuevo: false,
+  drive_file_id: ARCHIVO,
+  drive_file_name: "a.mp4",
+  drive_size: 100,
+  tipo: "video",
+  ad_name: "BATANA_1512_A 1",
+  ad_id: null,
+  estado: "pendiente",
+  avance: {},
+  error: null,
+  creative_id: null,
+  created_by: "5:Persona A",
+  created_at: "2026-12-15T10:00:00Z",
+  activated_by: null,
+  activated_at: null,
+  ...extra,
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.identity = { ...PUBLICADOR };
+  mocks.db.tablaLista.mockResolvedValue(true);
+  mocks.db.insertarLote.mockImplementation(async (filas: Array<Record<string, unknown>>) => filas.map((f, i) => fila({ ...f, id: 10 + i })));
+  mocks.db.guardarPublicacion.mockImplementation(async (_s: number, id: number, cambios: Record<string, unknown>) => fila({ id, ...cambios }));
+  mocks.meta.cuentasDelPublicador.mockResolvedValue([{ id: "977543905316404", nombre: "CR4", activa: true, moneda: "USD" }]);
+  mocks.meta.leerPlantilla.mockResolvedValue({ adId: "333" });
+  mocks.meta.leerDestino.mockResolvedValue({
+    conjunto: { id: "222", nombre: "Conj", campaignId: "111" },
+    campana: { id: "111", nombre: "CBO X", cbo: true, estado: "ACTIVE" },
+    anuncios: 10,
+  });
+  mocks.meta.campanasDestino.mockResolvedValue([{ id: "111", nombre: "CBO X", cbo: true, estado: "ACTIVE" }, { id: "112", nombre: "ABO Y", cbo: false, estado: "ACTIVE" }]);
+  mocks.meta.copiarConjunto.mockResolvedValue("2220002");
+  mocks.meta.estadosEnMeta.mockResolvedValue(new Map());
+  mocks.drive.leerCreativo.mockResolvedValue({ id: ARCHIVO, name: "a.mp4", md5: "m", size: 100, tipo: "video", problemas: [] });
+});
+
+describe("quién entra al Publicador", () => {
+  it("la ruta entera pide su permiso propio en el middleware", () => {
+    const regla = exigenciaDe("/api/marketing/publicador/carpeta");
+    expect(regla).toEqual({ tipo: "permiso", alguno: ["marketing_publicar"] });
+    expect(cumple(regla, ["marketing"])).toBe(false);
+    expect(cumple(regla, ["marketing_publicar"])).toBe(true);
+  });
+
+  it("sin el permiso de publicar, sin Marketing, sin la tienda o en solo lectura: 403 y nada se consulta", async () => {
+    for (const identidad of [
+      null,
+      { ...PUBLICADOR, permisos: ["marketing"] },
+      { ...PUBLICADOR, permisos: ["marketing_publicar"] },
+      { ...PUBLICADOR, tiendas: ["mireva-hn"] },
+      { ...PUBLICADOR, permisos: [...PUBLICADOR.permisos, "solo_lectura"] },
+    ]) {
+      mocks.identity = identidad;
+      expect((await GET(get())).status).toBe(403);
+      expect((await POST(post(lote()))).status).toBe(403);
+      expect((await carpeta(new NextRequest(`http://x/api/marketing/publicador/carpeta?store=mireva-cr&enlace=${ARCHIVO}`))).status).toBe(403);
+    }
+    expect(mocks.meta.cuentasDelPublicador).not.toHaveBeenCalled();
+    expect(mocks.drive.listarCreativos).not.toHaveBeenCalled();
+    expect(mocks.db.insertarLote).not.toHaveBeenCalled();
+  });
+
+  it("no acepta un cuerpo que nombra otra tienda", async () => {
+    const res = await POST(post({ ...lote(), store: "mireva-hn" }));
+    expect(res.status).toBe(400);
+    expect(mocks.db.insertarLote).not.toHaveBeenCalled();
+  });
+});
+
+describe("armar un lote", () => {
+  it("en un conjunto existente anota un renglón por archivo, con quién lo pidió, y no crea nada en Meta", async () => {
+    const res = await POST(post(lote()));
+    const json = await res.json();
+    expect(res.status).toBe(200);
+    expect(json.publicaciones).toHaveLength(1);
+    expect(mocks.db.insertarLote.mock.calls[0][0][0]).toMatchObject({
+      store_id: 1,
+      account_id: "977543905316404",
+      campaign_id: "111",
+      adset_id: "222",
+      adset_nuevo: false,
+      adset_origen: null,
+      drive_file_id: ARCHIVO,
+      drive_md5: "m",
+      tipo: "video",
+      plantilla_ad_id: "333",
+      ad_name: "BATANA_1512_A 1",
+      created_by: "5:Persona A",
+    });
+    expect(mocks.meta.copiarConjunto).not.toHaveBeenCalled();
+    expect(mocks.meta.avanzarPublicacion).not.toHaveBeenCalled();
+  });
+
+  it("un conjunto nuevo se copia dentro de la CBO y los anuncios van a esa copia", async () => {
+    const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "Creativos 1512" } })));
+    expect(res.status).toBe(200);
+    expect(mocks.meta.copiarConjunto).toHaveBeenCalledWith({ origen: "222", campana: "111", nombre: "Creativos 1512" }, { store: "mireva-cr" });
+    expect(mocks.db.insertarLote.mock.calls[0][0][0]).toMatchObject({ adset_id: "2220002", adset_name: "Creativos 1512", adset_nuevo: true, adset_origen: "222" });
+  });
+
+  it("no crea un conjunto nuevo en una campaña que no es CBO", async () => {
+    const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "112", adsetOrigen: "222", nombre: "x" } })));
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toMatch(/CBO/);
+    expect(mocks.meta.copiarConjunto).not.toHaveBeenCalled();
+    expect(mocks.db.insertarLote).not.toHaveBeenCalled();
+  });
+
+  it("no trabaja en una cuenta deshabilitada", async () => {
+    mocks.meta.cuentasDelPublicador.mockResolvedValue([{ id: "977543905316404", nombre: "CR4", activa: false, moneda: "USD" }]);
+    const res = await POST(post(lote()));
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toMatch(/no está activa/);
+    expect(mocks.db.insertarLote).not.toHaveBeenCalled();
+  });
+
+  it("no pasa de los 50 anuncios de un conjunto", async () => {
+    mocks.meta.leerDestino.mockResolvedValue({ conjunto: { id: "222", nombre: "Conj", campaignId: "111" }, campana: { id: "111", nombre: "CBO X", cbo: true }, anuncios: 50 });
+    const res = await POST(post(lote()));
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toMatch(/caben 0 más/);
+    expect(mocks.db.insertarLote).not.toHaveBeenCalled();
+  });
+
+  it("un archivo con problema o que ya no está en Drive frena el lote entero", async () => {
+    mocks.drive.leerCreativo.mockResolvedValue({ id: ARCHIVO, name: "a.mkv", tipo: "video", problemas: ["Formato no admitido: usa MP4 o MOV."] });
+    expect((await (await POST(post(lote()))).json()).error).toBe("«a.mkv»: Formato no admitido: usa MP4 o MOV.");
+    mocks.drive.leerCreativo.mockResolvedValue(null);
+    expect((await POST(post(lote()))).status).toBe(409);
+    expect(mocks.db.insertarLote).not.toHaveBeenCalled();
+  });
+
+  it("sin la tabla avisa que falta la migración y no crea el conjunto", async () => {
+    mocks.db.tablaLista.mockResolvedValue(false);
+    const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "x" } })));
+    expect(res.status).toBe(503);
+    expect(mocks.meta.copiarConjunto).not.toHaveBeenCalled();
+  });
+});
+
+describe("avanzar, reintentar y activar", () => {
+  it("un anuncio que otro servidor está trabajando no se trabaja dos veces", async () => {
+    mocks.db.tomarPublicacion.mockResolvedValue(null);
+    mocks.db.leerPublicaciones.mockResolvedValue([fila({ estado: "subiendo" })]);
+    const json = await (await POST(post({ accion: "paso", id: 7 }))).json();
+    expect(json).toMatchObject({ ocupado: true, seguir: true });
+    expect(mocks.meta.avanzarPublicacion).not.toHaveBeenCalled();
+  });
+
+  it("avanza el anuncio tomado y guarda el resultado", async () => {
+    mocks.db.tomarPublicacion.mockResolvedValue(fila());
+    mocks.meta.avanzarPublicacion.mockResolvedValue({ cambios: { estado: "creado", ad_id: "7770001" }, seguir: false });
+    const json = await (await POST(post({ accion: "paso", id: 7, simple: true }))).json();
+    expect(mocks.meta.avanzarPublicacion.mock.calls[0][1]).toEqual({ simple: true });
+    expect(mocks.db.guardarPublicacion).toHaveBeenLastCalledWith(1, 7, { estado: "creado", ad_id: "7770001" });
+    expect(json).toMatchObject({ seguir: false, publicacion: { estado: "creado", adId: "7770001" } });
+  });
+
+  it("un anuncio ya creado no se vuelve a publicar", async () => {
+    mocks.db.tomarPublicacion.mockResolvedValue(fila({ estado: "creado", ad_id: "7770001" }));
+    await POST(post({ accion: "paso", id: 7 }));
+    expect(mocks.meta.avanzarPublicacion).not.toHaveBeenCalled();
+  });
+
+  it("reintentar una subida que no terminó la empieza de nuevo; una terminada, no", async () => {
+    mocks.db.tomarPublicacion.mockResolvedValue(fila({ estado: "error", video_id: "5550001", avance: { sesion: "8", desde: 10, hasta: 25 } }));
+    await POST(post({ accion: "reintentar", id: 7 }));
+    expect(mocks.db.guardarPublicacion).toHaveBeenLastCalledWith(1, 7, { estado: "pendiente", error: null, video_id: null, avance: {} });
+
+    mocks.db.tomarPublicacion.mockResolvedValue(fila({ estado: "error", video_id: "5550001", avance: { sesion: "8", desde: 25, hasta: 25, consultas: 3 } }));
+    await POST(post({ accion: "reintentar", id: 7 }));
+    expect(mocks.db.guardarPublicacion).toHaveBeenLastCalledWith(1, 7, { estado: "pendiente", error: null });
+  });
+
+  it("no descarta un anuncio que ya existe en Meta", async () => {
+    mocks.db.tomarPublicacion.mockResolvedValue(fila({ estado: "error", ad_id: "7770001" }));
+    expect((await POST(post({ accion: "cancelar", id: 7 }))).status).toBe(409);
+  });
+
+  it("solo activa anuncios creados en pausa, y anota quién los activó", async () => {
+    mocks.db.leerPublicaciones.mockResolvedValue([fila({ id: 7, estado: "creado", ad_id: "7770001" }), fila({ id: 8, estado: "subiendo" })]);
+    mocks.meta.activarPublicacion.mockResolvedValue({ ok: true });
+    const json = await (await POST(post({ accion: "activar", ids: [7, 8] }))).json();
+    expect(mocks.meta.activarPublicacion).toHaveBeenCalledTimes(1);
+    expect(mocks.db.guardarPublicacion).toHaveBeenCalledWith(1, 7, expect.objectContaining({ estado: "activo", activated_by: "5:Persona A" }), false);
+    expect(json.publicaciones.map((p: { id: number; activacion: string | null }) => [p.id, p.activacion])).toEqual([[7, null], [8, "Solo se activan anuncios ya creados en pausa."]]);
+  });
+
+  it("si Meta no deja activar, el anuncio sigue en pausa y se dice por qué", async () => {
+    mocks.db.leerPublicaciones.mockResolvedValue([fila({ id: 7, estado: "creado", ad_id: "7770001" })]);
+    mocks.meta.activarPublicacion.mockResolvedValue({ ok: false, texto: "Meta rechazó la solicitud." });
+    const json = await (await POST(post({ accion: "activar", ids: [7] }))).json();
+    expect(json.publicaciones[0]).toMatchObject({ estado: "creado", activacion: "Meta rechazó la solicitud." });
+    expect(mocks.db.guardarPublicacion).not.toHaveBeenCalled();
+  });
+});

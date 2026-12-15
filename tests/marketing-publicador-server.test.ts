@@ -1,0 +1,390 @@
+// Publicador de Marketing: lo que le manda a Meta, paso a paso.
+//
+// POR QUE ESTE TEST EXISTE: desde aquí no se puede probar contra Meta. Este
+// test fija el orden y el contenido de cada llamada: que el video viaja por
+// tramos sin cargarse entero, que cada id se guarda antes de seguir (para no
+// crear nada dos veces si la función se corta), que el anuncio nace en pausa
+// y que el token nunca sale en una URL ni en un mensaje de error.
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const drive = vi.hoisted(() => ({
+  leerCreativo: vi.fn(),
+  descargarTramo: vi.fn(),
+  miniaturaDe: vi.fn(),
+}));
+vi.mock("@/lib/drive-server", async (original) => ({ ...(await original<typeof import("../lib/drive-server")>()), ...drive }));
+vi.mock("../lib/drive-server", async (original) => ({ ...(await original<typeof import("../lib/drive-server")>()), ...drive }));
+
+import {
+  activarPublicacion,
+  avanzarPublicacion,
+  campanasDestino,
+  copiarConjunto,
+  estadosEnMeta,
+  leerDestino,
+  PRESUPUESTO_MS,
+  PublicadorError,
+} from "../lib/marketing-publicador-server";
+import type { Publicacion } from "../lib/marketing-publicador";
+
+const TOKEN = "EAAB-token-secreto";
+const CUENTA = "977543905316404";
+const ENV = { META_CR_ACCESS_TOKEN: TOKEN, META_CR_AD_ACCOUNT_IDS: CUENTA, META_CR_GRAPH_VERSION: "v27.0" };
+const BASE = "https://graph.facebook.com/v27.0";
+
+interface Llamada {
+  metodo: string;
+  url: string;
+  ruta: string;
+  params: Record<string, string>;
+  cabeceras: Record<string, string>;
+  trozo?: number;
+}
+type Respuesta = { status?: number; json?: unknown; bytes?: Buffer; tipo?: string };
+
+/** Graph de mentira: contesta según método y ruta, y anota cada llamada. */
+function graph(reglas: Array<[RegExp, (l: Llamada) => Respuesta]>) {
+  const llamadas: Llamada[] = [];
+  const fetcher = vi.fn(async (entrada: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(entrada));
+    const params: Record<string, string> = {};
+    url.searchParams.forEach((valor, clave) => (params[clave] = valor));
+    let trozo: number | undefined;
+    if (init?.body instanceof FormData) {
+      for (const [clave, valor] of Array.from(init.body.entries())) {
+        if (typeof valor === "string") params[clave] = valor;
+        else trozo = (valor as Blob).size;
+      }
+    } else if (typeof init?.body === "string") new URLSearchParams(init.body).forEach((valor, clave) => (params[clave] = valor));
+    const llamada: Llamada = {
+      metodo: init?.method ?? "GET",
+      url: url.toString(),
+      ruta: `${init?.method ?? "GET"} ${url.origin === "https://graph.facebook.com" ? url.pathname.replace("/v27.0", "") : url.origin + url.pathname}`,
+      params,
+      cabeceras: (init?.headers ?? {}) as Record<string, string>,
+      trozo,
+    };
+    llamadas.push(llamada);
+    const regla = reglas.find(([patron]) => patron.test(llamada.ruta));
+    const r = regla ? regla[1](llamada) : { status: 404, json: { error: { code: 100, message: `sin regla: ${llamada.ruta}` } } };
+    return new Response(r.bytes ? new Uint8Array(r.bytes) : JSON.stringify(r.json ?? {}), {
+      status: r.status ?? 200,
+      headers: { "content-type": r.tipo ?? "application/json" },
+    });
+  });
+  return { fetcher: fetcher as unknown as typeof fetch, llamadas, rutas: () => llamadas.map((l) => l.ruta) };
+}
+
+const PLANTILLA_AD = {
+  id: "333",
+  name: "WSP BATANA 19",
+  conversion_domain: "mirevacostarica.com",
+  creative: {
+    id: "444",
+    object_story_spec: {
+      page_id: "876784432194385",
+      video_data: { video_id: "999000", image_hash: "viejohash0000000", call_to_action: { type: "WHATSAPP_MESSAGE", value: { link: "https://api.whatsapp.com/send" } } },
+    },
+    asset_feed_spec: { bodies: [{ text: "A" }, { text: "B" }], titles: [{ text: "T" }], optimization_type: "DEGREES_OF_FREEDOM" },
+  },
+};
+
+const pub = (extra: Partial<Publicacion> = {}): Publicacion => ({
+  id: 7,
+  store_id: 1,
+  lote: "0f0f0f0f-0000-4000-8000-000000000001",
+  account_id: CUENTA,
+  campaign_id: "111",
+  campaign_name: "CBO BATANA",
+  adset_id: "222",
+  adset_name: "Creativos 1512",
+  adset_nuevo: false,
+  adset_origen: null,
+  drive_file_id: "1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+  drive_file_name: "BATANA_1512_A 1.mp4",
+  drive_md5: "md5a",
+  drive_size: 25,
+  tipo: "video",
+  plantilla_ad_id: "333",
+  ad_name: "BATANA_1512_A 1",
+  textos: {},
+  estado: "pendiente",
+  avance: {},
+  tomado_hasta: null,
+  video_id: null,
+  image_hash: null,
+  creative_id: null,
+  ad_id: null,
+  error: null,
+  created_by: "1:Persona A",
+  created_at: "2026-12-15T10:00:00Z",
+  updated_at: "2026-12-15T10:00:00Z",
+  activated_by: null,
+  activated_at: null,
+  ...extra,
+});
+
+const ARCHIVO = { id: "f", name: "BATANA_1512_A 1.mp4", mimeType: "video/mp4", size: 25, md5: "md5a", tipo: "video", problemas: [], proporcion: "9:16" };
+
+/** Las reglas de un video que sube en dos tramos (10 + 15 bytes) y queda listo. */
+const REGLAS_VIDEO = (extra: Array<[RegExp, (l: Llamada) => Respuesta]> = []): Array<[RegExp, (l: Llamada) => Respuesta]> => [
+  ...extra,
+  [
+    /^POST \/act_\d+\/advideos$/,
+    (l) =>
+      l.params.upload_phase === "start"
+        ? { json: { video_id: "5550001", upload_session_id: "8880001", start_offset: "0", end_offset: "10" } }
+        : l.params.upload_phase === "transfer"
+          ? { json: l.params.start_offset === "0" ? { start_offset: "10", end_offset: "25" } : { start_offset: "25", end_offset: "25" } }
+          : { json: { success: true } },
+  ],
+  [/^GET \/5550001$/, () => ({ json: { status: { video_status: "ready" } } })],
+  [/^GET \/5550001\/thumbnails$/, () => ({ json: { data: [{ uri: "https://scontent.xx.fbcdn.net/v/portada.jpg", is_preferred: true }] } })],
+  [/^GET https:\/\/scontent\.xx\.fbcdn\.net/, () => ({ bytes: Buffer.from("jpeg-de-meta"), tipo: "image/jpeg" })],
+  [/^POST \/act_\d+\/adimages$/, () => ({ json: { images: { bytes: { hash: "aaaabbbbccccdddd" } } } })],
+  [/^GET \/act_\d+\/ads$/, (l) => ({ json: { data: l.params.filtering.includes('"id"') ? [PLANTILLA_AD] : [] } })],
+  [/^POST \/act_\d+\/adcreatives$/, () => ({ json: { id: "6660001" } })],
+  [/^POST \/act_\d+\/ads$/, () => ({ json: { id: "7770001" } })],
+];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  drive.leerCreativo.mockResolvedValue(ARCHIVO);
+  drive.descargarTramo.mockImplementation(async (_id: string, desde: number, hasta: number) => Buffer.alloc(hasta - desde, 1));
+  drive.miniaturaDe.mockResolvedValue(null);
+});
+
+describe("publicar un video", () => {
+  it("sube por tramos, espera, crea el creativo y el anuncio EN PAUSA, en ese orden", async () => {
+    const g = graph(REGLAS_VIDEO());
+    const guardados: unknown[] = [];
+    const r = await avanzarPublicacion(pub(), {}, async (c) => void guardados.push(c), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+
+    expect(r).toEqual({ cambios: { estado: "creado", ad_id: "7770001", creative_id: "6660001", error: null }, seguir: false });
+    expect(g.rutas()).toEqual([
+      `POST /act_${CUENTA}/advideos`, // start
+      `POST /act_${CUENTA}/advideos`, // tramo 0–10
+      `POST /act_${CUENTA}/advideos`, // tramo 10–25
+      `POST /act_${CUENTA}/advideos`, // finish
+      "GET /5550001",
+      "GET /5550001/thumbnails",
+      "GET https://scontent.xx.fbcdn.net/v/portada.jpg",
+      `POST /act_${CUENTA}/adimages`,
+      `GET /act_${CUENTA}/ads`, // la plantilla
+      `POST /act_${CUENTA}/adcreatives`,
+      `GET /act_${CUENTA}/ads`, // ¿ya está en el conjunto?
+      `POST /act_${CUENTA}/ads`,
+    ]);
+
+    // El video nunca se pide entero: solo los tramos que indica Meta.
+    expect(drive.descargarTramo.mock.calls.map((c) => [c[1], c[2]])).toEqual([[0, 10], [10, 25]]);
+    expect(g.llamadas[0].params).toMatchObject({ upload_phase: "start", file_size: "25" });
+    expect(g.llamadas[1]).toMatchObject({ params: { upload_phase: "transfer", upload_session_id: "8880001", start_offset: "0" }, trozo: 10 });
+    expect(g.llamadas[2]).toMatchObject({ params: { start_offset: "10" }, trozo: 15 });
+    expect(g.llamadas[3].params).toMatchObject({ upload_phase: "finish", upload_session_id: "8880001" });
+
+    const creativo = g.llamadas.find((l) => l.ruta.endsWith("/adcreatives"))!.params;
+    expect(JSON.parse(creativo.object_story_spec).video_data).toEqual({
+      video_id: "5550001",
+      image_hash: "aaaabbbbccccdddd",
+      call_to_action: { type: "WHATSAPP_MESSAGE", value: { link: "https://api.whatsapp.com/send" } },
+    });
+    expect(JSON.parse(creativo.asset_feed_spec).bodies).toEqual([{ text: "A" }, { text: "B" }]);
+
+    expect(g.llamadas.at(-1)!.params).toEqual({
+      name: "BATANA_1512_A 1",
+      adset_id: "222",
+      creative: '{"creative_id":"6660001"}',
+      status: "PAUSED",
+      conversion_domain: "mirevacostarica.com",
+    });
+
+    // Cada id se guarda antes del paso siguiente.
+    expect(guardados).toEqual([
+      { estado: "subiendo", video_id: "5550001", avance: { sesion: "8880001", desde: 0, hasta: 10 } },
+      { estado: "subiendo", video_id: "5550001", avance: { sesion: "8880001", desde: 10, hasta: 25 } },
+      { estado: "subiendo", video_id: "5550001", avance: { sesion: "8880001", desde: 25, hasta: 25 } },
+      { estado: "procesando", video_id: "5550001", avance: { sesion: "8880001", desde: 25, hasta: 25, consultas: 0 } },
+      { image_hash: "aaaabbbbccccdddd" },
+      { creative_id: "6660001" },
+    ]);
+  });
+
+  it("el token va solo en la cabecera, nunca en una URL, y no viaja al CDN", async () => {
+    const g = graph(REGLAS_VIDEO());
+    await avanzarPublicacion(pub(), {}, async () => undefined, { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    for (const l of g.llamadas) {
+      expect(l.url).not.toContain(TOKEN);
+      if (l.url.startsWith(BASE)) expect(l.cabeceras.Authorization).toBe(`Bearer ${TOKEN}`);
+      else expect(l.cabeceras.Authorization).toBeUndefined();
+    }
+  });
+
+  it("si se acaba el tiempo a mitad de la subida, devuelve el control y retoma después", async () => {
+    const g = graph(REGLAS_VIDEO());
+    let reloj = 1_000_000;
+    const ahora = () => reloj;
+    drive.descargarTramo.mockImplementation(async (_id: string, desde: number, hasta: number) => {
+      reloj += PRESUPUESTO_MS + 1; // el primer tramo se come todo el presupuesto
+      return Buffer.alloc(hasta - desde, 1);
+    });
+    const primera = await avanzarPublicacion(pub(), {}, async () => undefined, { store: "mireva-cr", env: ENV, fetcher: g.fetcher, now: ahora });
+    expect(primera).toEqual({
+      cambios: { estado: "subiendo", video_id: "5550001", avance: { sesion: "8880001", desde: 10, hasta: 25 } },
+      seguir: true,
+    });
+    expect(g.rutas().filter((r) => r.endsWith("/adcreatives"))).toHaveLength(0);
+
+    // Segunda llamada: sigue desde el byte 10 con la misma sesión, sin abrir otra.
+    const g2 = graph(REGLAS_VIDEO());
+    drive.descargarTramo.mockImplementation(async (_id: string, desde: number, hasta: number) => Buffer.alloc(hasta - desde, 1));
+    const segunda = await avanzarPublicacion(
+      pub({ estado: "subiendo", video_id: "5550001", avance: { sesion: "8880001", desde: 10, hasta: 25 } }),
+      {},
+      async () => undefined,
+      { store: "mireva-cr", env: ENV, fetcher: g2.fetcher },
+    );
+    expect(segunda.cambios.estado).toBe("creado");
+    expect(g2.llamadas.filter((l) => l.params.upload_phase === "start")).toHaveLength(0);
+    expect(drive.descargarTramo.mock.calls.at(-1)!.slice(1, 3)).toEqual([10, 25]);
+  });
+
+  it("mientras Meta procesa el video no crea nada y pide volver a consultar", async () => {
+    const g = graph(REGLAS_VIDEO([[/^GET \/5550001$/, () => ({ json: { status: { video_status: "processing" } } })]]));
+    const r = await avanzarPublicacion(
+      pub({ estado: "procesando", video_id: "5550001", avance: { sesion: "8880001", desde: 25, hasta: 25, consultas: 2 } }),
+      {},
+      async () => undefined,
+      { store: "mireva-cr", env: ENV, fetcher: g.fetcher },
+    );
+    expect(r).toEqual({ cambios: { estado: "procesando", video_id: "5550001", avance: { sesion: "8880001", desde: 25, hasta: 25, consultas: 3 } }, seguir: true });
+    expect(g.rutas()).toEqual(["GET /5550001"]);
+  });
+
+  it("sin la portada de Meta usa la de Drive; sin ninguna, espera", async () => {
+    const sinMeta: Array<[RegExp, (l: Llamada) => Respuesta]> = [[/^GET \/5550001\/thumbnails$/, () => ({ status: 400, json: { error: { code: 200 } } })]];
+    const listo = pub({ estado: "procesando", video_id: "5550001", avance: { sesion: "8880001", desde: 25, hasta: 25, consultas: 0 } });
+
+    const g = graph(REGLAS_VIDEO(sinMeta));
+    expect((await avanzarPublicacion(listo, {}, async () => undefined, { store: "mireva-cr", env: ENV, fetcher: g.fetcher })).seguir).toBe(true);
+    expect(g.rutas().some((r) => r.endsWith("/adimages"))).toBe(false);
+
+    drive.miniaturaDe.mockResolvedValue({ bytes: Buffer.from("jpeg-de-drive"), tipo: "image/jpeg" });
+    const g2 = graph(REGLAS_VIDEO(sinMeta));
+    const r = await avanzarPublicacion(listo, {}, async () => undefined, { store: "mireva-cr", env: ENV, fetcher: g2.fetcher });
+    expect(r.cambios.estado).toBe("creado");
+    expect(g2.llamadas.find((l) => l.ruta.endsWith("/adimages"))!.params.bytes).toBe(Buffer.from("jpeg-de-drive").toString("base64"));
+  });
+
+  it("si el creativo ya existe y el anuncio ya está en el conjunto, no crea otro", async () => {
+    const g = graph(REGLAS_VIDEO([[/^GET \/act_\d+\/ads$/, () => ({ json: { data: [{ id: "7770009", creative: { id: "6660001" } }] } })]]));
+    const r = await avanzarPublicacion(pub({ estado: "pendiente", video_id: "5550001", creative_id: "6660001" }), {}, async () => undefined, {
+      store: "mireva-cr",
+      env: ENV,
+      fetcher: g.fetcher,
+    });
+    expect(r.cambios).toMatchObject({ estado: "creado", ad_id: "7770009" });
+    expect(g.rutas()).toEqual([`GET /act_${CUENTA}/ads`]);
+  });
+
+  it("un rechazo de Meta queda como error con el motivo para la persona, sin el mensaje técnico ni el token", async () => {
+    const g = graph(
+      REGLAS_VIDEO([
+        [
+          /^POST \/act_\d+\/adcreatives$/,
+          () => ({ status: 400, json: { error: { code: 100, message: `Invalid parameter ${TOKEN}`, error_user_title: "Texto no admitido", error_user_msg: "Revisa las opciones de texto." } } }),
+        ],
+      ]),
+    );
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const r = await avanzarPublicacion(pub(), {}, async () => undefined, { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(r).toEqual({ cambios: { estado: "error", error: "Meta rechazó la solicitud. Texto no admitido: Revisa las opciones de texto." }, seguir: false });
+    expect(g.rutas().filter((x) => x === `POST /act_${CUENTA}/ads`)).toHaveLength(0);
+    expect(aviso.mock.calls.flat().join(" ")).not.toContain(TOKEN);
+    aviso.mockRestore();
+  });
+
+  it("si el archivo cambió en Drive después de armar el lote, no sube nada", async () => {
+    drive.leerCreativo.mockResolvedValue({ ...ARCHIVO, md5: "otro" });
+    const g = graph(REGLAS_VIDEO());
+    const r = await avanzarPublicacion(pub(), {}, async () => undefined, { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(r.cambios).toEqual({ estado: "error", error: expect.stringContaining("cambió en Drive") });
+    expect(g.llamadas).toHaveLength(0);
+  });
+});
+
+describe("publicar una imagen", () => {
+  it("la sube en bytes y crea el anuncio en pausa con la forma simple si se pide", async () => {
+    drive.leerCreativo.mockResolvedValue({ ...ARCHIVO, name: "foto.jpg", mimeType: "image/jpeg", tipo: "imagen", size: 4 });
+    drive.descargarTramo.mockResolvedValue(Buffer.from("foto"));
+    const g = graph(REGLAS_VIDEO());
+    const r = await avanzarPublicacion(pub({ tipo: "imagen", drive_file_name: "foto.jpg", drive_size: 4 }), { simple: true }, async () => undefined, {
+      store: "mireva-cr",
+      env: ENV,
+      fetcher: g.fetcher,
+    });
+    expect(r.cambios.estado).toBe("creado");
+    expect(g.rutas()).toEqual([`POST /act_${CUENTA}/adimages`, `GET /act_${CUENTA}/ads`, `POST /act_${CUENTA}/adcreatives`, `GET /act_${CUENTA}/ads`, `POST /act_${CUENTA}/ads`]);
+    expect(g.llamadas[0].params.bytes).toBe(Buffer.from("foto").toString("base64"));
+    const creativo = g.llamadas[2].params;
+    expect(JSON.parse(creativo.object_story_spec).link_data).toMatchObject({ image_hash: "aaaabbbbccccdddd", link: "https://api.whatsapp.com/send", message: "A", name: "T" });
+    expect(creativo).not.toHaveProperty("asset_feed_spec");
+  });
+});
+
+describe("conjunto nuevo, destino y activación", () => {
+  it("copia el conjunto EN PAUSA, sin sus anuncios, dentro de la campaña y le pone el nombre", async () => {
+    const g = graph([
+      [/^POST \/222\/copies$/, () => ({ json: { copied_adset_id: "2220002" } })],
+      [/^POST \/2220002$/, () => ({ json: { success: true } })],
+    ]);
+    const id = await copiarConjunto({ origen: "222", campana: "111", nombre: "Creativos 1512" }, { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(id).toBe("2220002");
+    expect(g.llamadas[0].params).toEqual({ campaign_id: "111", deep_copy: "false", status_option: "PAUSED", rename_options: '{"rename_strategy":"NO_RENAME"}' });
+    expect(g.llamadas[1].params).toEqual({ name: "Creativos 1512" });
+  });
+
+  it("reconoce una campaña CBO por su presupuesto y cuenta los anuncios del conjunto", async () => {
+    const g = graph([
+      [/^GET \/act_\d+\/campaigns$/, () => ({ json: { data: [{ id: "111", name: "CBO X", effective_status: "ACTIVE", daily_budget: "5000" }, { id: "112", name: "ABO Y", effective_status: "PAUSED" }] } })],
+      [/^GET \/act_\d+\/adsets$/, () => ({ json: { data: [{ id: "222", name: "Conj", campaign_id: "111", effective_status: "ACTIVE" }] } })],
+      [/^GET \/act_\d+\/ads$/, () => ({ json: { data: Array.from({ length: 48 }, (_, i) => ({ id: String(1000 + i) })) } })],
+    ]);
+    const deps = { store: "mireva-cr", env: ENV, fetcher: g.fetcher };
+    expect((await campanasDestino(CUENTA, deps)).map((c) => [c.id, c.cbo])).toEqual([["111", true], ["112", false]]);
+    expect(await leerDestino(CUENTA, "222", deps)).toMatchObject({ conjunto: { id: "222" }, campana: { id: "111", cbo: true }, anuncios: 48 });
+  });
+
+  it("no trabaja en una cuenta que no es de la tienda", async () => {
+    const g = graph([]);
+    await expect(campanasDestino("123456", { store: "mireva-cr", env: ENV, fetcher: g.fetcher })).rejects.toBeInstanceOf(PublicadorError);
+    expect(g.llamadas).toHaveLength(0);
+  });
+
+  it("activar enciende el conjunto nuevo y después el anuncio; en un conjunto existente, solo el anuncio", async () => {
+    const reglas: Array<[RegExp, (l: Llamada) => Respuesta]> = [[/^POST \/\d+$/, () => ({ json: { success: true } })]];
+    const nuevo = graph(reglas);
+    expect(await activarPublicacion(pub({ estado: "creado", ad_id: "7770001", adset_nuevo: true }), { store: "mireva-cr", env: ENV, fetcher: nuevo.fetcher })).toEqual({ ok: true });
+    expect(nuevo.llamadas.map((l) => [l.ruta, l.params])).toEqual([["POST /222", { status: "ACTIVE" }], ["POST /7770001", { status: "ACTIVE" }]]);
+
+    const existente = graph(reglas);
+    await activarPublicacion(pub({ estado: "creado", ad_id: "7770001" }), { store: "mireva-cr", env: ENV, fetcher: existente.fetcher });
+    expect(existente.rutas()).toEqual(["POST /7770001"]);
+
+    const sinAnuncio = graph(reglas);
+    expect(await activarPublicacion(pub({ estado: "creado" }), { store: "mireva-cr", env: ENV, fetcher: sinAnuncio.fetcher })).toMatchObject({ ok: false });
+    expect(sinAnuncio.llamadas).toHaveLength(0);
+  });
+
+  it("lee el estado de revisión y el motivo de un rechazo", async () => {
+    const g = graph([
+      [
+        /^GET \/act_\d+\/ads$/,
+        () => ({ json: { data: [{ id: "1", effective_status: "PENDING_REVIEW" }, { id: "2", effective_status: "DISAPPROVED", ad_review_feedback: { global: { HEALTH: "Afirmaciones de salud" } } }] } }),
+      ],
+    ]);
+    const estados = await estadosEnMeta(CUENTA, ["1", "2"], { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(estados.get("1")).toEqual({ clave: "revision", etiqueta: "En revisión de Meta", motivo: null });
+    expect(estados.get("2")).toEqual({ clave: "rechazado", etiqueta: "Rechazado por Meta", motivo: "Afirmaciones de salud" });
+  });
+});
