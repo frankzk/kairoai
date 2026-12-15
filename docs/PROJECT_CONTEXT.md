@@ -2039,3 +2039,56 @@ Pendiente, fuera de este cambio:
 - La tabla `finance_order_index` (283 MB) y las filas `full` de `finance_dataset_cache` (34 MB) quedan sin uso: se pueden vaciar.
 - Las 18 reconstrucciones por hora siguen corriendo aunque nada haya cambiado (a las 4 a. m. igual que al mediodía), y cada una reescribe las 9 secciones de la caché: los lectores las vuelven a bajar aunque sean idénticas. Escribir solo la sección que cambió ahorraría las dos cosas.
 - `icomfly_order_payloads` es la tabla que más tiempo de base consume (275 s por hora, consultas de hasta 6,5 s).
+
+## Marketing › Publicar: anuncios en Meta desde una carpeta de Drive (15/12/2026)
+
+Pestaña nueva **Publicar** en Marketing. Toma los videos e imágenes de una carpeta de Google Drive y crea en Meta **un anuncio por archivo**, siempre **en pausa**; activar es otro clic. Es la tercera escritura de Kairo en Meta (las otras: «Pasar a COST CAP» y «Cambiar presupuesto») y la única que crea anuncios desde cero.
+
+**Qué hace esta primera entrega**
+- Destino: anuncios en un **conjunto existente**, o un **conjunto nuevo dentro de una CBO existente** (por defecto). El conjunto nuevo es una copia en pausa de uno que la persona elige (`POST /<conjunto>/copies`): hereda segmentación, exclusiones, píxel o WhatsApp y puja, y usa el presupuesto de la campaña.
+- **Campaña nueva: todavía no.** La opción aparece deshabilitada.
+- Textos, botón, enlace, UTM, página, Instagram y dominio de conversión se **copian de un anuncio plantilla** del conjunto elegido; los textos y el enlace del sitio se pueden editar antes de publicar. Nunca se copia el video ni la imagen de la plantilla.
+
+**Reglas que el código hace cumplir**
+- Todo nace en `PAUSED` (anuncio y conjunto nuevo). Nada es automático: no hay cron, no hay carpeta vigilada, no hay reintentos solos.
+- Tope de **20 anuncios por lote** y de los **50 por conjunto** de Meta. La pantalla trabaja de a dos anuncios a la vez.
+- Solo cuentas publicitarias **activas** de la tienda. Solo la Marketing API oficial, con el token de la tienda.
+- Permiso propio **`marketing_publicar`** («Marketing: publicar anuncios»), además de Marketing, la tienda y no ser solo lectura. Sin él no se ve ni la carpeta.
+- **Sin filtros de contenido**, por decisión del dueño (15/12/2026): Kairo no revisa textos ni videos contra las políticas. La revisión es la de Meta; la pantalla muestra su resultado y el motivo de un rechazo.
+
+**Cómo viaja el video** (`lib/marketing-publicador-server.ts`)
+1. Kairo lee el archivo de Drive **por tramos** (`Range`) y lo pasa a Meta con la subida por partes de `POST /act_X/advideos` (`upload_phase` start → transfer → finish). Nunca está entero en memoria.
+2. Una llamada trabaja hasta 90 s (más el tramo en curso) y devuelve el control; la pantalla vuelve a llamar y la subida **retoma** donde quedó (la sesión y el byte van en `marketing_publicaciones.avance`).
+3. Cuando Meta termina de procesarlo, la **portada** (la miniatura que eligió Meta; si no se puede leer, la de Drive) se sube como imagen a la cuenta y se usa su `image_hash`: la referencia pide no pasar direcciones del CDN de Meta en `image_url`.
+4. Se crea el creativo y el anuncio. Cada id que devuelve Meta se guarda antes del paso siguiente, y antes de crear el anuncio se mira si ya está en el conjunto: un corte a mitad no crea nada dos veces.
+
+**El creativo nuevo** (`creativoNuevo`): tiene la forma de los anuncios de la tienda, leída de uno real: `object_story_spec` con `video_data` (video, portada y botón) y las opciones de texto en `asset_feed_spec` con `optimization_type: "DEGREES_OF_FREEDOM"`. Esa combinación es la que arma Ads Manager pero **no está documentada** en la referencia; si Meta la rechaza, el renglón queda con error y el botón «Reintentar con un solo texto» publica la forma básica (un texto dentro de `video_data`, sin `asset_feed_spec` ni mejoras). `standard_enhancements` (obsoleta desde la v22) nunca se reenvía.
+
+**Drive** (`lib/drive.ts`, `lib/drive-server.ts`): cuenta de servicio de solo lectura; la clave va en `GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON` (el JSON de Google Cloud, sensible) y la carpeta se comparte como lector con su correo. Sin librería de Google: el token se firma con `node:crypto`. La cuadrícula usa la miniatura que Drive ya generó (`/api/marketing/publicador/miniatura`), no baja videos; al abrir uno se reproduce reenviando el `Range` del navegador (`/video`). «Ya publicado» se decide por contenido (md5), no por nombre.
+
+**Tabla** `marketing_publicaciones` (migración `20261215120000`, aplicada en producción el 15/12/2026 con aprobación del dueño): cola y registro, un renglón por anuncio (archivo de origen, destino, plantilla, paso, ids de Meta, quién lo publicó y quién lo activó). `tomado_hasta` evita que dos clics o dos pestañas trabajen el mismo renglón.
+
+**Rutas**: `GET/POST /api/marketing/publicador` (estado, destinos, lote, paso, reintentar, cancelar, activar), `/carpeta`, `/miniatura`, `/video`.
+
+**Sin probar contra Meta ni Drive reales.** Lo que se envía está fijado por pruebas con un Graph de mentira (`tests/marketing-publicador*.test.ts`, `tests/drive.test.ts`), armado con la documentación oficial y con la forma de un anuncio real de la tienda. Puntos que solo confirma la primera publicación real: las respuestas de la subida por partes (la referencia lista los parámetros pero ya no describe el protocolo), el `asset_feed_spec` de solo textos, si el token puede leer las miniaturas del video, y si Meta revisa un anuncio en pausa dentro de un conjunto en pausa.
+
+**Revisión independiente antes de abrir el PR (15/12/2026)** — una segunda lectura del código encontró y se corrigió:
+- **Seguridad:** `/video` servía cualquier `image/*` o `video/*` de Drive desde el dominio de Kairo, incluido un SVG (que puede llevar código). A la cuenta de servicio le puede compartir archivos cualquiera que conozca su correo, así que «solo ve lo que le compartieron» no es una frontera. Ahora hay lista cerrada (mp4, mov, jpeg, png), `nosniff` y `Content-Security-Policy: … sandbox`; la miniatura igual (`tests/marketing-publicador-archivos.test.ts`).
+- **Tiempo:** el presupuesto por llamada bajó a 90 s y cada tramo está acotado (75 s Drive + 90 s Meta), así que una llamada no pasa de los 300 s de la función; tras el `finish` y entre portada, creativo y anuncio se devuelve el control si el tiempo se acabó.
+- **Duplicados:** no se arma un lote con un archivo que ya tiene un anuncio sin terminar en la misma campaña (`archivosEnCurso`); el anuncio propio se reconoce por su creativo o por nombre + fecha; si el conjunto copiado no se puede renombrar, el lote sigue en él y avisa, en vez de dejarlo suelto en Meta.
+- **Pantalla:** un renglón cuyo paso se cortó (504, red) ofrece «Continuar» y «Descartar» en vez de quedar atascado; descartar o reintentar algo que se está trabajando avisa.
+- **Plantilla:** también se copia `page_welcome_message` (el saludo o texto prellenado del chat de WhatsApp) y el enlace visible.
+- `leerDestino` comprueba que el conjunto devuelto sea el pedido; el conjunto que se copia tiene que ser de la campaña de destino; si Drive ignora el `Range`, se corta sin leer el archivo entero; un video que Meta no pudo procesar se suelta para subirlo de nuevo.
+
+**Límites conocidos**
+- La cuenta de servicio es una sola para las tres tiendas: no hay lista de carpetas por tienda. Quien tenga el permiso de publicar en una tienda y el enlace de una carpeta compartida con la cuenta puede verla desde su tienda.
+- Si una llamada se corta justo mientras Meta recibía un tramo, al retomar se reenvía ese tramo; qué responde Meta a un tramo repetido no está documentado. Si lo rechaza, «Reintentar» empieza la subida de cero.
+- El aviso de lote repetido no es una traba atómica: dos personas que pulsen «Crear» en el mismo segundo con el mismo archivo pueden pasar las dos. Todo nace en pausa.
+
+**Puesta en marcha**
+1. Google Cloud: crear un proyecto (o usar uno), habilitar «Google Drive API», crear una cuenta de servicio y descargar su clave JSON.
+2. Vercel: variable `GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON` con el contenido del JSON, marcada como sensible, en Producción; volver a desplegar.
+3. Drive: compartir la carpeta de creativos, como lector, con el correo de la cuenta de servicio.
+4. ~~Aplicar la migración `20261215120000_marketing_publicaciones.sql`.~~ Hecho el 15/12/2026.
+5. Usuarios: dar «Marketing: publicar anuncios» a quien vaya a publicar.
+6. Primera prueba: un solo video, en un conjunto nuevo, y revisarlo en Ads Manager antes de activarlo.

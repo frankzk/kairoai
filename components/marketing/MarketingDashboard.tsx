@@ -54,6 +54,7 @@ import { ActionsView } from "./ActionsView";
 import { CpaProductView } from "./CpaProductView";
 import { PublicidadView } from "./PublicidadView";
 import { EquipoPautaView } from "./EquipoPautaView";
+import { PublicadorView } from "./PublicadorView";
 import { MarketingStoreProvider } from "./MarketingStoreContext";
 import {
   DEFAULT_MARKETING_STORE,
@@ -470,6 +471,7 @@ function Dashboard({ store }: { store: FinanceStoreCode }) {
               ["acciones", "Acciones", "acciones"],
               ["cpa", "CPA por producto", "cpa"],
               ["publicidad", "Publicidad", "publicidad"],
+              ["publicar", "Publicar", "publicar"],
               ["detalle", "Detalle", lastDetail],
             ] as Array<[MarketingTab, string, View]>
           ).map(([key, label, target], index) => (
@@ -502,7 +504,7 @@ function Dashboard({ store }: { store: FinanceStoreCode }) {
             ))}
           </nav>
         )}
-        {tab !== "resumen" && (
+        {tab !== "resumen" && tab !== "publicar" && (
           <>
             <div className={`${s.toolbar} mb-5`}>
               <span className={s.muted}>
@@ -559,6 +561,8 @@ function Dashboard({ store }: { store: FinanceStoreCode }) {
           />
         ) : view === "equipo" ? (
           <EquipoPautaView period={period} revision={revision} />
+        ) : view === "publicar" ? (
+          <PublicadorView />
         ) : ["matrix", "structure", "subtraction"].includes(view) ? (
           charlie.report.loading || !charlieModel || !period ? (
             <div
