@@ -87,8 +87,10 @@ interface Anuncio {
 interface Publicacion {
   id: number;
   lote: string;
+  cuenta: string;
   campana: { id: string; nombre: string };
-  conjunto: { id: string; nombre: string; nuevo: boolean };
+  /** `origen`: el conjunto del que se copió uno nuevo. */
+  conjunto: { id: string; nombre: string; nuevo: boolean; origen: string | null };
   archivo: { id: string; nombre: string; tipo: "video" | "imagen" };
   anuncio: string;
   adId: string | null;
@@ -447,12 +449,14 @@ export function PublicadorView() {
   const [modo, setModo] = useState<Modo>("conjunto_nuevo");
   const [campanas, setCampanas] = useState<Campana[] | null>(null);
   const [campana, setCampana] = useState("");
-  const [conjuntos, setConjuntos] = useState<Conjunto[] | null>(null);
+  const [conjuntosLeidos, setConjuntosLeidos] = useState<Conjunto[] | null>(null);
   const [conjunto, setConjunto] = useState("");
   const [anuncios, setAnuncios] = useState<Anuncio[] | null>(null);
   const [plantillaId, setPlantillaId] = useState("");
   const [nombreConjunto, setNombreConjunto] = useState("");
   const [destinoError, setDestinoError] = useState("");
+  /** Sube con «Reintentar» para volver a leer de Meta solo lo que no llegó. */
+  const [intento, setIntento] = useState({ campanas: 0, conjuntos: 0, anuncios: 0 });
 
   useEffect(() => {
     if (cuentas.length && !cuentas.some((c) => c.id === cuenta)) setCuenta(cuentas[0].id);
@@ -471,7 +475,7 @@ export function PublicadorView() {
     return () => {
       vivo = false;
     };
-  }, [api, cuenta]);
+  }, [api, cuenta, intento.campanas]);
   const campanasDelModo = useMemo(() => (campanas ?? []).filter((c) => modo === "conjunto" || c.cbo), [campanas, modo]);
   // Activas arriba y en pausa abajo, cada tramo con su título y de la A a la Z: sin el título, la lista
   // parecía empezar dos veces el abecedario y una campaña activa se buscaba entre las pausadas.
@@ -486,21 +490,44 @@ export function PublicadorView() {
     if (!campanasDelModo.some((c) => c.id === campana)) setCampana("");
   }, [campanasDelModo, campana]);
   useEffect(() => {
-    setConjuntos(null);
+    setConjuntosLeidos(null);
     setConjunto("");
     if (!cuenta || !campana) return;
     let vivo = true;
     api<{ conjuntos: Conjunto[] }>(`?ver=conjuntos&cuenta=${cuenta}&campana=${campana}`).then((r) => {
       if (!vivo) return;
       if (r.ok) {
-        setConjuntos(r.datos.conjuntos);
+        setConjuntosLeidos(r.datos.conjuntos);
         if (r.datos.conjuntos.length === 1) setConjunto(r.datos.conjuntos[0].id);
       } else setDestinoError(r.error);
     });
     return () => {
       vivo = false;
     };
-  }, [api, cuenta, campana]);
+  }, [api, cuenta, campana, intento.conjuntos]);
+  /**
+   * Lo leído de Meta más los conjuntos nuevos que Kairo creó en esta campaña
+   * después de leerla: sin volver a consultar a Meta, el conjunto recién
+   * publicado ya se puede elegir (antes había que recargar la página).
+   */
+  const conjuntos = useMemo(() => {
+    if (!conjuntosLeidos) return null;
+    const vistos = new Set(conjuntosLeidos.map((c) => c.id));
+    const nuevos: Conjunto[] = [];
+    for (const p of [...lote, ...(recientes ?? [])]) {
+      if (!p.conjunto.nuevo || p.cuenta !== cuenta || p.campana.id !== campana || p.estado === "cancelado" || vistos.has(p.conjunto.id)) continue;
+      vistos.add(p.conjunto.id);
+      const delMismo = [...lote, ...(recientes ?? [])].filter((q) => q.conjunto.id === p.conjunto.id);
+      nuevos.push({
+        id: p.conjunto.id,
+        nombre: p.conjunto.nombre,
+        estado: delMismo.some((q) => q.estado === "activo") ? "ACTIVE" : "PAUSED",
+        // La copia lleva al mismo destino que el conjunto original.
+        destino: conjuntosLeidos.find((c) => c.id === p.conjunto.origen)?.destino ?? "",
+      });
+    }
+    return nuevos.length ? [...conjuntosLeidos, ...nuevos].sort((a, b) => a.nombre.localeCompare(b.nombre, "es")) : conjuntosLeidos;
+  }, [conjuntosLeidos, lote, recientes, cuenta, campana]);
   // Los anuncios de toda la campaña: el conjunto elegido puede estar vacío (uno
   // recién creado) y los textos se copian igual de un anuncio de otro conjunto.
   useEffect(() => {
@@ -515,7 +542,16 @@ export function PublicadorView() {
     return () => {
       vivo = false;
     };
-  }, [api, cuenta, campana]);
+  }, [api, cuenta, campana, intento.anuncios]);
+  /** Vuelve a pedir a Meta solo lo que faltó (las campañas, los conjuntos o los anuncios). */
+  const reintentarDestino = () => {
+    setDestinoError("");
+    setIntento((n) => ({
+      campanas: n.campanas + (campanas ? 0 : 1),
+      conjuntos: n.conjuntos + (campanas && campana && !conjuntosLeidos ? 1 : 0),
+      anuncios: n.anuncios + (campanas && campana && !anuncios ? 1 : 0),
+    }));
+  };
   // De entrada, el primer anuncio que sirve del conjunto elegido (los activos primero).
   // Si el conjunto no tiene ninguno, no se elige solo uno de otro conjunto.
   const plantillaSugerida = useMemo(() => (anuncios ?? []).find((a) => a.plantilla && a.conjuntoId === conjunto)?.id ?? "", [anuncios, conjunto]);
@@ -1068,7 +1104,7 @@ export function PublicadorView() {
               valor={campana}
               onChange={setCampana}
               disabled={!campanas}
-              placeholder={campanas ? (campanasDelModo.length ? "Elige o escribe para buscar" : "Sin campañas") : "Cargando…"}
+              placeholder={campanas ? (campanasDelModo.length ? "Elige o escribe para buscar" : "Sin campañas") : destinoError ? "No llegaron de Meta" : "Cargando…"}
             />
             <Buscador
               etiqueta={modo === "conjunto_nuevo" ? "Copiar la configuración de" : "Conjunto de anuncios"}
@@ -1076,7 +1112,7 @@ export function PublicadorView() {
               valor={conjunto}
               onChange={setConjunto}
               disabled={!conjuntos}
-              placeholder={campana ? (conjuntos ? (conjuntos.length ? "Elige o escribe para buscar" : "La campaña no tiene conjuntos") : "Cargando…") : "Primero la campaña"}
+              placeholder={campana ? (conjuntos ? (conjuntos.length ? "Elige o escribe para buscar" : "La campaña no tiene conjuntos") : destinoError ? "No llegaron de Meta" : "Cargando…") : "Primero la campaña"}
             />
             {modo === "conjunto_nuevo" && (
               <label className={s.etiqueta}>
@@ -1088,7 +1124,16 @@ export function PublicadorView() {
           {modo === "conjunto_nuevo" && conjunto && (
             <p className={s.nota}>El conjunto nuevo hereda la segmentación, las exclusiones, el píxel o el WhatsApp y la puja del conjunto elegido. Queda en pausa hasta que actives sus anuncios.</p>
           )}
-          {destinoError && <p className={s.error}>{destinoError}</p>}
+          {destinoError && (
+            <div className={s.errorConBoton} role="alert">
+              <p className={s.error}>{destinoError}</p>
+              {(!campanas || (campana && (!conjuntosLeidos || !anuncios))) && (
+                <button type="button" className={s.botonPlano} onClick={reintentarDestino}>
+                  Reintentar
+                </button>
+              )}
+            </div>
+          )}
         </section>
       )}
 

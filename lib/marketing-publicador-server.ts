@@ -137,9 +137,18 @@ function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json): 
   // El creativo usa la página y la cuenta de Instagram del anuncio plantilla:
   // sin permiso ahí, lo que falta es el acceso del token de Kairo a una de las
   // dos, no a la cuenta publicitaria (16/12/2026: código 200, subcódigo 1815199).
-  const texto = f.fallo === "permiso" && paso === "creativo" ? SIN_PERMISO_EN_CREATIVO : f.texto;
+  // Encender: Meta deja cambiar un mismo conjunto una vez cada 30 segundos
+  // (16/12/2026: código 613, subcódigo 4841018); no son «unos minutos».
+  const texto =
+    f.fallo === "permiso" && paso === "creativo"
+      ? SIN_PERMISO_EN_CREATIVO
+      : code === 613 && paso.startsWith("activar") && /30 seconds/i.test(String(error.message ?? ""))
+        ? CADA_30_SEGUNDOS
+        : f.texto;
   return new PublicadorError(f.fallo, texto, f.fallo === "limite" ? 429 : f.fallo === "rechazado" ? 422 : 502);
 }
+
+export const CADA_30_SEGUNDOS = "Meta deja cambiar el mismo conjunto una vez cada 30 segundos. Espera medio minuto y pulsa «Activar» otra vez.";
 
 export const SIN_PERMISO_EN_CREATIVO =
   "Meta no deja que Kairo cree el anuncio con la página o la cuenta de Instagram del anuncio plantilla. " +
@@ -524,26 +533,48 @@ export async function leerDestino(cuenta: string, conjunto: string, deps: Public
   return { conjunto: encontrado, campana, anuncios: (await paginas(graph, "anuncios del conjunto", url)).length };
 }
 
-/** El estado en Meta (revisión incluida) de los anuncios que creó el Publicador. */
-export async function estadosEnMeta(
-  cuenta: string,
-  anuncios: string[],
-  deps: PublicadorDeps,
-): Promise<Map<string, { clave: string; etiqueta: string; motivo: string | null }>> {
-  const salida = new Map<string, { clave: string; etiqueta: string; motivo: string | null }>();
-  if (!anuncios.length) return salida;
+export interface EstadoEnMeta {
+  clave: string;
+  etiqueta: string;
+  motivo: string | null;
+  /** Encendido en Meta (`status` ACTIVE), lo haya encendido Kairo o alguien en el Administrador de anuncios. */
+  encendido: boolean;
+}
+
+/**
+ * El estado en Meta (revisión incluida) de los anuncios que creó el Publicador.
+ * Solo `filtering` por id: con la lista de `effective_status` como parámetro
+ * aparte, Meta contestaba «Invalid parameter» (código 100, subcódigo 1815001)
+ * desde el primer anuncio (16/12/2026). Sin esa lista llegan todos menos los
+ * borrados y archivados, que se quedan sin dato de Meta. Si Meta rechaza
+ * `ad_review_feedback`, se lee una vez más sin el motivo del rechazo.
+ */
+export async function estadosEnMeta(cuenta: string, anuncios: string[], deps: PublicadorDeps): Promise<Map<string, EstadoEnMeta>> {
+  const salida = new Map<string, EstadoEnMeta>();
+  const ids = Array.from(new Set(anuncios.filter((id) => ID.test(id))));
+  if (!ids.length) return salida;
   const graph = graphOf(deps);
-  const url = new URL(`${cuentaDe(graph, cuenta)}/ads`);
-  url.searchParams.set("fields", "id,effective_status,ad_review_feedback");
-  url.searchParams.set("filtering", filtroIn("id", anuncios));
-  url.searchParams.set(
-    "effective_status",
-    JSON.stringify(["ACTIVE", "PAUSED", "PENDING_REVIEW", "DISAPPROVED", "PREAPPROVED", "PENDING_BILLING_INFO", "CAMPAIGN_PAUSED", "ADSET_PAUSED", "IN_PROCESS", "WITH_ISSUES", "ARCHIVED", "DELETED"]),
-  );
-  url.searchParams.set("limit", "100");
-  for (const f of await paginas(graph, "estado de anuncios", url)) {
+  const leerCon = (campos: string) => {
+    const url = new URL(`${cuentaDe(graph, cuenta)}/ads`);
+    url.searchParams.set("fields", campos);
+    url.searchParams.set("filtering", filtroIn("id", ids));
+    url.searchParams.set("limit", "100");
+    return paginas(graph, "estado de anuncios", url);
+  };
+  let filas: Json[];
+  try {
+    filas = await leerCon("id,status,effective_status,ad_review_feedback");
+  } catch (fallo) {
+    if (!(fallo instanceof PublicadorError) || fallo.fallo !== "rechazado") throw fallo;
+    filas = await leerCon("id,status,effective_status");
+  }
+  for (const f of filas) {
     const estado = estadoEnMeta(f.effective_status);
-    salida.set(str(f.id), { ...estado, motivo: estado.clave === "rechazado" ? motivoDeRechazo(f.ad_review_feedback) : null });
+    salida.set(str(f.id), {
+      ...estado,
+      motivo: estado.clave === "rechazado" ? motivoDeRechazo(f.ad_review_feedback) : null,
+      encendido: str(f.status) === "ACTIVE",
+    });
   }
   return salida;
 }
@@ -859,13 +890,40 @@ export async function avanzarPublicacion(
   }
 }
 
-/** Activa un anuncio que creó el Publicador (y su conjunto, si también es nuevo). */
-export async function activarPublicacion(pub: Publicacion, deps: PublicadorDeps): Promise<{ ok: true } | { ok: false; texto: string }> {
+/** ¿El conjunto ya está encendido en Meta? Si no se puede leer, se enciende igual. */
+async function conjuntoEncendido(graph: Graph, cuenta: string, conjunto: string): Promise<boolean> {
+  const url = new URL(`${cuentaDe(graph, cuenta)}/adsets`);
+  url.searchParams.set("fields", "id,status");
+  url.searchParams.set("filtering", filtroIn("id", [conjunto]));
+  try {
+    const fila = arr((await leer(graph, "estado del conjunto", url)).data).map(obj).find((f) => str(f.id) === conjunto);
+    return str(fila?.status) === "ACTIVE";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Activa un anuncio que creó el Publicador (y su conjunto, si también es nuevo).
+ * Meta deja cambiar un mismo conjunto una vez cada 30 segundos: el conjunto
+ * nuevo se enciende una sola vez (`encendidos` se comparte entre los anuncios
+ * de una misma activación) y no se toca si ya está encendido. Antes se
+ * encendía una vez por anuncio y, en un lote de 4, el 3.º y el 4.º quedaban en
+ * pausa con «Meta está limitando las solicitudes» (16/12/2026).
+ */
+export async function activarPublicacion(
+  pub: Publicacion,
+  deps: PublicadorDeps,
+  encendidos: Set<string> = new Set(),
+): Promise<{ ok: true } | { ok: false; texto: string }> {
   try {
     const graph = graphOf(deps);
     cuentaDe(graph, pub.account_id);
     if (!pub.ad_id) return { ok: false, texto: "Este anuncio todavía no se creó en Meta." };
-    if (pub.adset_nuevo) await escribir(graph, "activar conjunto", `${raiz(graph)}/${pub.adset_id}`, { status: "ACTIVE" });
+    if (pub.adset_nuevo && !encendidos.has(pub.adset_id)) {
+      if (!(await conjuntoEncendido(graph, pub.account_id, pub.adset_id))) await escribir(graph, "activar conjunto", `${raiz(graph)}/${pub.adset_id}`, { status: "ACTIVE" });
+      encendidos.add(pub.adset_id);
+    }
     await escribir(graph, "activar anuncio", `${raiz(graph)}/${pub.ad_id}`, { status: "ACTIVE" });
     return { ok: true };
   } catch (fallo) {
