@@ -301,7 +301,7 @@ export async function conjuntosDestino(cuenta: string, campana: string, deps: Pu
 const CAMPOS_ANUNCIO =
   "id,name,effective_status,adset_id,created_time,conversion_domain,creative{id,name,object_type,thumbnail_url,url_tags,object_story_spec,asset_feed_spec,degrees_of_freedom_spec}";
 
-async function anunciosPor(graph: Graph, cuenta: string, campo: "adset.id" | "id", ids: string[]): Promise<Json[]> {
+async function anunciosPor(graph: Graph, cuenta: string, campo: "campaign.id" | "adset.id" | "id", ids: string[]): Promise<Json[]> {
   const url = new URL(`${cuentaDe(graph, cuenta)}/ads`);
   url.searchParams.set("fields", CAMPOS_ANUNCIO);
   url.searchParams.set("filtering", filtroIn(campo, ids));
@@ -350,6 +350,8 @@ export interface AnuncioPlantilla {
   id: string;
   nombre: string;
   estado: string;
+  /** El conjunto donde está: la plantilla puede venir de otro conjunto de la campaña. */
+  conjuntoId: string;
   /** null = no sirve de plantilla; `motivo` dice por qué. */
   plantilla: PlantillaCreativo | null;
   motivo: string | null;
@@ -444,9 +446,26 @@ async function identidades(graph: Graph, plantillas: PlantillaCreativo[], delTok
 }
 
 /** Los anuncios de un conjunto, cada uno leído como posible plantilla (con su página e Instagram). */
-export async function anunciosDeConjunto(cuenta: string, conjunto: string, deps: PublicadorDeps): Promise<AnuncioPlantilla[]> {
+export const anunciosDeConjunto = (cuenta: string, conjunto: string, deps: PublicadorDeps) =>
+  anunciosComoPlantilla(cuenta, "adset.id", conjunto, deps);
+
+/**
+ * Los anuncios de toda una campaña como posibles plantillas: el conjunto de
+ * destino puede estar vacío (uno recién creado) y los textos se copian
+ * igual de un anuncio de otro conjunto. Meta solo necesita la plantilla por
+ * su id: `leerPlantilla` no mira de qué conjunto es.
+ */
+export const anunciosDeCampana = (cuenta: string, campana: string, deps: PublicadorDeps) =>
+  anunciosComoPlantilla(cuenta, "campaign.id", campana, deps);
+
+async function anunciosComoPlantilla(
+  cuenta: string,
+  campo: "adset.id" | "campaign.id",
+  id: string,
+  deps: PublicadorDeps,
+): Promise<AnuncioPlantilla[]> {
   const graph = graphOf(deps);
-  const [filas, delToken] = await Promise.all([anunciosPor(graph, cuenta, "adset.id", [conjunto]), paginasDelToken(graph)]);
+  const [filas, delToken] = await Promise.all([anunciosPor(graph, cuenta, campo, [id]), paginasDelToken(graph)]);
   const anuncios = filas
     .filter((f) => ID.test(str(f.id)))
     .map((f) => {
@@ -455,6 +474,7 @@ export async function anunciosDeConjunto(cuenta: string, conjunto: string, deps:
         id: str(f.id),
         nombre: str(f.name),
         estado: str(f.effective_status),
+        conjuntoId: str(f.adset_id),
         plantilla: "plantilla" in leida ? leida.plantilla : null,
         motivo: "error" in leida ? leida.error : null,
         identidad: null as IdentidadPlantilla | null,

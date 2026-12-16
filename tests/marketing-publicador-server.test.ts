@@ -17,6 +17,7 @@ vi.mock("../lib/drive-server", async (original) => ({ ...(await original<typeof 
 
 import {
   activarPublicacion,
+  anunciosDeCampana,
   anunciosDeConjunto,
   avanzarPublicacion,
   campanasDestino,
@@ -596,6 +597,37 @@ describe("conjunto nuevo, destino y activación", () => {
     const estados = await estadosEnMeta(CUENTA, ["1", "2"], { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
     expect(estados.get("1")).toEqual({ clave: "revision", etiqueta: "En revisión de Meta", motivo: null });
     expect(estados.get("2")).toEqual({ clave: "rechazado", etiqueta: "Rechazado por Meta", motivo: "Afirmaciones de salud" });
+  });
+});
+
+describe("plantillas de toda la campaña", () => {
+  it("lee los anuncios por campaña y dice de qué conjunto es cada uno", async () => {
+    const g = graph([
+      [
+        /^GET \/act_\d+\/ads$/,
+        () => ({
+          json: {
+            data: [
+              { ...PLANTILLA_AD, adset_id: "223", effective_status: "PAUSED" },
+              { ...PLANTILLA_AD, id: "334", name: "WSP BATANA 20", adset_id: "224", effective_status: "ACTIVE" },
+              { id: "335", name: "Carrusel", adset_id: "224", creative: { id: "445", object_story_spec: {} } },
+            ],
+          },
+        }),
+      ],
+      [/^GET \/me\/accounts$/, () => ({ json: { data: [{ id: "876784432194385", name: "Mireva Honduras", tasks: ["ADVERTISE"] }] } })],
+    ]);
+    const anuncios = await anunciosDeCampana(CUENTA, "111", { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    const lectura = g.llamadas.find((l) => l.ruta === `GET /act_${CUENTA}/ads`);
+    expect(JSON.parse(lectura?.params.filtering ?? "[]")).toEqual([{ field: "campaign.id", operator: "IN", value: ["111"] }]);
+    // Los activos primero y después de la A a la Z; el que no sirve, con su motivo.
+    expect(anuncios.map((a) => [a.id, a.conjuntoId, a.plantilla ? "sirve" : a.motivo])).toEqual([
+      ["334", "224", "sirve"],
+      ["335", "224", expect.stringContaining("no sirve de plantilla")],
+      ["333", "223", "sirve"],
+    ]);
+    expect(anuncios[1].identidad).toBeNull();
+    expect(anuncios[0].identidad).toMatchObject({ pagina: { nombre: "Mireva Honduras" }, acceso: "si" });
   });
 });
 
