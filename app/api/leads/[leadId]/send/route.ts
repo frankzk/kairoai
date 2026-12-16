@@ -5,7 +5,7 @@ import { sendChatMessage } from "@/lib/icomfly-chat";
 import { getDB } from "@/lib/db";
 import { insertLeadCall } from "@/lib/leads";
 import { bumpQuickReplyUsage } from "@/lib/quick-replies";
-import { vendedoraEfectiva } from "@/lib/identidad";
+import { identidadActual, vendedoraEfectiva } from "@/lib/identidad";
 import { leadHoldConflict } from "@/lib/lead-holds-server";
 
 export const runtime = "nodejs";
@@ -89,7 +89,11 @@ export async function POST(req: NextRequest, ctx: { params: { leadId: string } }
       );
     }
 
-    await sendChatMessage(conversationId, externalStoreId, message);
+    // Sale con el usuario de iComfly de quien está conectada, si lo tiene
+    // configurado (lib/icomfly-cuentas.ts): así iComfly muestra su nombre.
+    const { firma } = await sendChatMessage(conversationId, externalStoreId, message, {
+      asesora: identidadActual()?.staffId ?? null,
+    });
 
     // Auditoria: quien escribio y que. No bloquea el envio ya realizado.
     try {
@@ -113,7 +117,7 @@ export async function POST(req: NextRequest, ctx: { params: { leadId: string } }
       }
     }
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, firma });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Error al enviar el mensaje";
     return NextResponse.json({ error: message }, { status: 502 });

@@ -4,7 +4,7 @@ import { getIcomflyExternalStoreId } from "@/lib/icomfly";
 import { sendChatMedia } from "@/lib/icomfly-chat";
 import { getDB } from "@/lib/db";
 import { insertLeadCall } from "@/lib/leads";
-import { vendedoraEfectiva } from "@/lib/identidad";
+import { identidadActual, vendedoraEfectiva } from "@/lib/identidad";
 import { leadHoldConflict } from "@/lib/lead-holds-server";
 import { AUDIO_MAX_SEGUNDOS, errorDeAudio, etiquetaNotaDeVoz, extensionDeAudio } from "@/lib/chat-audio";
 
@@ -61,11 +61,12 @@ export async function POST(req: NextRequest, ctx: { params: { leadId: string } }
       return NextResponse.json({ error: `iComfly no configurado para ${store.label}` }, { status: 400 });
     }
 
-    await sendChatMedia(conversationId, externalStoreId, {
+    // Con el usuario de iComfly de quien está conectada, si lo tiene (lib/icomfly-cuentas.ts).
+    const { firma } = await sendChatMedia(conversationId, externalStoreId, {
       data: audio,
       filename: `audio_${Date.now()}.${extensionDeAudio(audio.type)}`,
       mediaType: "audio",
-    });
+    }, { asesora: identidadActual()?.staffId ?? null });
 
     // Auditoria: quien lo mando. No bloquea el envio ya realizado.
     try {
@@ -80,7 +81,7 @@ export async function POST(req: NextRequest, ctx: { params: { leadId: string } }
       console.error("send/audio: fallo la auditoria en lead_calls", auditErr);
     }
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, firma });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Error al enviar el audio";
     return NextResponse.json({ error: message }, { status: 502 });

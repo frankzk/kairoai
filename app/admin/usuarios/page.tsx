@@ -86,6 +86,8 @@ const fmt = (iso: string | null) =>
 export default function UsuariosPage() {
   const [usuarios, setUsuarios] = useState<Usuario[]>([]);
   const [staff, setStaff] = useState<Staff[]>([]);
+  // Asesoras que envían a iComfly con su propio usuario (lib/icomfly-cuentas.ts).
+  const [icomflyPropio, setIcomflyPropio] = useState<Set<number>>(new Set());
   const [catalogo, setCatalogo] = useState<Catalogo | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState("");
@@ -109,6 +111,7 @@ export default function UsuariosPage() {
       if (!res.ok) throw new Error(j.error ?? "No se pudieron cargar los usuarios.");
       setUsuarios(j.usuarios);
       setStaff(j.staff);
+      setIcomflyPropio(new Set(Array.isArray(j.icomflyPropio) ? (j.icomflyPropio as number[]) : []));
       setCatalogo(j.catalogo);
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudieron cargar los usuarios.");
@@ -361,6 +364,13 @@ export default function UsuariosPage() {
                         {u.roles.map((r) => rolLabel.get(r as Rol) ?? r).join(" + ") || "Sin rol"}
                         {u.staff_id ? ` · Asesora: ${staffPorId.get(u.staff_id)?.name ?? u.staff_id}` : ""}
                       </div>
+                      {u.staff_id ? (
+                        <div className="mt-0.5 text-xs text-muted-foreground">
+                          {icomflyPropio.has(u.staff_id)
+                            ? "iComfly: envía con su propio usuario"
+                            : "iComfly: envía con la cuenta general"}
+                        </div>
+                      ) : null}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex max-w-xs flex-wrap gap-1">
@@ -507,6 +517,13 @@ export default function UsuariosPage() {
                     </option>
                   ))}
                 </select>
+                {borrador.staff_id ? (
+                  <span className="block text-xs text-muted-foreground">
+                    {icomflyPropio.has(borrador.staff_id)
+                      ? "En iComfly sus mensajes salen con su propio usuario."
+                      : `Para que en iComfly sus mensajes salgan a su nombre, crea en Vercel (Production, Sensible) ICOMFLY_ASESORA_${borrador.staff_id}_EMAIL y ICOMFLY_ASESORA_${borrador.staff_id}_PASSWORD con su usuario de iComfly, y vuelve a desplegar.`}
+                  </span>
+                ) : null}
                 {necesitaAsesora && !borrador.staff_id && (
                   <span className="block text-xs text-amber-300">
                     Para Leads hay que vincularla: así sus gestiones quedan a su nombre y no puede registrar a nombre de otra.

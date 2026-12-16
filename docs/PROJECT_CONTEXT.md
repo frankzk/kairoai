@@ -2102,4 +2102,11 @@ En Kairo cada mensaje saliente del chat ahora dice quién lo envió (`lib/chat-a
 - **IA**: lo mandó el bot de iComfly (`sender_type` bot).
 - **Desde iComfly**: un humano lo mandó desde iComfly, no desde Kairo.
 
-Si la consulta de autores falla, el chat se muestra igual, sin autores. Para que iComfly muestre a la asesora haría falta que Kairo envíe con el usuario de iComfly de cada una (sus credenciales en Kairo): no está hecho, es una decisión del dueño.
+Si la consulta de autores falla, el chat se muestra igual, sin autores.
+
+**Usuario de iComfly por asesora** (decisión del dueño, 16/12/2026): si quien está conectada en Kairo es una asesora con su usuario de iComfly configurado, sus textos, notas de voz, imágenes y videos salen con ese usuario y iComfly muestra su nombre (`lib/icomfly-cuentas.ts`, `enviarFirmado` en `lib/icomfly-chat.ts`).
+- Credenciales: variables de Vercel Sensibles, una pareja por asesora con su número de la planilla (`staff_id`): `ICOMFLY_ASESORA_<id>_EMAIL` y `ICOMFLY_ASESORA_<id>_PASSWORD`. Nunca en la base ni en la pantalla. Usuarios muestra, por asesora, si envía con su usuario o con la cuenta general, y los nombres exactos de las variables.
+- Firma quien está conectada (`identidadActual().staffId`), no la asesora elegida en el selector: una supervisora que envía a nombre de otra firma con su propio usuario o con la general.
+- Sin configurar, si su inicio de sesión falla o si iComfly rechaza su usuario (401/403, no se envió nada): sale con la cuenta general, como antes. Un rechazo del mensaje (ventana de 24 h cerrada) o un corte de red a mitad del envío NO se reintenta con la general: podría duplicarlo.
+- Las rutas de envío devuelven `firma: "asesora" | "general"`. Leer chats, etiquetas y media sigue con la cuenta general.
+- Sin probar contra iComfly real: no se sabe si iniciar sesión por la API cierra la sesión que la asesora tenga abierta en iComfly. Probar primero con una asesora.
