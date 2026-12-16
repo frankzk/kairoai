@@ -15,6 +15,7 @@ import {
   falloDeMeta,
   formasDeMejoras,
   LOTE_MAX,
+  marcarPublicados,
   motivoDeRechazo,
   nombreDeAnuncio,
   plantillaDeAnuncio,
@@ -347,5 +348,48 @@ describe("errores y estados de Meta", () => {
     expect(estadoEnMeta(undefined).clave).toBe("desconocido");
     expect(motivoDeRechazo({ global: { HEALTH: "Afirmaciones de salud\nno permitidas" } })).toBe("Afirmaciones de salud no permitidas");
     expect(motivoDeRechazo({})).toBeNull();
+  });
+});
+
+describe("lo publicado desde la pantalla, en la cuadrícula", () => {
+  const archivo = (id: string, publicado: { veces: number; ultimo: { fecha: string; anuncio: string; conjunto: string } } | null = null) => ({ id, nombre: `${id}.mp4`, publicado });
+  const anuncio = (id: string, estado: string, creado = "2026-12-16T19:54:43.182Z") => ({
+    archivo: { id },
+    anuncio: `Anuncio ${id}`,
+    conjunto: { nombre: "Creativos 1612 fk" },
+    estado,
+    creado,
+  });
+
+  it("marca enseguida lo que está en curso, creado o activo; no lo que falló o se canceló", () => {
+    const carpeta = ["a", "b", "c", "d", "e", "f"].map((id) => archivo(id));
+    const r = marcarPublicados(carpeta, [
+      anuncio("a", "pendiente"),
+      anuncio("b", "procesando"),
+      anuncio("c", "creado"),
+      anuncio("d", "activo"),
+      anuncio("e", "error"),
+      anuncio("f", "cancelado"),
+    ]);
+    expect(r.filter((c) => c.publicado).map((c) => c.id)).toEqual(["a", "b", "c", "d"]);
+    expect(r[2].publicado).toEqual({ veces: 1, ultimo: { fecha: "2026-12-16T19:54:43.182Z", anuncio: "Anuncio c", conjunto: "Creativos 1612 fk" } });
+    // El resto del archivo no cambia.
+    expect(r[2]).toMatchObject({ id: "c", nombre: "c.mp4" });
+  });
+
+  it("no cuenta dos veces lo que la carpeta ya trae, y suma una publicación nueva a las de antes", () => {
+    const yaLeido = archivo("a", { veces: 1, ultimo: { fecha: "2026-12-16T19:54:43.182429+00:00", anuncio: "Anuncio a", conjunto: "Creativos 1612 fk" } });
+    const deAntes = archivo("b", { veces: 2, ultimo: { fecha: "2026-12-10T10:00:00+00:00", anuncio: "Viejo", conjunto: "Otro" } });
+    const [a, b] = marcarPublicados([yaLeido, deAntes], [anuncio("a", "creado"), anuncio("b", "creado")]);
+    expect(a).toBe(yaLeido);
+    expect(b.publicado).toEqual({ veces: 3, ultimo: { fecha: "2026-12-16T19:54:43.182Z", anuncio: "Anuncio b", conjunto: "Creativos 1612 fk" } });
+  });
+
+  it("con dos anuncios del mismo archivo vale el último; sin nada que marcar, la lista queda igual", () => {
+    const [a] = marcarPublicados([archivo("a")], [anuncio("a", "creado", "2026-12-16T15:00:00Z"), anuncio("a", "pendiente", "2026-12-16T19:00:00Z"), anuncio("a", "creado", "2026-12-16T18:00:00Z")]);
+    expect(a.publicado?.ultimo.fecha).toBe("2026-12-16T19:00:00Z");
+    const carpeta = [archivo("x")];
+    expect(marcarPublicados(carpeta, [anuncio("a", "creado"), anuncio("x", "error"), anuncio("x", "creado", "no es fecha")])[0]).toBe(carpeta[0]);
+    expect(marcarPublicados(carpeta, [anuncio("x", "error")])).toBe(carpeta);
   });
 });

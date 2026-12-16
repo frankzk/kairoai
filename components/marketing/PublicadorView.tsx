@@ -6,6 +6,7 @@
 // (app/api/marketing/publicador/route.ts).
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { palabrasDeBusqueda } from "@/lib/drive";
+import { marcarPublicados } from "@/lib/marketing-publicador";
 import { marketingStoreInfo } from "@/lib/marketing-stores";
 import { useMarketingStore } from "./MarketingStoreContext";
 import s from "./publicador.module.css";
@@ -360,6 +361,16 @@ export function PublicadorView() {
     setAbierta(null);
   }, [claveCarpeta]);
 
+  /* Lo publicado: el lote de esta pantalla y lo reciente de la tienda. */
+  const [lote, setLote] = useState<Publicacion[]>([]);
+  const [recientes, setRecientes] = useState<Publicacion[] | null>(null);
+  // La carpeta se lee al abrirla y no se vuelve a leer sola: lo publicado
+  // desde aquí después se marca con lo que la pantalla ya sabe.
+  const conPublicados = useMemo(
+    () => marcarPublicados(creativos ?? [], [...(recientes ?? []), ...lote]),
+    [creativos, recientes, lote],
+  );
+
   /* Cuadrícula */
   const [busqueda, setBusqueda] = useState("");
   const [tipo, setTipo] = useState<"todos" | "video" | "imagen">("todos");
@@ -369,14 +380,14 @@ export function PublicadorView() {
   const [viendo, setViendo] = useState<Creativo | null>(null);
   const palabras = useMemo(() => palabrasDeBusqueda(busqueda), [busqueda]);
   const visibles = useMemo(() => {
-    const filtrados = (creativos ?? []).filter(
+    const filtrados = conPublicados.filter(
       (c) =>
         (tipo === "todos" || c.tipo === tipo) &&
         (!soloNuevos || !c.publicado) &&
         palabras.every((p) => c.nombre.toLowerCase().includes(p)),
     );
     return orden === "reciente" ? [...filtrados].sort((a, b) => (b.modificado ?? "").localeCompare(a.modificado ?? "")) : filtrados;
-  }, [creativos, palabras, tipo, soloNuevos, orden]);
+  }, [conPublicados, palabras, tipo, soloNuevos, orden]);
 
   // Una carpeta de más de 1.000 archivos llega con los primeros 1.000 por
   // nombre. El filtro, el tipo y "Más recientes" se piden entonces a Drive
@@ -543,8 +554,6 @@ export function PublicadorView() {
   }, [modo, nombreConjunto, zona]);
 
   /* Publicación */
-  const [lote, setLote] = useState<Publicacion[]>([]);
-  const [recientes, setRecientes] = useState<Publicacion[] | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [envioError, setEnvioError] = useState("");
   const [confirmar, setConfirmar] = useState<null | "crear" | { activar: number[] }>(null);

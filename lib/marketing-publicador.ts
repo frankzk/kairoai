@@ -289,6 +289,39 @@ export interface PlantillaCreativo {
   miniatura: string | null;
 }
 
+/** Lo que la pantalla muestra de un archivo ya publicado: cuántas veces y la última. */
+export interface PublicadoEnCarpeta {
+  veces: number;
+  ultimo: { fecha: string; anuncio: string; conjunto: string };
+}
+
+/**
+ * Marca como publicados los archivos de la carpeta con un anuncio en
+ * `publicaciones` que la lectura de la carpeta todavía no trae: la carpeta se
+ * lee al abrirla y lo publicado después no aparece hasta volver a leerla.
+ * Cuenta como `publicadosPorMd5`: en curso, creado o activo; con error o
+ * cancelado, no. Si la carpeta ya trae ese anuncio, o uno más nuevo, el
+ * archivo queda como vino (sin contarlo dos veces).
+ */
+export function marcarPublicados<C extends { id: string; publicado: PublicadoEnCarpeta | null }>(
+  creativos: C[],
+  publicaciones: Array<{ archivo: { id: string }; anuncio: string; conjunto: { nombre: string }; estado: string; creado: string }>,
+): C[] {
+  const ultimos = new Map<string, PublicadoEnCarpeta["ultimo"]>();
+  for (const p of publicaciones) {
+    if (p.estado === "error" || p.estado === "cancelado" || !Number.isFinite(Date.parse(p.creado))) continue;
+    const previo = ultimos.get(p.archivo.id);
+    if (!previo || Date.parse(p.creado) > Date.parse(previo.fecha))
+      ultimos.set(p.archivo.id, { fecha: p.creado, anuncio: p.anuncio, conjunto: p.conjunto.nombre });
+  }
+  if (!ultimos.size) return creativos;
+  return creativos.map((c) => {
+    const aqui = ultimos.get(c.id);
+    if (!aqui || (c.publicado && Date.parse(c.publicado.ultimo.fecha) >= Date.parse(aqui.fecha))) return c;
+    return { ...c, publicado: { veces: (c.publicado?.veces ?? 0) + 1, ultimo: aqui } };
+  });
+}
+
 /**
  * `standard_enhancements` quedó obsoleta en la v22 de la API: cada mejora se
  * declara por separado. Si se reenvía, Meta puede rechazar el creativo.
