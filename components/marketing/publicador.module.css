@@ -60,6 +60,26 @@ div.aviso {
 div.aviso p {
   margin: 0;
 }
+.aviso .reloj {
+  color: inherit;
+  font-size: inherit;
+  font-weight: 600;
+}
+/* Anuncios activos por página, sin riesgo de pasar el tope: un dato, no una alerta. */
+.volumen {
+  display: grid;
+  gap: 4px;
+  padding: 10px 14px;
+  border: 1px solid var(--mk-border);
+  border-radius: 10px;
+  background: var(--mk-soft);
+  color: var(--mk-text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.volumen p {
+  margin: 0;
+}
 .pendientes {
   list-style: none;
   display: grid;
