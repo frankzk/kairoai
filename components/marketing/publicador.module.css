@@ -246,6 +246,11 @@ textarea.campo {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.buscadorLista ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
 .buscadorLista li {
   display: flex;
   align-items: baseline;
@@ -263,6 +268,26 @@ textarea.campo {
 .buscadorLista li[data-elegida] {
   font-weight: 650;
   color: var(--mk-accent-strong);
+}
+/* Título del tramo («Activas · 7»): queda arriba mientras se recorre su tramo. */
+.buscadorLista li.buscadorGrupo {
+  position: sticky;
+  top: -4px;
+  z-index: 1;
+  display: block;
+  margin: 0 -4px;
+  padding: 8px 14px 4px;
+  border-radius: 0;
+  background: var(--mk-surface);
+  color: var(--mk-muted);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+.buscadorLista ul + ul > li.buscadorGrupo {
+  border-top: 1px solid var(--mk-border);
+  margin-top: 4px;
 }
 .buscadorDetalle {
   flex: none;

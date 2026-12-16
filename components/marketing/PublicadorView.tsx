@@ -453,6 +453,15 @@ export function PublicadorView() {
     };
   }, [api, cuenta]);
   const campanasDelModo = useMemo(() => (campanas ?? []).filter((c) => modo === "conjunto" || c.cbo), [campanas, modo]);
+  // Activas arriba y en pausa abajo, cada tramo con su título y de la A a la Z: sin el título, la lista
+  // parecía empezar dos veces el abecedario y una campaña activa se buscaba entre las pausadas.
+  const opcionesDeCampana = useMemo(
+    () =>
+      [...campanasDelModo]
+        .sort((a, b) => Number(b.estado === "ACTIVE") - Number(a.estado === "ACTIVE") || a.nombre.localeCompare(b.nombre, "es"))
+        .map((c) => ({ id: c.id, nombre: c.nombre, detalle: c.estado !== "ACTIVE" ? "en pausa" : null, grupo: c.estado === "ACTIVE" ? "Activas" : "En pausa" })),
+    [campanasDelModo],
+  );
   useEffect(() => {
     if (!campanasDelModo.some((c) => c.id === campana)) setCampana("");
   }, [campanasDelModo, campana]);
@@ -1002,7 +1011,7 @@ export function PublicadorView() {
             </label>
             <Buscador
               etiqueta={modo === "conjunto_nuevo" ? "Campaña CBO" : "Campaña"}
-              opciones={campanasDelModo.map((c) => ({ id: c.id, nombre: c.nombre, detalle: c.estado !== "ACTIVE" ? "en pausa" : null }))}
+              opciones={opcionesDeCampana}
               valor={campana}
               onChange={setCampana}
               disabled={!campanas}
@@ -1333,8 +1342,10 @@ export function PublicadorView() {
 interface OpcionBuscable {
   id: string;
   nombre: string;
-  /** Texto apagado al lado del nombre: "en pausa". */
+  /** Texto apagado al lado del nombre: "en pausa". En la lista no se repite si hay grupo. */
   detalle?: string | null;
+  /** Título del tramo de la lista: «Activas», «En pausa». Los grupos salen en el orden en que aparecen. */
+  grupo?: string;
 }
 
 /** Sin mayúsculas ni tildes: «cápsulas» encuentra «CAPSULAS». */
@@ -1368,8 +1379,21 @@ function Buscador({
   const elegida = opciones.find((o) => o.id === valor) ?? null;
   const visibles = useMemo(() => {
     const palabras = normalizar(consulta).split(/\s+/).filter(Boolean);
-    return palabras.length ? opciones.filter((o) => palabras.every((p) => normalizar(o.nombre).includes(p))) : opciones;
+    const halladas = palabras.length ? opciones.filter((o) => palabras.every((p) => normalizar(o.nombre).includes(p))) : opciones;
+    // Cada grupo junto, en el orden en que aparece: así el orden de la pantalla es el de las flechas.
+    const orden = new Map<string, number>();
+    for (const o of halladas) if (o.grupo && !orden.has(o.grupo)) orden.set(o.grupo, orden.size);
+    return orden.size ? [...halladas].sort((a, b) => (orden.get(a.grupo ?? "") ?? -1) - (orden.get(b.grupo ?? "") ?? -1)) : halladas;
   }, [opciones, consulta]);
+  const tramos = useMemo(() => {
+    const salida: { grupo: string | null; desde: number; filas: OpcionBuscable[] }[] = [];
+    visibles.forEach((o, i) => {
+      const ultimo = salida[salida.length - 1];
+      if (ultimo && ultimo.grupo === (o.grupo ?? null)) ultimo.filas.push(o);
+      else salida.push({ grupo: o.grupo ?? null, desde: i, filas: [o] });
+    });
+    return salida;
+  }, [visibles]);
   const idOpcion = (i: number) => `${base}-opcion-${i}`;
 
   const abrir = () => {
@@ -1434,22 +1458,38 @@ function Buscador({
         {abierto && (
           // Un clic en la lista no le quita el foco al campo: así no se cierra antes de elegir.
           <div className={s.buscadorCaja} onMouseDown={(e) => e.preventDefault()}>
-            <ul id={`${base}-lista`} role="listbox" aria-labelledby={`${base}-etiqueta`} className={s.buscadorLista}>
-              {visibles.map((o, i) => (
-                <li
-                  key={o.id}
-                  id={idOpcion(i)}
-                  role="option"
-                  aria-selected={i === activa}
-                  data-elegida={o.id === valor || undefined}
-                  onMouseEnter={() => setActiva(i)}
-                  onClick={() => elegir(o)}
+            <div id={`${base}-lista`} role="listbox" aria-labelledby={`${base}-etiqueta`} className={s.buscadorLista}>
+              {tramos.map((tramo) => (
+                <ul
+                  key={`${tramo.grupo ?? ""}-${tramo.desde}`}
+                  role={tramo.grupo ? "group" : "none"}
+                  aria-labelledby={tramo.grupo ? `${base}-grupo-${tramo.desde}` : undefined}
                 >
-                  <span>{o.nombre}</span>
-                  {o.detalle && <span className={s.buscadorDetalle}>{o.detalle}</span>}
-                </li>
+                  {tramo.grupo && (
+                    <li role="presentation" id={`${base}-grupo-${tramo.desde}`} className={s.buscadorGrupo}>
+                      {tramo.grupo} · {tramo.filas.length}
+                    </li>
+                  )}
+                  {tramo.filas.map((o, j) => {
+                    const i = tramo.desde + j;
+                    return (
+                      <li
+                        key={o.id}
+                        id={idOpcion(i)}
+                        role="option"
+                        aria-selected={i === activa}
+                        data-elegida={o.id === valor || undefined}
+                        onMouseEnter={() => setActiva(i)}
+                        onClick={() => elegir(o)}
+                      >
+                        <span>{o.nombre}</span>
+                        {o.detalle && !o.grupo && <span className={s.buscadorDetalle}>{o.detalle}</span>}
+                      </li>
+                    );
+                  })}
+                </ul>
               ))}
-            </ul>
+            </div>
             <p className={s.buscadorPie} role="status">
               {!visibles.length
                 ? `Ninguna coincide con «${consulta.trim()}».`
