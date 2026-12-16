@@ -24,6 +24,7 @@ import {
   leerDestino,
   PRESUPUESTO_MS,
   PublicadorError,
+  SIN_PERMISO_EN_CREATIVO,
 } from "../lib/marketing-publicador-server";
 import type { Publicacion } from "../lib/marketing-publicador";
 
@@ -331,6 +332,20 @@ describe("publicar un video", () => {
     expect(r).toEqual({ cambios: { estado: "error", error: "Meta rechazó la solicitud. Texto no admitido: Revisa las opciones de texto." }, seguir: false });
     expect(g.rutas().filter((x) => x === `POST /act_${CUENTA}/ads`)).toHaveLength(0);
     expect(aviso.mock.calls.flat().join(" ")).not.toContain(TOKEN);
+    aviso.mockRestore();
+  });
+
+  it("sin permiso al crear el creativo, dice que falta el acceso a la página o al Instagram de la plantilla", async () => {
+    const g = graph(
+      REGLAS_VIDEO([
+        [/^POST \/act_\d+\/adcreatives$/, () => ({ status: 400, json: { error: { code: 200, error_subcode: 1815199, type: "OAuthException", message: "Permissions error" } } })],
+      ]),
+    );
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { ultimo: r } = await hastaTerminar(pub(), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(r).toEqual({ cambios: { estado: "error", error: SIN_PERMISO_EN_CREATIVO }, seguir: false });
+    expect(SIN_PERMISO_EN_CREATIVO).toContain("Instagram");
+    expect(g.rutas().filter((x) => x === `POST /act_${CUENTA}/ads`)).toHaveLength(0);
     aviso.mockRestore();
   });
 

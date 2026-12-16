@@ -120,6 +120,120 @@ const ddmm = (zona: string) => {
   const partes = new Intl.DateTimeFormat("es-CR", { timeZone: zona, day: "2-digit", month: "2-digit" }).formatToParts(new Date());
   return `${partes.find((p) => p.type === "day")?.value ?? ""}${partes.find((p) => p.type === "month")?.value ?? ""}`;
 };
+/* -------------------------------------------------------------- Progreso */
+
+const sinTerminar = (p: Publicacion) => p.estado === "pendiente" || p.estado === "subiendo" || p.estado === "procesando";
+
+interface ResumenLote {
+  total: number;
+  listos: number;
+  enCurso: number;
+  enCola: number;
+  errores: number;
+  /** Sin terminar y sin nadie que los avance en esta pestaña: piden «Continuar». */
+  detenidos: number;
+}
+
+/** Cómo va el lote, contado desde lo que esta pestaña sabe de cada anuncio. */
+function resumirLote(lote: Publicacion[], activos: number[], esperando: number[]): ResumenLote {
+  const r: ResumenLote = { total: 0, listos: 0, enCurso: 0, enCola: 0, errores: 0, detenidos: 0 };
+  for (const p of lote) {
+    if (p.estado === "cancelado") continue;
+    r.total += 1;
+    if (p.estado === "creado" || p.estado === "activo") r.listos += 1;
+    else if (p.estado === "error") r.errores += 1;
+    else if (activos.includes(p.id)) r.enCurso += 1;
+    else if (esperando.includes(p.id)) r.enCola += 1;
+    else r.detenidos += 1;
+  }
+  return r;
+}
+
+const PARTES_RESUMEN: Array<[keyof ResumenLote, string, string]> = [
+  ["enCurso", "en curso", "en curso"],
+  ["enCola", "en cola", "en cola"],
+  ["detenidos", "detenido", "detenidos"],
+  ["errores", "con error", "con error"],
+];
+
+/** "4 de 13 creados · 2 en curso · 6 en cola · 1 con error". */
+function textoResumen(r: ResumenLote): string {
+  return [`${r.listos} de ${r.total} ${r.total === 1 ? "creado" : "creados"}`, ...PARTES_RESUMEN.filter(([k]) => r[k] > 0).map(([k, uno, varios]) => `${r[k]} ${r[k] === 1 ? uno : varios}`)].join(" · ");
+}
+
+/** La barra del lote: lo listo crece desde la izquierda; lo detenido y los errores se juntan a la derecha. */
+function BarraLote({ r, chica = false }: { r: ResumenLote; chica?: boolean }) {
+  const ancho = (n: number) => `${(n / Math.max(1, r.total)) * 100}%`;
+  return (
+    <span
+      className={s.barraLote}
+      data-chica={chica || undefined}
+      {...(chica
+        ? { "aria-hidden": true }
+        : { role: "progressbar", "aria-label": "Avance del lote", "aria-valuemin": 0, "aria-valuemax": r.total, "aria-valuenow": r.listos, "aria-valuetext": textoResumen(r) })}
+    >
+      <span data-parte="listos" style={{ width: ancho(r.listos) }} />
+      <span data-parte="curso" style={{ width: ancho(r.enCurso) }} />
+      <span data-parte="cola" />
+      <span data-parte="detenido" style={{ width: ancho(r.detenidos) }} />
+      <span data-parte="error" style={{ width: ancho(r.errores) }} />
+    </span>
+  );
+}
+
+/**
+ * Las etapas de un anuncio (subir, que Meta procese el video, crear) como
+ * tramos: lo hecho lleno, lo que corre a medias o animado, lo que falta vacío.
+ */
+function Etapas({ p, quieto }: { p: Publicacion; quieto: boolean }) {
+  const despues = (...estados: Publicacion["estado"][]) => estados.includes(p.estado);
+  const etapas: Array<{ nombre: string; lleno: number | "andando" }> = [
+    { nombre: "Subir a Meta", lleno: p.estado === "subiendo" ? (p.avance ?? (quieto ? 0 : "andando")) : despues("procesando", "creado", "activo") ? 1 : 0 },
+    ...(p.archivo.tipo === "video"
+      ? [{ nombre: "Meta procesa el video", lleno: p.estado === "procesando" ? (quieto ? 0 : ("andando" as const)) : despues("creado", "activo") ? 1 : 0 }]
+      : []),
+    { nombre: "Crear en pausa", lleno: despues("creado", "activo") ? 1 : 0 },
+  ];
+  return (
+    <span className={s.etapas} aria-hidden="true">
+      {etapas.map((e) => (
+        <span
+          key={e.nombre}
+          className={s.etapa}
+          title={e.nombre}
+          data-andando={e.lleno === "andando" || undefined}
+          style={{ "--lleno": e.lleno === "andando" ? 0 : e.lleno } as React.CSSProperties}
+        />
+      ))}
+    </span>
+  );
+}
+
+/** "8 s", "1 min 05 s": cuánto lleva algo, sin prometer cuánto falta. */
+const transcurrido = (desde: number, ahora: number) => {
+  const seg = Math.max(0, Math.floor((ahora - desde) / 1000));
+  return seg < 60 ? `${seg} s` : `${Math.floor(seg / 60)} min ${String(seg % 60).padStart(2, "0")} s`;
+};
+
+/** Si un elemento está en pantalla: el aviso fijo de abajo solo aparece cuando el progreso no se ve. */
+function useEnPantalla() {
+  const [visible, setVisible] = useState(true);
+  const nodo = useRef<HTMLElement | null>(null);
+  const observador = useRef<IntersectionObserver | null>(null);
+  const ref = useCallback((el: HTMLElement | null) => {
+    observador.current?.disconnect();
+    observador.current = null;
+    nodo.current = el;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    observador.current = new IntersectionObserver(([e]) => setVisible(e.isIntersecting));
+    observador.current.observe(el);
+  }, []);
+  return { ref, visible, nodo };
+}
+
 /** Lo ya cargado más lo que trajo una búsqueda en Drive: sin repetir (gana lo nuevo) y por nombre. */
 const sumarCreativos = (actual: Creativo[] | null, nuevos: Creativo[]): Creativo[] | null => {
   if (!actual) return actual;
@@ -405,6 +519,17 @@ export function PublicadorView() {
 
   /** Anuncios que esta pestaña está avanzando ahora mismo. */
   const [activos, setActivos] = useState<number[]>([]);
+  /** Anuncios en la cola de esta pestaña, en orden: les toca en cuanto se libere uno de los dos turnos. */
+  const [esperando, setEsperando] = useState<number[]>([]);
+  /** Mientras Kairo arma el lote (plantilla, archivos, conjunto nuevo): antes de que exista ningún anuncio. */
+  const [armando, setArmando] = useState<{ desde: number; total: number; conjunto: string | null } | null>(null);
+  const [ahora, setAhora] = useState(() => Date.now());
+  useEffect(() => {
+    if (!armando) return;
+    setAhora(Date.now());
+    const reloj = setInterval(() => setAhora(Date.now()), 1000);
+    return () => clearInterval(reloj);
+  }, [armando]);
   const [loteAviso, setLoteAviso] = useState("");
   const ponerError = useCallback((id: number, error: string) => {
     setLote((actual) => actual.map((x) => (x.id === id ? { ...x, error } : x)));
@@ -444,8 +569,13 @@ export function PublicadorView() {
   const correrVarios = useCallback(
     async (ids: number[], simple = false) => {
       const cola = [...ids];
+      setEsperando((actual) => [...actual, ...ids.filter((id) => !actual.includes(id))]);
       const trabajador = async () => {
-        for (let id = cola.shift(); id !== undefined; id = cola.shift()) await correr(id, simple);
+        for (let id = cola.shift(); id !== undefined; id = cola.shift()) {
+          const turno = id;
+          setEsperando((actual) => actual.filter((x) => x !== turno));
+          await correr(turno, simple);
+        }
       };
       await Promise.all([trabajador(), trabajador()]);
       cargarRecientes();
@@ -487,6 +617,7 @@ export function PublicadorView() {
     setConfirmar(null);
     setEnviando(true);
     setEnvioError("");
+    setArmando({ desde: Date.now(), total: seleccion.length, conjunto: modo === "conjunto_nuevo" ? nombreConjunto.trim() : null });
     const r = await api<{ lote: string; publicaciones: Publicacion[]; aviso?: string | null }>("", {
       accion: "lote",
       cuenta,
@@ -496,6 +627,7 @@ export function PublicadorView() {
       textos: textosCambiados,
     });
     setEnviando(false);
+    setArmando(null);
     if (!r.ok) {
       setEnvioError(r.error);
       return;
@@ -531,6 +663,37 @@ export function PublicadorView() {
     else ponerError(p.id, r.error);
   };
 
+  /* ------------------------------------------------------------- Progreso */
+
+  const resumen = useMemo(() => resumirLote(lote, activos, esperando), [lote, activos, esperando]);
+  const enMarcha = resumen.enCurso + resumen.enCola > 0;
+  const progresoArmando = useEnPantalla();
+  const progresoLote = useEnPantalla();
+  const progresoAncla = armando ? progresoArmando : progresoLote;
+  const irAlProgreso = () => {
+    const quieto = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    progresoAncla.nodo.current?.scrollIntoView({ behavior: quieto ? "auto" : "smooth", block: "center" });
+  };
+
+  // La pestaña dice cómo va aunque se mire otra: "(4/13) Kairo".
+  const marcaTitulo = armando ? "(…)" : enMarcha ? `(${resumen.listos}/${resumen.total})` : "";
+  const tituloBase = useRef<string | null>(null);
+  useEffect(() => {
+    if (!marcaTitulo) {
+      if (tituloBase.current != null) document.title = tituloBase.current;
+      tituloBase.current = null;
+      return;
+    }
+    if (tituloBase.current == null) tituloBase.current = document.title;
+    document.title = `${marcaTitulo} ${tituloBase.current}`;
+  }, [marcaTitulo]);
+  useEffect(
+    () => () => {
+      if (tituloBase.current != null) document.title = tituloBase.current;
+    },
+    [],
+  );
+
   /* ---------------------------------------------------------------- Vista */
 
   if (sinAcceso) {
@@ -545,10 +708,23 @@ export function PublicadorView() {
 
   const listo = estado.drive.listo && estado.meta.listo && estado.tabla;
   const porActivar = lote.filter((p) => p.estado === "creado").map((p) => p.id);
-  const sinTerminar = (p: Publicacion) => ["pendiente", "subiendo", "procesando"].includes(p.estado);
-  const enMarcha = lote.some((p) => sinTerminar(p) && activos.includes(p.id));
 
-  const fila = (p: Publicacion, conLote: boolean) => (
+  /** Lo que dice la etiqueta de un anuncio sin terminar: si corre, su etapa; si no, si espera turno o se detuvo. */
+  const etiquetaDe = (p: Publicacion): { texto: string; clave: string } => {
+    if (!sinTerminar(p) || activos.includes(p.id)) {
+      const pct = p.estado === "subiendo" && p.avance != null ? ` ${Math.round(p.avance * 100)} %` : "";
+      return { texto: p.estado === "pendiente" ? "Empezando" : `${ETIQUETA_ESTADO[p.estado]}${pct}`, clave: p.estado };
+    }
+    const turno = esperando.indexOf(p.id);
+    if (turno >= 0) return { texto: `En cola · turno ${turno + 1}`, clave: "pendiente" };
+    return { texto: "Detenido", clave: "detenido" };
+  };
+
+  const fila = (p: Publicacion, conLote: boolean) => {
+    const etiqueta = etiquetaDe(p);
+    const corre = activos.includes(p.id);
+    const detenido = etiqueta.clave === "detenido";
+    return (
     <li key={p.id} className={s.fila} data-estado={p.estado}>
       <div className={s.filaNombre}>
         <strong>{p.anuncio}</strong>
@@ -563,9 +739,8 @@ export function PublicadorView() {
         )}
       </div>
       <div className={s.filaEstado}>
-        <span className={s.estado} data-estado={p.estado}>
-          {ETIQUETA_ESTADO[p.estado]}
-          {p.estado === "subiendo" && p.avance != null ? ` ${Math.round(p.avance * 100)} %` : ""}
+        <span className={s.estado} data-estado={etiqueta.clave}>
+          {etiqueta.texto}
         </span>
         {p.enMeta && (p.estado === "creado" || p.estado === "activo") && (
           <span className={s.enMeta} data-clave={p.enMeta.clave}>
@@ -573,7 +748,8 @@ export function PublicadorView() {
             {p.enMeta.motivo ? `. ${p.enMeta.motivo}` : ""}
           </span>
         )}
-        {p.estado === "subiendo" && p.avance != null && <span className={s.barra} style={{ "--avance": p.avance } as React.CSSProperties} aria-hidden="true" />}
+        {sinTerminar(p) && <Etapas p={p} quieto={!corre} />}
+        {detenido && !p.error && <span className={s.nota}>Pulsa «Continuar» para seguir donde quedó: lo ya subido no se vuelve a subir.</span>}
         {p.error && <span className={s.error}>{p.error}</span>}
       </div>
       <div className={s.filaAcciones}>
@@ -594,8 +770,8 @@ export function PublicadorView() {
             )}
           </>
         )}
-        {/* Sin terminar y nadie lo está avanzando en esta pestaña: se cortó (red, tiempo) o viene de antes. */}
-        {sinTerminar(p) && !activos.includes(p.id) && (
+        {/* Sin terminar, nadie lo avanza en esta pestaña y no espera turno: se cortó (red, tiempo) o viene de antes. */}
+        {detenido && (
           <>
             <button type="button" className={s.boton} onClick={() => correrVarios([p.id])}>
               Continuar
@@ -614,7 +790,8 @@ export function PublicadorView() {
         )}
       </div>
     </li>
-  );
+    );
+  };
 
   return (
     <section className={s.view}>
@@ -917,18 +1094,57 @@ export function PublicadorView() {
           </ul>
           <div className={s.cierre}>
             <button type="button" className={s.botonFuerte} disabled={Boolean(falta) || enviando || !listo || enMarcha} onClick={() => setConfirmar("crear")}>
-              {enviando ? "Preparando…" : `Crear ${seleccion.length} ${seleccion.length === 1 ? "anuncio" : "anuncios"} en pausa`}
+              {armando ? "Armando el lote…" : `Crear ${seleccion.length} ${seleccion.length === 1 ? "anuncio" : "anuncios"} en pausa`}
             </button>
             {falta && <span className={s.nota}>{falta}</span>}
+            {!falta && enMarcha && !armando && <span className={s.nota}>Espera a que termine el lote en curso para crear otro.</span>}
             {envioError && <span className={s.error}>{envioError}</span>}
           </div>
+          {armando && (
+            <div className={s.armando} role="status" ref={progresoArmando.ref}>
+              <span className={s.andando} aria-hidden="true" />
+              <p>
+                <strong>Armando el lote</strong>
+                <span className={s.reloj} aria-hidden="true">
+                  {transcurrido(armando.desde, ahora)}
+                </span>
+              </p>
+              <p className={s.nota}>
+                Kairo revisa la plantilla y {armando.total === 1 ? "el archivo" : `los ${armando.total} archivos`} en Drive
+                {armando.conjunto ? <>, y crea el conjunto «{armando.conjunto}» en pausa en Meta</> : null}. Después verás aquí el avance de cada anuncio.
+              </p>
+            </div>
+          )}
         </section>
       )}
 
       {/* Lote en curso */}
       {lote.length > 0 && (
         <section className={s.paso}>
-          <h3>Este lote</h3>
+          <div className={s.loteCabeza} ref={progresoLote.ref}>
+            <h3>Este lote</h3>
+            <span className={s.loteCuenta} aria-live="polite">
+              {resumen.listos} de {resumen.total} {resumen.total === 1 ? "creado" : "creados"}
+            </span>
+          </div>
+          <BarraLote r={resumen} />
+          <ul className={s.leyenda} aria-hidden="true">
+            {(
+              [
+                ["listos", resumen.listos, resumen.listos === 1 ? "creado" : "creados"],
+                ["curso", resumen.enCurso, "en curso"],
+                ["cola", resumen.enCola, "en cola"],
+                ["detenido", resumen.detenidos, resumen.detenidos === 1 ? "detenido" : "detenidos"],
+                ["error", resumen.errores, "con error"],
+              ] as const
+            )
+              .filter(([, n]) => n > 0)
+              .map(([clave, n, texto]) => (
+                <li key={clave} data-parte={clave}>
+                  {n} {texto}
+                </li>
+              ))}
+          </ul>
           {loteAviso && <p className={s.aviso}>{loteAviso}</p>}
           <ul className={s.filas}>{lote.map((p) => fila(p, true))}</ul>
           <div className={s.cierre}>
@@ -951,6 +1167,28 @@ export function PublicadorView() {
           <ul className={s.filas}>{recientes.filter((p) => p.estado !== "cancelado" && !lote.some((l) => l.id === p.id)).map((p) => fila(p, false))}</ul>
         )}
       </section>
+
+      {/* Mientras corre y el progreso no se ve: un aviso fijo abajo con el resumen. */}
+      {(armando || enMarcha) && !progresoAncla.visible && (
+        <div className={s.muelle}>
+          {armando ? (
+            <>
+              <span className={s.andando} aria-hidden="true" />
+              <span className={s.muelleTexto}>
+                Armando el lote · <span className={s.reloj}>{transcurrido(armando.desde, ahora)}</span>
+              </span>
+            </>
+          ) : (
+            <>
+              <BarraLote r={resumen} chica />
+              <span className={s.muelleTexto}>{textoResumen(resumen)}</span>
+            </>
+          )}
+          <button type="button" className={s.botonPlano} onClick={irAlProgreso}>
+            Ver el lote
+          </button>
+        </div>
+      )}
 
       {/* Vista previa del creativo */}
       {viendo && (

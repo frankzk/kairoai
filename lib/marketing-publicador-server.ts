@@ -131,8 +131,17 @@ function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json): 
     userTitle: error.error_user_title,
     userMsg: error.error_user_msg,
   });
-  return new PublicadorError(f.fallo, f.texto, f.fallo === "limite" ? 429 : f.fallo === "rechazado" ? 422 : 502);
+  // El creativo usa la página y la cuenta de Instagram del anuncio plantilla:
+  // sin permiso ahí, lo que falta es el acceso del token de Kairo a una de las
+  // dos, no a la cuenta publicitaria (16/12/2026: código 200, subcódigo 1815199).
+  const texto = f.fallo === "permiso" && paso === "creativo" ? SIN_PERMISO_EN_CREATIVO : f.texto;
+  return new PublicadorError(f.fallo, texto, f.fallo === "limite" ? 429 : f.fallo === "rechazado" ? 422 : 502);
 }
+
+export const SIN_PERMISO_EN_CREATIVO =
+  "Meta no deja que Kairo cree el anuncio con la página o la cuenta de Instagram del anuncio plantilla. " +
+  "En la Configuración del negocio de Meta, da acceso a esa página y a esa cuenta de Instagram al usuario del sistema de Kairo, " +
+  "y conecta la cuenta de Instagram a la cuenta publicitaria. Después pulsa «Reintentar»: el video ya subido no se vuelve a subir.";
 
 async function pedir(graph: Graph, paso: string, url: string, init: RequestInit & { timeout: number }): Promise<Json> {
   let respuesta: Response;
