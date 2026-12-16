@@ -623,7 +623,13 @@ export async function getLeadsDeAsesora(
   storeId: number,
   vendedora: number,
   fromIso: string,
-  toIso: string
+  toIso: string,
+  /**
+   * Solo los pedidos (la columna "Pedidos"): se leen solo las gestiones de
+   * pedido, con su nota para sacar el número de cada uno. `gestiones` es
+   * entonces el número de pedidos, el mismo de la tabla.
+   */
+  opciones: { soloPedidos?: boolean } = {}
 ): Promise<LeadsDeAsesora> {
   const agg = new Map<number, ResumenAsesora>();
   const pageSize = 1000;
@@ -633,8 +639,14 @@ export async function getLeadsDeAsesora(
       incompleto = true;
       break;
     }
-    const { data, error } = await gestionesDelPeriodo("vendedora,kind,lead_id,occurred_at", storeId, fromIso, toIso)
-      .eq("vendedora", vendedora)
+    let consulta = gestionesDelPeriodo(
+      opciones.soloPedidos ? "vendedora,kind,lead_id,occurred_at,note" : "vendedora,kind,lead_id,occurred_at",
+      storeId,
+      fromIso,
+      toIso
+    ).eq("vendedora", vendedora);
+    if (opciones.soloPedidos) consulta = consulta.eq("kind", "sale");
+    const { data, error } = await consulta
       .order("occurred_at", { ascending: false })
       .order("id", { ascending: false })
       .range(from, from + pageSize - 1);

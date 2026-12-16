@@ -51,6 +51,11 @@ export interface ConversationMessage {
   template?: string;
   /** Quien lo escribio segun Icomfly (sender_type crudo: customer, bot, admin...). */
   sender?: string;
+  /**
+   * Quién lo envió, para mostrar bajo un mensaje saliente: la asesora que lo
+   * mandó desde Kairo, «IA» o «Desde iComfly» (lib/chat-autores.ts).
+   */
+  autor?: string;
 }
 
 /** Datos mínimos para reutilizar el chat de un lead en otros módulos. */

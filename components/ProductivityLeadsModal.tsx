@@ -26,6 +26,8 @@ export interface LeadDeLista {
   primera: string | null;
   ultima: string | null;
   tipos: Record<string, number>;
+  /** Número de cada pedido que creó (solo en la lista de pedidos). */
+  ordenes?: string[];
   lead: LeadParaAbrir | null;
 }
 
@@ -56,6 +58,7 @@ export function horaDeGestion(iso: string | null, timeZone: string, conDia: bool
 export function ListaLeadsDeAsesora({
   data,
   esperado,
+  modo = "leads",
   timeZone,
   conDia,
   abriendo,
@@ -65,6 +68,8 @@ export function ListaLeadsDeAsesora({
   data: RespuestaLeadsDeAsesora;
   /** El numero que se apreto en la tabla. */
   esperado: number;
+  /** "pedidos": la lista de la columna Pedidos (el numero es de pedidos, no de leads). */
+  modo?: "leads" | "pedidos";
   timeZone: string;
   conDia: boolean;
   abriendo: number | null;
@@ -72,11 +77,14 @@ export function ListaLeadsDeAsesora({
   rowRefs?: React.MutableRefObject<Map<number, HTMLButtonElement>>;
 }) {
   const recortada = data.total > data.leads.length;
+  const pedidos = modo === "pedidos";
+  // En la lista de pedidos el numero de la tabla es de pedidos: un cliente puede tener dos.
+  const contado = pedidos ? data.gestiones : data.total;
   return (
     <>
-      {data.total !== esperado ? (
+      {contado !== esperado ? (
         <p role="status" className="mx-4 mb-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-          La tabla decía {esperado} y ahora hay {data.total}: se registraron o deshicieron gestiones desde que se cargó. Usa Actualizar en Productividad.
+          La tabla decía {esperado} y ahora hay {contado}: se registraron o deshicieron {pedidos ? "pedidos" : "gestiones"} desde que se cargó. Usa Actualizar en Productividad.
         </p>
       ) : null}
       {data.incompleto ? (
@@ -90,7 +98,9 @@ export function ListaLeadsDeAsesora({
         </p>
       ) : null}
       {data.leads.length === 0 ? (
-        <p className="px-4 py-8 text-center text-sm text-muted-foreground">Sin gestiones suyas en este período.</p>
+        <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+          {pedidos ? "Sin pedidos suyos en este período." : "Sin gestiones suyas en este período."}
+        </p>
       ) : (
         <ul className="divide-y divide-border/60 border-t border-border/60">
           {data.leads.map((item) => {
@@ -108,7 +118,17 @@ export function ListaLeadsDeAsesora({
                   </span>
                   <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
                     {estado ? <span className="rounded-sm border border-border bg-muted/40 px-1.5 py-0.5 text-foreground/90">{estado}</span> : null}
-                    {lead?.has_order ? (
+                    {(item.ordenes ?? []).map((orden) => (
+                      <span key={orden} className="inline-flex items-center gap-1 rounded-sm border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-medium tabular-nums text-emerald-300">
+                        <ShoppingBag className="h-3 w-3" aria-hidden="true" /> Pedido {orden}
+                      </span>
+                    ))}
+                    {pedidos && item.pedidos > (item.ordenes ?? []).length ? (
+                      <span className="rounded-sm border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300">
+                        {item.pedidos} {item.pedidos === 1 ? "pedido" : "pedidos"}
+                      </span>
+                    ) : null}
+                    {!pedidos && lead?.has_order ? (
                       <span className="inline-flex items-center gap-1 rounded-sm border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300">
                         <ShoppingBag className="h-3 w-3" aria-hidden="true" /> Con pedido
                       </span>
@@ -177,6 +197,7 @@ export default function ProductivityLeadsModal({
   staffId,
   nombre,
   esperado,
+  modo = "leads",
   fromIso,
   toIso,
   periodoLabel,
@@ -189,6 +210,8 @@ export default function ProductivityLeadsModal({
   staffId: number;
   nombre: string;
   esperado: number;
+  /** "pedidos": los clientes de la columna Pedidos, con el número de cada pedido. */
+  modo?: "leads" | "pedidos";
   fromIso: string;
   toIso: string;
   periodoLabel: string;
@@ -211,6 +234,7 @@ export default function ProductivityLeadsModal({
     setError(null);
     try {
       const params = new URLSearchParams({ store, staff: String(staffId), from: fromIso, to: toIso });
+      if (modo === "pedidos") params.set("solo", "pedidos");
       const res = await fetch(`/api/leads/productivity/leads?${params}`, { cache: "no-store", signal });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || "No se pudieron cargar los leads.");
@@ -222,7 +246,7 @@ export default function ProductivityLeadsModal({
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [store, staffId, fromIso, toIso]);
+  }, [store, staffId, fromIso, toIso, modo]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -243,12 +267,21 @@ export default function ProductivityLeadsModal({
 
   return (
     <DialogoProductividad
-      titulo={<>Leads que gestionó {nombre}</>}
+      titulo={modo === "pedidos" ? <>Pedidos que creó {nombre}</> : <>Leads que gestionó {nombre}</>}
       descripcion={
-        <>
-          {periodoLabel} · {data ? `${data.total} ${data.total === 1 ? "lead" : "leads"}, ${data.gestiones} ${data.gestiones === 1 ? "gestión" : "gestiones"}` : `${esperado} ${esperado === 1 ? "lead" : "leads"}`}.
-          {" "}Cuenta cada lead con al menos una gestión suya (resultado, WhatsApp o pedido); abrir la ficha sin registrar nada no cuenta.
-        </>
+        modo === "pedidos" ? (
+          <>
+            {periodoLabel} · {data
+              ? `${data.gestiones} ${data.gestiones === 1 ? "pedido" : "pedidos"} en ${data.total} ${data.total === 1 ? "cliente" : "clientes"}`
+              : `${esperado} ${esperado === 1 ? "pedido" : "pedidos"}`}.
+            {" "}Cuenta cada pedido que creó desde Leads en el período.
+          </>
+        ) : (
+          <>
+            {periodoLabel} · {data ? `${data.total} ${data.total === 1 ? "lead" : "leads"}, ${data.gestiones} ${data.gestiones === 1 ? "gestión" : "gestiones"}` : `${esperado} ${esperado === 1 ? "lead" : "leads"}`}.
+            {" "}Cuenta cada lead con al menos una gestión suya (resultado, WhatsApp o pedido); abrir la ficha sin registrar nada no cuenta.
+          </>
+        )
       }
       suspendido={suspendido}
       cargando={loading}
@@ -263,6 +296,7 @@ export default function ProductivityLeadsModal({
         <ListaLeadsDeAsesora
           data={data}
           esperado={esperado}
+          modo={modo}
           timeZone={timeZone}
           conDia={conDia}
           abriendo={abriendo}

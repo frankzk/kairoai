@@ -22,6 +22,8 @@ export interface GestionDeProductividad {
   kind: string;
   lead_id: number;
   occurred_at?: string | null;
+  /** Solo se lee para los pedidos: «Pedido #1234 creado desde el tablero de Leads». */
+  note?: string | null;
 }
 
 /** Lo que una asesora hizo sobre UN lead en el periodo. */
@@ -34,6 +36,8 @@ export interface LeadDeAsesora {
   ultima: string | null;
   /** Gestiones por tipo (kind de lead_calls). */
   tipos: Record<string, number>;
+  /** Número de cada pedido que creó (de la nota de la gestión), cuando se leyó. */
+  ordenes: string[];
 }
 
 export interface ResumenAsesora {
@@ -61,11 +65,15 @@ export function acumularGestiones(
     if (fila.kind === "sale") a.pedidos += 1;
     let l = a.leads.get(fila.lead_id);
     if (!l) {
-      l = { lead_id: fila.lead_id, gestiones: 0, pedidos: 0, primera: null, ultima: null, tipos: {} };
+      l = { lead_id: fila.lead_id, gestiones: 0, pedidos: 0, primera: null, ultima: null, tipos: {}, ordenes: [] };
       a.leads.set(fila.lead_id, l);
     }
     l.gestiones += 1;
-    if (fila.kind === "sale") l.pedidos += 1;
+    if (fila.kind === "sale") {
+      l.pedidos += 1;
+      const orden = numeroDePedido(fila.note);
+      if (orden && !l.ordenes.includes(orden)) l.ordenes.push(orden);
+    }
     l.tipos[fila.kind] = (l.tipos[fila.kind] ?? 0) + 1;
     const t = fila.occurred_at ?? null;
     if (t) {
@@ -151,4 +159,19 @@ export function resumenTipos(tipos: Record<string, number>): string {
 /** El texto del boton del numero: "Ver los 25 leads que gestionó Ana". */
 export function etiquetaVerLeads(n: number, nombre: string): string {
   return n === 1 ? `Ver el lead que gestionó ${nombre}` : `Ver los ${n} leads que gestionó ${nombre}`;
+}
+
+/**
+ * El número de pedido de la nota que deja un pedido creado desde Leads
+ * (lib/leads.ts, markLeadWonByAdvisor): «Pedido #1234 creado desde el tablero
+ * de Leads» → «#1234». null si la nota no tiene esa forma.
+ */
+export function numeroDePedido(nota: string | null | undefined): string | null {
+  const m = /^Pedido\s+(\S{1,40})\s+creado\b/.exec(String(nota ?? "").trim());
+  return m ? m[1] : null;
+}
+
+/** El texto del botón del número de pedidos: "Ver los 3 pedidos que creó Ana". */
+export function etiquetaVerPedidos(n: number, nombre: string): string {
+  return n === 1 ? `Ver el pedido que creó ${nombre}` : `Ver los ${n} pedidos que creó ${nombre}`;
 }

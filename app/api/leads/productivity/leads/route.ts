@@ -17,6 +17,10 @@ export const maxDuration = 30;
 // Permisos: los mismos que la tabla. Supervision ("ver productividad del
 // equipo" o usuarios) ve la lista de cualquiera; el resto, solo la suya (la
 // unica fila que ve). La tienda se valida contra las permitidas de la sesion.
+//
+// ?solo=pedidos: los clientes detras de la columna "Pedidos" (16/12/2026):
+// solo los leads con un pedido creado por ella en el periodo, con el numero
+// de cada pedido. `gestiones` es entonces el numero de pedidos.
 // Solo se llama al apretar el numero: nunca al cargar la pagina.
 export async function GET(req: NextRequest) {
   const yo = identidadActual();
@@ -39,10 +43,12 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const r = await getLeadsDeAsesora(store.id, staff, periodo.fromIso, periodo.toIso);
+    const soloPedidos = sp.get("solo") === "pedidos";
+    const r = await getLeadsDeAsesora(store.id, staff, periodo.fromIso, periodo.toIso, { soloPedidos });
     return NextResponse.json(
       {
         staff_id: staff,
+        solo: soloPedidos ? "pedidos" : null,
         from: periodo.fromIso,
         to: periodo.toIso,
         total: r.total,

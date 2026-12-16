@@ -241,3 +241,57 @@ describe("GET /api/leads/productivity/leads", () => {
     expect(body.leads[0]).toMatchObject({ lead_id: 900, lead: { store_id: 2, name: "Otra tienda" } });
   });
 });
+
+describe("la columna Pedidos: los clientes detrás del número", () => {
+  it("saca el número de pedido de la nota que deja Leads, y nada de otras notas", async () => {
+    const { numeroDePedido, etiquetaVerPedidos } = await import("../lib/leads-productividad-leads");
+    expect(numeroDePedido("Pedido IC-1234567 creado desde el tablero de Leads")).toBe("IC-1234567");
+    expect(numeroDePedido("Pedido #1042 creado desde el tablero de Leads")).toBe("#1042");
+    expect(numeroDePedido("texto privado")).toBeNull();
+    expect(numeroDePedido(null)).toBeNull();
+    expect(etiquetaVerPedidos(3, "Ana")).toBe("Ver los 3 pedidos que creó Ana");
+    expect(etiquetaVerPedidos(1, "Ana")).toBe("Ver el pedido que creó Ana");
+  });
+
+  it("cada asesora: tantos pedidos como dice la tabla, solo clientes con pedido, y solo se leen las gestiones de pedido", async () => {
+    const tabla = await getProductivity(1, FROM, TO);
+    for (const fila of tabla) {
+      const r = await getLeadsDeAsesora(1, fila.vendedora_id, FROM, TO, { soloPedidos: true });
+      expect(r.gestiones).toBe(fila.pedidos);
+      expect(r.leads.every((l) => l.pedidos > 0)).toBe(true);
+      expect(r.leads.reduce((s, l) => s + l.pedidos, 0)).toBe(fila.pedidos);
+    }
+    mem.consultas.length = 0;
+    await getLeadsDeAsesora(1, 24, FROM, TO, { soloPedidos: true });
+    const c = mem.consultas.find((x) => x.tabla === "lead_calls");
+    expect(c?.ops).toContainEqual(["eq", "kind", "sale"]);
+    expect(c?.ops.find((o) => o[0] === "select")?.[1]).toBe("vendedora,kind,lead_id,occurred_at,note");
+  });
+
+  it("muestra el número de cada pedido del cliente, sin repetirlo", async () => {
+    const t = sembrar();
+    const venta = (id: number, orden: string, min: number) =>
+      t.lead_calls.push({ id, store_id: 1, vendedora: 27, lead_id: 777, kind: "sale", occurred_at: en(min), note: `Pedido ${orden} creado desde el tablero de Leads` });
+    venta(50_001, "IC-111", 5);
+    venta(50_002, "IC-222", 9);
+    t.lead_calls.push({ id: 50_003, store_id: 1, vendedora: 27, lead_id: 777, kind: "note", occurred_at: en(7), note: "WhatsApp enviado: hola" });
+    t.leads.push({ id: 777, store_id: 1, phone: "50677777777", name: "Cliente con dos", status: "pedido_generado", labels: [] });
+    state.db = supabaseEnMemoria(t).db;
+    const r = await getLeadsDeAsesora(1, 27, FROM, TO, { soloPedidos: true });
+    expect(r.total).toBe(1);
+    expect(r.gestiones).toBe(2);
+    expect(r.leads[0]).toMatchObject({ lead_id: 777, pedidos: 2, ordenes: ["IC-222", "IC-111"] });
+  });
+
+  it("GET ?solo=pedidos: mismo largo que el número de pedidos de la tabla, con los mismos permisos", async () => {
+    const res = await productividad(new NextRequest("https://kairo.test/api/leads/productivity?store=mireva-cr&from=2026-11-28&to=2026-11-28"));
+    const tabla = await res.json();
+    for (const fila of tabla.rows) {
+      const body = await (await lista({ ...base, staff: String(fila.vendedora_id), from: tabla.from, to: tabla.to, solo: "pedidos" })).json();
+      expect(body.solo).toBe("pedidos");
+      expect(body.gestiones).toBe(fila.pedidos);
+    }
+    state.yo = ANA;
+    expect((await lista({ ...base, staff: "25", solo: "pedidos" })).status).toBe(403);
+  });
+});
