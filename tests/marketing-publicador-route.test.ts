@@ -335,6 +335,33 @@ describe("avanzar, reintentar y activar", () => {
     expect(json.publicaciones.map((p: { id: number; activacion: string | null }) => [p.id, p.activacion])).toEqual([[7, null], [8, "Solo se activan anuncios ya creados en pausa."]]);
   });
 
+  it("el conjunto nuevo se enciende una sola vez aunque se activen varios de sus anuncios", async () => {
+    mocks.db.leerPublicaciones.mockResolvedValue([
+      fila({ id: 7, estado: "creado", ad_id: "7770001", adset_nuevo: true }),
+      fila({ id: 8, estado: "creado", ad_id: "7770002", adset_nuevo: true }),
+    ]);
+    mocks.meta.activarPublicacion.mockResolvedValue({ ok: true });
+    await POST(post({ accion: "activar", ids: [7, 8] }));
+    const [primera, segunda] = mocks.meta.activarPublicacion.mock.calls;
+    expect(primera[2]).toBeInstanceOf(Set);
+    expect(segunda[2]).toBe(primera[2]);
+  });
+
+  it("un anuncio creado en pausa que ya se encendió en Meta se muestra activo", async () => {
+    mocks.db.publicacionesRecientes.mockResolvedValue([fila({ id: 7, estado: "creado", ad_id: "7770001" }), fila({ id: 8, estado: "creado", ad_id: "7770002" })]);
+    mocks.meta.estadosEnMeta.mockResolvedValue(
+      new Map([
+        ["7770001", { clave: "revision", etiqueta: "En revisión de Meta", motivo: null, encendido: true }],
+        ["7770002", { clave: "pausa", etiqueta: "En pausa", motivo: null, encendido: false }],
+      ]),
+    );
+    const json = await (await GET(get("&ver=recientes"))).json();
+    expect(json.publicaciones.map((p: { id: number; estado: string }) => [p.id, p.estado])).toEqual([
+      [7, "activo"],
+      [8, "creado"],
+    ]);
+  });
+
   it("si Meta no deja activar, el anuncio sigue en pausa y se dice por qué", async () => {
     mocks.db.leerPublicaciones.mockResolvedValue([fila({ id: 7, estado: "creado", ad_id: "7770001" })]);
     mocks.meta.activarPublicacion.mockResolvedValue({ ok: false, texto: "Meta rechazó la solicitud." });

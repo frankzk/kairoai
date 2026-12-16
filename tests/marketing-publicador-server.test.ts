@@ -20,6 +20,7 @@ import {
   anunciosDeCampana,
   anunciosDeConjunto,
   avanzarPublicacion,
+  CADA_30_SEGUNDOS,
   campanasDestino,
   copiarConjunto,
   estadosEnMeta,
@@ -573,10 +574,17 @@ describe("conjunto nuevo, destino y activación", () => {
   });
 
   it("activar enciende el conjunto nuevo y después el anuncio; en un conjunto existente, solo el anuncio", async () => {
-    const reglas: Array<[RegExp, (l: Llamada) => Respuesta]> = [[/^POST \/\d+$/, () => ({ json: { success: true } })]];
+    const reglas: Array<[RegExp, (l: Llamada) => Respuesta]> = [
+      [/^GET \/act_\d+\/adsets$/, () => ({ json: { data: [{ id: "222", status: "PAUSED" }] } })],
+      [/^POST \/\d+$/, () => ({ json: { success: true } })],
+    ];
     const nuevo = graph(reglas);
     expect(await activarPublicacion(pub({ estado: "creado", ad_id: "7770001", adset_nuevo: true }), { store: "mireva-cr", env: ENV, fetcher: nuevo.fetcher })).toEqual({ ok: true });
-    expect(nuevo.llamadas.map((l) => [l.ruta, l.params])).toEqual([["POST /222", { status: "ACTIVE" }], ["POST /7770001", { status: "ACTIVE" }]]);
+    expect(nuevo.llamadas.map((l) => [l.ruta, l.params])).toEqual([
+      [`GET /act_${CUENTA}/adsets`, expect.objectContaining({ fields: "id,status", filtering: JSON.stringify([{ field: "id", operator: "IN", value: ["222"] }]) })],
+      ["POST /222", { status: "ACTIVE" }],
+      ["POST /7770001", { status: "ACTIVE" }],
+    ]);
 
     const existente = graph(reglas);
     await activarPublicacion(pub({ estado: "creado", ad_id: "7770001" }), { store: "mireva-cr", env: ENV, fetcher: existente.fetcher });
@@ -587,16 +595,90 @@ describe("conjunto nuevo, destino y activación", () => {
     expect(sinAnuncio.llamadas).toHaveLength(0);
   });
 
-  it("lee el estado de revisión y el motivo de un rechazo", async () => {
+  it("el conjunto nuevo se enciende una sola vez por activación y no se toca si ya está encendido", async () => {
+    // 16/12/2026: Meta deja cambiar un conjunto una vez cada 30 s; encenderlo una vez
+    // por anuncio dejaba en pausa el 3.º y el 4.º anuncio de un lote de 4.
+    let encendido = false;
+    const g = graph([
+      [/^GET \/act_\d+\/adsets$/, () => ({ json: { data: [{ id: "222", status: encendido ? "ACTIVE" : "PAUSED" }] } })],
+      [
+        /^POST \/222$/,
+        () => {
+          encendido = true;
+          return { json: { success: true } };
+        },
+      ],
+      [/^POST \/\d+$/, () => ({ json: { success: true } })],
+    ]);
+    const deps = { store: "mireva-cr", env: ENV, fetcher: g.fetcher };
+    const encendidos = new Set<string>();
+    for (const ad of ["7770001", "7770002", "7770003"]) {
+      expect(await activarPublicacion(pub({ estado: "creado", ad_id: ad, adset_nuevo: true }), deps, encendidos)).toEqual({ ok: true });
+    }
+    expect(g.rutas()).toEqual([`GET /act_${CUENTA}/adsets`, "POST /222", "POST /7770001", "POST /7770002", "POST /7770003"]);
+
+    // Otra activación más tarde: lee el conjunto, ya encendido, y solo enciende el anuncio.
+    const despues = graph([
+      [/^GET \/act_\d+\/adsets$/, () => ({ json: { data: [{ id: "222", status: "ACTIVE" }] } })],
+      [/^POST \/\d+$/, () => ({ json: { success: true } })],
+    ]);
+    await activarPublicacion(pub({ estado: "creado", ad_id: "7770004", adset_nuevo: true }), { ...deps, fetcher: despues.fetcher });
+    expect(despues.rutas()).toEqual([`GET /act_${CUENTA}/adsets`, "POST /7770004"]);
+  });
+
+  it("si Meta frena el cambio del conjunto (1 cada 30 s), lo dice así y el anuncio sigue en pausa", async () => {
+    const g = graph([
+      [/^GET \/act_\d+\/adsets$/, () => ({ json: { data: [{ id: "222", status: "PAUSED" }] } })],
+      [
+        /^POST \/222$/,
+        () => ({
+          status: 400,
+          json: { error: { code: 613, error_subcode: 4841018, message: "(#613) Calls to this API have exceeded the concurrent request rate limit of 1 calls per 30 seconds." } },
+        }),
+      ],
+      [/^POST \/\d+$/, () => ({ json: { success: true } })],
+    ]);
+    const r = await activarPublicacion(pub({ estado: "creado", ad_id: "7770001", adset_nuevo: true }), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(r).toEqual({ ok: false, texto: CADA_30_SEGUNDOS });
+    expect(g.rutas()).not.toContain("POST /7770001");
+  });
+
+  it("lee el estado de revisión, si está encendido y el motivo de un rechazo", async () => {
     const g = graph([
       [
         /^GET \/act_\d+\/ads$/,
-        () => ({ json: { data: [{ id: "1", effective_status: "PENDING_REVIEW" }, { id: "2", effective_status: "DISAPPROVED", ad_review_feedback: { global: { HEALTH: "Afirmaciones de salud" } } }] } }),
+        () => ({
+          json: {
+            data: [
+              { id: "1", status: "ACTIVE", effective_status: "PENDING_REVIEW" },
+              { id: "2", status: "PAUSED", effective_status: "DISAPPROVED", ad_review_feedback: { global: { HEALTH: "Afirmaciones de salud" } } },
+            ],
+          },
+        }),
       ],
     ]);
     const estados = await estadosEnMeta(CUENTA, ["1", "2"], { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
-    expect(estados.get("1")).toEqual({ clave: "revision", etiqueta: "En revisión de Meta", motivo: null });
-    expect(estados.get("2")).toEqual({ clave: "rechazado", etiqueta: "Rechazado por Meta", motivo: "Afirmaciones de salud" });
+    expect(estados.get("1")).toEqual({ clave: "revision", etiqueta: "En revisión de Meta", motivo: null, encendido: true });
+    expect(estados.get("2")).toEqual({ clave: "rechazado", etiqueta: "Rechazado por Meta", motivo: "Afirmaciones de salud", encendido: false });
+    // 16/12/2026: con la lista de effective_status aparte, Meta contestaba «Invalid parameter».
+    const lectura = g.llamadas[0];
+    expect(lectura.params.effective_status).toBeUndefined();
+    expect(JSON.parse(lectura.params.filtering)).toEqual([{ field: "id", operator: "IN", value: ["1", "2"] }]);
+  });
+
+  it("si Meta no acepta el motivo del rechazo, lee el estado sin él", async () => {
+    const g = graph([
+      [
+        /^GET \/act_\d+\/ads$/,
+        (l) =>
+          l.params.fields.includes("ad_review_feedback")
+            ? { status: 400, json: { error: { code: 100, error_subcode: 1815001, message: "Invalid parameter" } } }
+            : { json: { data: [{ id: "1", status: "ACTIVE", effective_status: "ACTIVE" }] } },
+      ],
+    ]);
+    const estados = await estadosEnMeta(CUENTA, ["1"], { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(estados.get("1")).toEqual({ clave: "activo", etiqueta: "Activo", motivo: null, encendido: true });
+    expect(g.llamadas).toHaveLength(2);
   });
 });
 

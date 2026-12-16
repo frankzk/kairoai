@@ -71,6 +71,15 @@ div.aviso p {
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+.errorConBoton {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.errorConBoton .error {
+  margin: 0;
+}
 
 /* Pasos */
 .paso {

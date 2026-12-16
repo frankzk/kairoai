@@ -60,6 +60,7 @@ import {
   leerPlantilla,
   permisoDeEscritura,
   PublicadorError,
+  type EstadoEnMeta,
 } from "@/lib/marketing-publicador-server";
 
 export const runtime = "nodejs";
@@ -87,18 +88,20 @@ function fallo(error: unknown) {
 }
 
 /** El renglón tal como lo ve la pantalla (sin datos internos de la subida). */
-function paraPantalla(p: Publicacion, enMeta?: { clave: string; etiqueta: string; motivo: string | null }) {
+function paraPantalla(p: Publicacion, enMeta?: EstadoEnMeta) {
   const total = p.drive_size ?? 0;
   return {
     id: p.id,
     lote: p.lote,
     cuenta: p.account_id,
     campana: { id: p.campaign_id, nombre: p.campaign_name },
-    conjunto: { id: p.adset_id, nombre: p.adset_name, nuevo: p.adset_nuevo },
+    conjunto: { id: p.adset_id, nombre: p.adset_name, nuevo: p.adset_nuevo, origen: p.adset_origen },
     archivo: { id: p.drive_file_id, nombre: p.drive_file_name, tipo: p.tipo },
     anuncio: p.ad_name,
     adId: p.ad_id,
-    estado: p.estado,
+    // Creado en pausa por Kairo pero ya encendido en Meta (desde el Administrador
+    // de anuncios): se muestra activo y no ofrece «Activar».
+    estado: p.estado === "creado" && enMeta?.encendido ? "activo" : p.estado,
     // Avance de la subida del video, de 0 a 1.
     avance: p.estado === "subiendo" && total > 0 ? Math.min(1, (p.avance.desde ?? 0) / total) : null,
     error: p.error,
@@ -116,7 +119,7 @@ function paraPantalla(p: Publicacion, enMeta?: { clave: string; etiqueta: string
 async function conEstadoEnMeta(filas: Publicacion[], store: string) {
   const porCuenta = new Map<string, string[]>();
   for (const f of filas) if (f.ad_id) porCuenta.set(f.account_id, [...(porCuenta.get(f.account_id) ?? []), f.ad_id]);
-  const estados = new Map<string, { clave: string; etiqueta: string; motivo: string | null }>();
+  const estados = new Map<string, EstadoEnMeta>();
   await Promise.all(
     Array.from(porCuenta.entries()).map(async ([cuenta, ids]) => {
       try {
@@ -352,12 +355,14 @@ export async function POST(req: NextRequest) {
       if (!ids.length || ids.length > LOTE_MAX) return marketingReply({ error: `Elige entre 1 y ${LOTE_MAX} anuncios para activar.` }, 400);
       const filas = await leerPublicaciones(storeId, Array.from(new Set(ids)));
       const resultados = [];
+      // Cada conjunto nuevo se enciende una sola vez: Meta deja cambiarlo una vez cada 30 segundos.
+      const encendidos = new Set<string>();
       for (const fila of filas) {
         if (fila.estado !== "creado") {
           resultados.push({ ...paraPantalla(fila), activacion: fila.estado === "activo" ? null : "Solo se activan anuncios ya creados en pausa." });
           continue;
         }
-        const r = await activarPublicacion(fila, { store });
+        const r = await activarPublicacion(fila, { store }, encendidos);
         const guardada = r.ok
           ? await guardarPublicacion(storeId, fila.id, { estado: "activo", activated_by: autor, activated_at: new Date().toISOString(), error: null }, false)
           : fila;
