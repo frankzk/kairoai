@@ -252,13 +252,15 @@ export default function LeadChatPanel({
                   {message.caption && (
                     <p className="mt-0.5 text-[11px] opacity-80">{message.caption}</p>
                   )}
-                  {time && (
+                  {(time || message.autor) && (
                     <p
                       className={`mt-0.5 text-[11px] leading-none opacity-60 ${
                         message.direction === "inbound" ? "" : "text-right"
                       }`}
                     >
-                      {time}
+                      {message.direction === "outbound" && message.autor
+                        ? `${message.autor}${time ? ` · ${time}` : ""}`
+                        : time}
                     </p>
                   )}
                 </div>
