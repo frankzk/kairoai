@@ -28,8 +28,9 @@ import {
   PRESUPUESTO_MS,
   PublicadorError,
   SIN_PERMISO_EN_CREATIVO,
+  volumenDeAnuncios,
 } from "../lib/marketing-publicador-server";
-import type { Publicacion } from "../lib/marketing-publicador";
+import { ESPERA_SIN_DATO_SEG, type Publicacion } from "../lib/marketing-publicador";
 
 const TOKEN = "EAAB-token-secreto";
 const CUENTA = "977543905316404";
@@ -44,7 +45,7 @@ interface Llamada {
   cabeceras: Record<string, string>;
   trozo?: number;
 }
-type Respuesta = { status?: number; json?: unknown; bytes?: Buffer; tipo?: string };
+type Respuesta = { status?: number; json?: unknown; bytes?: Buffer; tipo?: string; cabeceras?: Record<string, string> };
 
 /** Graph de mentira: contesta según método y ruta, y anota cada llamada. */
 function graph(reglas: Array<[RegExp, (l: Llamada) => Respuesta]>) {
@@ -73,7 +74,7 @@ function graph(reglas: Array<[RegExp, (l: Llamada) => Respuesta]>) {
     const r = regla ? regla[1](llamada) : { status: 404, json: { error: { code: 100, message: `sin regla: ${llamada.ruta}` } } };
     return new Response(r.bytes ? new Uint8Array(r.bytes) : JSON.stringify(r.json ?? {}), {
       status: r.status ?? 200,
-      headers: { "content-type": r.tipo ?? "application/json" },
+      headers: { "content-type": r.tipo ?? "application/json", ...(r.cabeceras ?? {}) },
     });
   });
   return { fetcher: fetcher as unknown as typeof fetch, llamadas, rutas: () => llamadas.map((l) => l.ruta) };
@@ -335,6 +336,57 @@ describe("publicar un video", () => {
     expect(r).toEqual({ cambios: { estado: "error", error: "Meta rechazó la solicitud. Texto no admitido: Revisa las opciones de texto." }, seguir: false });
     expect(g.rutas().filter((x) => x === `POST /act_${CUENTA}/ads`)).toHaveLength(0);
     expect(aviso.mock.calls.flat().join(" ")).not.toContain(TOKEN);
+    aviso.mockRestore();
+  });
+
+  it("con el límite de solicitudes no queda en error: espera lo que dice Meta y sigue donde quedó", async () => {
+    // 16/12/2026: «User request limit reached» (código 17) dejaba anuncios en error a mitad del lote.
+    let frenado = false;
+    const g = graph(
+      REGLAS_VIDEO([
+        [
+          /^POST \/act_\d+\/adcreatives$/,
+          () => {
+            if (frenado) return { json: { id: "6660001" } };
+            frenado = true;
+            return {
+              status: 400,
+              json: { error: { code: 17, error_subcode: 2446079, message: "User request limit reached" } },
+              cabeceras: {
+                "x-business-use-case-usage": JSON.stringify({ [CUENTA]: [{ type: "ads_management", call_count: 100, estimated_time_to_regain_access: 3, ads_api_access_tier: "development_access" }] }),
+              },
+            };
+          },
+        ],
+      ]),
+    );
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { ultimo, pasos } = await hastaTerminar(pub(), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(pasos.find((p) => p.esperaSeg)).toEqual({ cambios: {}, seguir: true, esperaSeg: 180 });
+    expect(pasos.some((p) => p.cambios.estado === "error")).toBe(false);
+    expect(ultimo.cambios).toMatchObject({ estado: "creado", ad_id: "7770001" });
+    // El video no se volvió a subir.
+    expect(g.rutas().filter((x) => x === `POST /act_${CUENTA}/advideos`)).toHaveLength(4);
+    expect(aviso.mock.calls.flat().join(" ")).toContain("development_access");
+    aviso.mockRestore();
+  });
+
+  it("si Meta limita sin decir cuánto, espera un rato fijo; el aviso de una lectura dice los minutos cuando Meta los da", async () => {
+    const limite = { status: 400, json: { error: { code: 80004, message: "There have been too many calls to this ad-account." } } };
+    const g = graph(REGLAS_VIDEO([[/^POST \/act_\d+\/adcreatives$/, () => limite]]));
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const r = await avanzarPublicacion(
+      pub({ estado: "procesando", video_id: "5550001", image_hash: "aaaabbbbccccdddd", avance: { consultas: 1 } }),
+      {},
+      async () => undefined,
+      { store: "mireva-cr", env: ENV, fetcher: g.fetcher },
+    );
+    expect(r).toEqual({ cambios: {}, seguir: true, esperaSeg: ESPERA_SIN_DATO_SEG });
+
+    const lectura = graph([[/^GET \/act_\d+\/campaigns$/, () => ({ ...limite, cabeceras: { "x-ad-account-usage": JSON.stringify({ acc_id_util_pct: 100, reset_time_duration: 290 }) } })]]);
+    const fallo = await campanasDestino(CUENTA, { store: "mireva-cr", env: ENV, fetcher: lectura.fetcher }).catch((e) => e);
+    expect(fallo).toBeInstanceOf(PublicadorError);
+    expect(fallo).toMatchObject({ fallo: "limite", esperaSeg: 290, texto: "Meta está limitando las solicitudes de esta cuenta. Vuelve a intentarlo en 5 minutos." });
     aviso.mockRestore();
   });
 
@@ -679,6 +731,35 @@ describe("conjunto nuevo, destino y activación", () => {
     const estados = await estadosEnMeta(CUENTA, ["1"], { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
     expect(estados.get("1")).toEqual({ clave: "activo", etiqueta: "Activo", motivo: null, encendido: true });
     expect(g.llamadas).toHaveLength(2);
+  });
+});
+
+describe("anuncios activos por página", () => {
+  it("lee cuántos tiene cada página que usa la cuenta y su tope", async () => {
+    const g = graph([
+      [
+        /^GET \/act_\d+\/ads_volume$/,
+        () => ({ json: { data: [{ actor_id: "876784432194385", actor_name: "Mireva Honduras", ads_running_or_in_review_count: 212, limit_on_ads_running_or_in_review: 250 }] } }),
+      ],
+    ]);
+    expect(await volumenDeAnuncios(CUENTA, { store: "mireva-cr", env: ENV, fetcher: g.fetcher })).toEqual([{ id: "876784432194385", nombre: "Mireva Honduras", activos: 212, limite: 250 }]);
+    expect(g.llamadas[0].params).toMatchObject({ show_breakdown_by_actor: "true" });
+  });
+
+  it("si Meta no acepta los campos pedidos, lee con los que da por omisión", async () => {
+    const g = graph([
+      [
+        /^GET \/act_\d+\/ads_volume$/,
+        (l) =>
+          l.params.fields
+            ? { status: 400, json: { error: { code: 100, message: "Tried accessing nonexisting field" } } }
+            : { json: { data: [{ actor_id: "876784432194385", ads_running_or_in_review_count: 40 }] } },
+      ],
+    ]);
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(await volumenDeAnuncios(CUENTA, { store: "mireva-cr", env: ENV, fetcher: g.fetcher })).toEqual([{ id: "876784432194385", nombre: "Página 876784432194385", activos: 40, limite: null }]);
+    expect(g.llamadas).toHaveLength(2);
+    aviso.mockRestore();
   });
 });
 

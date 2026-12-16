@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
     avanzarPublicacion: vi.fn(),
     activarPublicacion: vi.fn(),
     estadosEnMeta: vi.fn(),
+    volumenDeAnuncios: vi.fn(),
   },
   drive: { leerCreativo: vi.fn(), driveConfigurado: vi.fn(), listarCreativos: vi.fn() },
 }));
@@ -305,6 +306,14 @@ describe("avanzar, reintentar y activar", () => {
     expect(json).toMatchObject({ seguir: false, publicacion: { estado: "creado", adId: "7770001" } });
   });
 
+  it("si Meta limita las solicitudes, el paso no deja error y dice cuántos segundos esperar", async () => {
+    mocks.db.tomarPublicacion.mockResolvedValue(fila({ estado: "subiendo" }));
+    mocks.meta.avanzarPublicacion.mockResolvedValue({ cambios: {}, seguir: true, esperaSeg: 180 });
+    const json = await (await POST(post({ accion: "paso", id: 7 }))).json();
+    expect(mocks.db.guardarPublicacion).toHaveBeenLastCalledWith(1, 7, {});
+    expect(json).toMatchObject({ seguir: true, espera: 180, publicacion: { id: 7, error: null } });
+  });
+
   it("un anuncio ya creado no se vuelve a publicar", async () => {
     mocks.db.tomarPublicacion.mockResolvedValue(fila({ estado: "creado", ad_id: "7770001" }));
     await POST(post({ accion: "paso", id: 7 }));
@@ -333,6 +342,19 @@ describe("avanzar, reintentar y activar", () => {
     expect(mocks.meta.activarPublicacion).toHaveBeenCalledTimes(1);
     expect(mocks.db.guardarPublicacion).toHaveBeenCalledWith(1, 7, expect.objectContaining({ estado: "activo", activated_by: "5:Persona A" }), false);
     expect(json.publicaciones.map((p: { id: number; activacion: string | null }) => [p.id, p.activacion])).toEqual([[7, null], [8, "Solo se activan anuncios ya creados en pausa."]]);
+  });
+
+  it("antes de activar, da los anuncios activos de cada página de la cuenta; con el límite, dice cuánto esperar", async () => {
+    mocks.meta.volumenDeAnuncios.mockResolvedValue([{ id: "876784432194385", nombre: "Mireva Honduras", activos: 212, limite: 250 }]);
+    const json = await (await GET(get("&ver=volumen&cuenta=977543905316404"))).json();
+    expect(json.paginas).toEqual([{ id: "876784432194385", nombre: "Mireva Honduras", activos: 212, limite: 250 }]);
+    expect(mocks.meta.volumenDeAnuncios).toHaveBeenCalledWith("977543905316404", { store: "mireva-cr" });
+
+    const { PublicadorError } = await vi.importActual<typeof import("../lib/marketing-publicador-server")>("../lib/marketing-publicador-server");
+    mocks.meta.volumenDeAnuncios.mockRejectedValue(new PublicadorError("limite", "Meta está limitando… Vuelve a intentarlo en 3 minutos.", 429, 180));
+    const res = await GET(get("&ver=volumen&cuenta=977543905316404"));
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ fallo: "limite", espera: 180 });
   });
 
   it("el conjunto nuevo se enciende una sola vez aunque se activen varios de sus anuncios", async () => {

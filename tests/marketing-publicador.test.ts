@@ -9,8 +9,11 @@ import { describe, expect, it } from "vitest";
 import {
   ANUNCIOS_POR_CONJUNTO,
   anuncioNuevo,
+  avisoDeVolumen,
   cabenEnConjunto,
   creativoNuevo,
+  duracionEnTexto,
+  esperaDeMeta,
   estadoEnMeta,
   falloDeMeta,
   formasDeMejoras,
@@ -19,8 +22,10 @@ import {
   motivoDeRechazo,
   nombreDeAnuncio,
   plantillaDeAnuncio,
+  textoDeLimite,
   validarPedido,
   validarTextos,
+  volumenDePaginas,
   type PlantillaCreativo,
 } from "../lib/marketing-publicador";
 
@@ -391,5 +396,64 @@ describe("lo publicado desde la pantalla, en la cuadrícula", () => {
     const carpeta = [archivo("x")];
     expect(marcarPublicados(carpeta, [anuncio("a", "creado"), anuncio("x", "error"), anuncio("x", "creado", "no es fecha")])[0]).toBe(carpeta[0]);
     expect(marcarPublicados(carpeta, [anuncio("x", "error")])).toBe(carpeta);
+  });
+});
+
+describe("límite de solicitudes de Meta", () => {
+  it("toma la espera más larga de las cabeceras de uso y el nivel de acceso de la app", () => {
+    const negocio = JSON.stringify({
+      "1482039352526278": [
+        { type: "ads_management", call_count: 100, estimated_time_to_regain_access: 4, ads_api_access_tier: "development_access" },
+        { type: "ads_insights", call_count: 3, estimated_time_to_regain_access: 0 },
+      ],
+    });
+    expect(esperaDeMeta({ negocio })).toEqual({ segundos: 240, acceso: "development_access" });
+    expect(esperaDeMeta({ negocio, cuenta: JSON.stringify({ reset_time_duration: 300, ads_api_access_tier: "standard_access" }) })).toEqual({ segundos: 300, acceso: "development_access" });
+    expect(esperaDeMeta({ cuenta: JSON.stringify({ acc_id_util_pct: 12, reset_time_duration: 0 }) })).toEqual({ segundos: null, acceso: null });
+    expect(esperaDeMeta({ negocio: "no es json", cuenta: null })).toEqual({ segundos: null, acceso: null });
+  });
+
+  it("dice la espera en palabras", () => {
+    expect(duracionEnTexto(30)).toBe("medio minuto");
+    expect(duracionEnTexto(61)).toBe("2 minutos");
+    expect(duracionEnTexto(60)).toBe("1 minuto");
+    expect(duracionEnTexto(3600)).toBe("1 hora");
+    expect(duracionEnTexto(3700)).toBe("1 hora y 2 minutos");
+    expect(textoDeLimite(180)).toBe("Meta está limitando las solicitudes de esta cuenta. Vuelve a intentarlo en 3 minutos.");
+    expect(textoDeLimite(null)).toBe(falloDeMeta({ http: 400, code: 17 }).texto);
+  });
+});
+
+describe("anuncios activos por página", () => {
+  const pagina = { id: "876784432194385", nombre: "Mireva Honduras", activos: 212, limite: 250 };
+
+  it("lee una fila por página y descarta las que no se entienden", () => {
+    expect(
+      volumenDePaginas([
+        { actor_id: "876784432194385", actor_name: "Mireva Honduras", ads_running_or_in_review_count: 212, limit_on_ads_running_or_in_review: 250 },
+        { actor_id: "876784432194385", actor_name: "Repetida", ads_running_or_in_review_count: 1 },
+        { actor_name: "Sin id", ads_running_or_in_review_count: 3 },
+        { actor_id: 555, ads_running_or_in_review_count: 7, limit_on_ads_running_or_in_review: 0 },
+      ]),
+    ).toEqual([pagina, { id: "555", nombre: "Página 555", activos: 7, limite: null }]);
+  });
+
+  it("dice cuántos quedarían y avisa al acercarse o pasar el tope", () => {
+    expect(avisoDeVolumen([pagina], 4)).toEqual({
+      nivel: "ok",
+      lineas: ["«Mireva Honduras» tiene 212 de 250 anuncios activos o en revisión; con estos 4 quedarían 216."],
+      consejo: null,
+    });
+    expect(avisoDeVolumen([{ ...pagina, activos: 223 }], 2)?.nivel).toBe("cerca");
+    const pasa = avisoDeVolumen([{ ...pagina, activos: 248 }], 4);
+    expect(pasa?.nivel).toBe("pasa");
+    expect(pasa?.consejo).toMatch(/no se activarían todos/);
+    expect(avisoDeVolumen([{ ...pagina, limite: null }], 1)?.lineas).toEqual(["«Mireva Honduras» tiene 212 anuncios activos o en revisión; con este quedarían 213."]);
+    expect(avisoDeVolumen([], 3)).toBeNull();
+  });
+
+  it("con varias páginas en la cuenta, el conteo vale si los anuncios son de esa página", () => {
+    const r = avisoDeVolumen([pagina, { id: "2", nombre: "Otra", activos: 10, limite: 250 }], 3);
+    expect(r?.lineas[1]).toBe("«Otra» tiene 10 de 250 anuncios activos o en revisión; con estos 3, si son de esta página, quedarían 13.");
   });
 });

@@ -10,11 +10,14 @@
 //                                                   (o &conjunto=, los de un solo conjunto).
 //   GET ?store=…&ver=lote&lote=<uuid>             → los anuncios de un lote, con su estado en Meta.
 //   GET ?store=…&ver=recientes                    → lo último publicado en la tienda.
+//   GET ?store=…&ver=volumen&cuenta=              → anuncios activos o en revisión por página, contra su tope.
 //
 //   POST { accion: "lote", cuenta, destino, plantillaAd, archivos, textos? }
 //        Vuelve a leer Drive y Meta, crea el conjunto nuevo si se pidió (en
 //        pausa) y anota un renglón por anuncio. Todavía no sube nada.
 //   POST { accion: "paso", id, simple? }     Avanza UN anuncio (subir, esperar, crear en pausa).
+//        Con el límite de solicitudes de Meta no marca error: responde
+//        `espera` (segundos) y la pantalla pausa la cola y sigue sola.
 //   POST { accion: "reintentar", id }        Devuelve a "pendiente" un anuncio con error.
 //   POST { accion: "cancelar", id }          Descarta un anuncio que aún no se creó en Meta.
 //   POST { accion: "activar", ids: [] }      Activa anuncios ya creados (y su conjunto nuevo).
@@ -60,6 +63,7 @@ import {
   leerPlantilla,
   permisoDeEscritura,
   PublicadorError,
+  volumenDeAnuncios,
   type EstadoEnMeta,
 } from "@/lib/marketing-publicador-server";
 
@@ -80,7 +84,8 @@ const idRenglon = (valor: unknown): number | null => {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function fallo(error: unknown) {
-  if (error instanceof PublicadorError) return marketingReply({ error: error.texto, fallo: error.fallo }, error.status);
+  if (error instanceof PublicadorError)
+    return marketingReply({ error: error.texto, fallo: error.fallo, ...(error.esperaSeg ? { espera: error.esperaSeg } : {}) }, error.status);
   if (error instanceof DriveError) return marketingReply({ error: textoDeFalloDrive(error), fallo: error.fallo }, 409);
   if (error instanceof PublicadorSinTabla) return marketingReply({ error: error.message, fallo: "tabla" }, 503);
   console.warn("[publicador]", error instanceof Error ? error.message : error);
@@ -164,6 +169,8 @@ export async function GET(req: NextRequest) {
     }
     if (!cuenta) return marketingReply({ error: "Falta la cuenta publicitaria." }, 400);
     if (ver === "campanas") return marketingReply({ campanas: await campanasDestino(cuenta, { store }) });
+    // Antes de activar: anuncios activos o en revisión de cada página contra su tope en Meta.
+    if (ver === "volumen") return marketingReply({ paginas: await volumenDeAnuncios(cuenta, { store }) });
     if (ver === "conjuntos") {
       const campana = idMeta(params.get("campana"));
       if (!campana) return marketingReply({ error: "Falta la campaña." }, 400);
@@ -346,7 +353,8 @@ export async function POST(req: NextRequest) {
         { store },
       );
       const guardada = await guardarPublicacion(storeId, id, resultado.cambios);
-      return marketingReply({ publicacion: paraPantalla(guardada), seguir: resultado.seguir });
+      // `espera`: Meta limitó las solicitudes; la pantalla pausa la cola esos segundos y sigue sola.
+      return marketingReply({ publicacion: paraPantalla(guardada), seguir: resultado.seguir, ...(resultado.esperaSeg ? { espera: resultado.esperaSeg } : {}) });
     }
 
     /* --------------------------------------------------------- activar */

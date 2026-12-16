@@ -572,6 +572,110 @@ export function falloDeMeta(error: {
   return { fallo, texto: detalle ? `Meta rechazó la solicitud. ${detalle}` : TEXTO_FALLO.rechazado };
 }
 
+/* --------------------------------------------------- Límites de Meta */
+
+/** Sin dato de Meta, cuánto se espera antes de volver a intentar. */
+export const ESPERA_SIN_DATO_SEG = 120;
+
+const json = (valor: string | null | undefined): unknown => {
+  if (!valor) return null;
+  try {
+    return JSON.parse(valor);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Cuánto pide Meta esperar, según las cabeceras de uso de su respuesta:
+ * `x-business-use-case-usage` (`estimated_time_to_regain_access`, en minutos)
+ * y `x-ad-account-usage` (`reset_time_duration`, en segundos). Devuelve
+ * también el nivel de acceso de la app de Meta (`ads_api_access_tier`): con
+ * acceso de desarrollo el cupo es mucho más bajo.
+ */
+export function esperaDeMeta(cabeceras: { negocio?: string | null; cuenta?: string | null }): { segundos: number | null; acceso: string | null } {
+  let segundos = 0;
+  let acceso: string | null = null;
+  for (const usos of Object.values(objeto(json(cabeceras.negocio)))) {
+    for (const uso of Array.isArray(usos) ? usos : []) {
+      const minutos = Number(objeto(uso).estimated_time_to_regain_access);
+      if (Number.isFinite(minutos) && minutos > 0) segundos = Math.max(segundos, minutos * 60);
+      acceso ??= texto(objeto(uso).ads_api_access_tier) || null;
+    }
+  }
+  const cuenta = objeto(json(cabeceras.cuenta));
+  const reinicio = Number(cuenta.reset_time_duration);
+  if (Number.isFinite(reinicio) && reinicio > 0) segundos = Math.max(segundos, reinicio);
+  acceso ??= texto(cuenta.ads_api_access_tier) || null;
+  return { segundos: segundos > 0 ? Math.min(Math.ceil(segundos), 24 * 3600) : null, acceso };
+}
+
+/** «medio minuto», «3 minutos», «1 hora y 5 minutos». */
+export function duracionEnTexto(segundos: number): string {
+  if (segundos <= 45) return "medio minuto";
+  const minutos = Math.ceil(segundos / 60);
+  const enMinutos = (n: number) => (n === 1 ? "1 minuto" : `${n} minutos`);
+  if (minutos < 60) return enMinutos(minutos);
+  const horas = Math.floor(minutos / 60);
+  const resto = minutos % 60;
+  return `${horas === 1 ? "1 hora" : `${horas} horas`}${resto ? ` y ${enMinutos(resto)}` : ""}`;
+}
+
+/** El aviso del límite de solicitudes: con el tiempo que dio Meta, si lo dio. */
+export const textoDeLimite = (segundos: number | null): string =>
+  segundos ? `Meta está limitando las solicitudes de esta cuenta. Vuelve a intentarlo en ${duracionEnTexto(segundos)}.` : TEXTO_FALLO.limite;
+
+/** Anuncios activos o en revisión de una página, contra el tope que le pone Meta. */
+export interface VolumenPagina {
+  id: string;
+  nombre: string;
+  activos: number;
+  limite: number | null;
+}
+
+/** Las filas de `GET /act_X/ads_volume?show_breakdown_by_actor=true`, una por página. */
+export function volumenDePaginas(filas: unknown[]): VolumenPagina[] {
+  const salida: VolumenPagina[] = [];
+  for (const fila of filas) {
+    const f = objeto(fila);
+    const id = texto(f.actor_id) || String(f.actor_id ?? "");
+    const activos = Number(f.ads_running_or_in_review_count);
+    if (!/^\d+$/.test(id) || !Number.isFinite(activos) || salida.some((p) => p.id === id)) continue;
+    const limite = Number(f.limit_on_ads_running_or_in_review);
+    salida.push({ id, nombre: texto(f.actor_name) || `Página ${id}`, activos, limite: Number.isFinite(limite) && limite > 0 ? limite : null });
+  }
+  return salida;
+}
+
+/** Desde qué parte del tope se avisa que falta poco. */
+const CERCA_DEL_TOPE = 0.9;
+
+/**
+ * Lo que se dice antes de activar `nuevos` anuncios: cuántos tiene cada página
+ * y si con estos se acerca al tope de Meta o lo pasa. Los anuncios en pausa no
+ * cuentan; al activarlos, sí. Kairo no sabe de qué página es cada anuncio: con
+ * varias páginas en la cuenta, el aviso vale para la página de esos anuncios.
+ */
+export function avisoDeVolumen(paginas: VolumenPagina[], nuevos: number): { nivel: "ok" | "cerca" | "pasa"; lineas: string[]; consejo: string | null } | null {
+  if (!paginas.length) return null;
+  const varias = paginas.length > 1;
+  const pasa = paginas.some((p) => p.limite != null && p.activos + nuevos > p.limite);
+  const cerca = paginas.some((p) => p.limite != null && p.activos + nuevos >= p.limite * CERCA_DEL_TOPE);
+  const nivel = pasa ? "pasa" : cerca ? "cerca" : "ok";
+  const lineas = paginas.map((p) => {
+    const tope = p.limite != null ? ` de ${p.limite}` : "";
+    const con = nuevos ? `; con ${nuevos === 1 ? "este" : `estos ${nuevos}`}${varias ? ", si son de esta página," : ""} quedarían ${p.activos + nuevos}` : "";
+    return `«${p.nombre}» tiene ${p.activos}${tope} anuncios activos o en revisión${con}.`;
+  });
+  const consejo =
+    nivel === "pasa"
+      ? "Pasarías el tope de Meta y no se activarían todos. Apaga primero los anuncios que no funcionan para dejar lugar."
+      : nivel === "cerca"
+        ? "Te acercas al tope de Meta: apaga los anuncios que no funcionan para dejar lugar."
+        : null;
+  return { nivel, lineas, consejo };
+}
+
 /** Los parámetros de `POST /act_X/ads` del anuncio nuevo: siempre EN PAUSA. */
 export function anuncioNuevo(
   plantilla: Pick<PlantillaCreativo, "dominioConversion">,
