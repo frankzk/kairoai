@@ -72,3 +72,34 @@ describe("la lista de leads de la asesora", () => {
     expect(horaDeGestion(null, "America/Costa_Rica", false)).toBe("—");
   });
 });
+
+describe("el número de Pedidos en la tabla y su lista", () => {
+  it("es un botón con aria-label cuando hay pedidos y se puede abrir la lista", () => {
+    const html = renderToStaticMarkup(createElement(ProductivityTable, {
+      rows: [fila({}), fila({ user_id: 6, name: "Bea", staff_id: 25, vendedora_id: 25, pedidos: 0 })],
+      totals: { gestiones: 60, leads: 50, pedidos: 2 }, now: 0, loading: false, stale: false, onVerPedidos: () => {},
+    }));
+    expect(html).toContain('aria-label="Ver los 2 pedidos que creó Ana"');
+    expect(html.match(/<button/g)).toHaveLength(1); // Bea no tiene pedidos
+  });
+
+  it("la lista muestra cada número de pedido y compara contra los pedidos, no contra los clientes", () => {
+    const data: RespuestaLeadsDeAsesora = {
+      total: 1, gestiones: 2, incompleto: false, max_leads: 500,
+      leads: [
+        { lead_id: 7, gestiones: 2, pedidos: 2, primera: "2026-11-28T15:05:00.000Z", ultima: "2026-11-28T17:40:00.000Z", tipos: { sale: 2 }, ordenes: ["IC-222", "IC-111"],
+          lead: { id: 7, store_id: 1, phone: "50661234567", name: "Persona A", status: "pedido_generado", labels: [], has_order: true } },
+      ],
+    };
+    const html = renderToStaticMarkup(createElement(ListaLeadsDeAsesora, {
+      data, esperado: 2, modo: "pedidos", timeZone: "America/Costa_Rica", conDia: false, abriendo: null, onOpen: () => {},
+    }));
+    expect(html).toContain("Pedido IC-222");
+    expect(html).toContain("Pedido IC-111");
+    expect(html).not.toContain("La tabla decía");
+    const distinto = renderToStaticMarkup(createElement(ListaLeadsDeAsesora, {
+      data, esperado: 3, modo: "pedidos", timeZone: "America/Costa_Rica", conDia: false, abriendo: null, onOpen: () => {},
+    }));
+    expect(distinto).toContain("La tabla decía 3 y ahora hay 2");
+  });
+});

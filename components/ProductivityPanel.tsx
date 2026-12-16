@@ -35,7 +35,7 @@ export default function ProductivityPanel({ store, asignados = null, onOpenLead,
   // El periodo EXACTO de las metricas en pantalla: la lista de una asesora se
   // pide con el mismo [from, to) para que tenga tantos leads como el numero.
   const [bounds, setBounds] = useState<{ from: string; to: string; label: string } | null>(null);
-  const [detalle, setDetalle] = useState<{ staffId: number; nombre: string; leads: number; from: string; to: string; label: string } | null>(null);
+  const [detalle, setDetalle] = useState<{ staffId: number; nombre: string; leads: number; modo: "leads" | "pedidos"; from: string; to: string; label: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(0);
@@ -160,15 +160,20 @@ export default function ProductivityPanel({ store, asignados = null, onOpenLead,
         <ProductivityTable rows={rows} totals={totals} now={now} loading={loading} stale={stale} asignados={asignados} recibidos={recibidos}
           onVerLeads={bounds ? (row) => {
             if (row.vendedora_id == null || !row.leads) return;
-            setDetalle({ staffId: row.vendedora_id, nombre: row.name, leads: row.leads, from: bounds.from, to: bounds.to, label: bounds.label });
+            setDetalle({ staffId: row.vendedora_id, nombre: row.name, leads: row.leads, modo: "leads", from: bounds.from, to: bounds.to, label: bounds.label });
+          } : undefined}
+          onVerPedidos={bounds ? (row) => {
+            if (row.vendedora_id == null || !row.pedidos) return;
+            setDetalle({ staffId: row.vendedora_id, nombre: row.name, leads: row.pedidos, modo: "pedidos", from: bounds.from, to: bounds.to, label: bounds.label });
           } : undefined} />
         {detalle ? (
           <ProductivityLeadsModal
-            key={`${detalle.staffId}:${detalle.from}:${detalle.to}`}
+            key={`${detalle.modo}:${detalle.staffId}:${detalle.from}:${detalle.to}`}
             store={store}
             staffId={detalle.staffId}
             nombre={detalle.nombre}
             esperado={detalle.leads}
+            modo={detalle.modo}
             fromIso={detalle.from}
             toIso={detalle.to}
             periodoLabel={detalle.label}

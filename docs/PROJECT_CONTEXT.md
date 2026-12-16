@@ -2102,4 +2102,11 @@ En Kairo cada mensaje saliente del chat ahora dice quién lo envió (`lib/chat-a
 - **IA**: lo mandó el bot de iComfly (`sender_type` bot).
 - **Desde iComfly**: un humano lo mandó desde iComfly, no desde Kairo.
 
-Si la consulta de autores falla, el chat se muestra igual, sin autores. Para que iComfly muestre a la asesora haría falta que Kairo envíe con el usuario de iComfly de cada una (sus credenciales en Kairo): no está hecho, es una decisión del dueño.
+Si la consulta de autores falla, el chat se muestra igual, sin autores. Para que iComfly muestre a la asesora haría falta que Kairo envíe con el usuario de iComfly de cada una: se armó y se quitó el 16/12/2026, porque el dueño decidió que basta con verlo en Kairo.
+
+## Productividad de Leads: los clientes detrás de «Pedidos» (16/12/2026)
+
+El número de la columna **Pedidos** de Productividad se puede apretar, igual que el de **Leads**: abre la lista de los clientes a los que esa asesora les creó un pedido en el período, con el número de cada pedido (por ejemplo «Pedido IC-1234567») y la ficha para abrirlos.
+- Misma ruta que la lista de Leads, con `?solo=pedidos` (`GET /api/leads/productivity/leads`); mismos permisos: supervisión ve a cualquiera, la asesora solo lo suyo.
+- Solo lee las gestiones de pedido (`lead_calls.kind = 'sale'`) con su nota, de donde sale el número (`numeroDePedido`, nota «Pedido <número> creado desde el tablero de Leads»; en el último mes todas tienen esa forma).
+- La lista cuenta pedidos, no clientes: un cliente con dos pedidos suma dos, y la ventana dice «2 pedidos en 1 cliente». Si el número cambió desde que se cargó la tabla, lo avisa.
