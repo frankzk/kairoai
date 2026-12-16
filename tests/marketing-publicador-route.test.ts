@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     permisoDeEscritura: vi.fn(),
     campanasDestino: vi.fn(),
     conjuntosDestino: vi.fn(),
+    anunciosDeCampana: vi.fn(),
     anunciosDeConjunto: vi.fn(),
     leerPlantilla: vi.fn(),
     leerDestino: vi.fn(),
@@ -157,6 +158,24 @@ describe("leer la carpeta", () => {
 
     await pedir("&tipo=todos&orden=otro");
     expect(mocks.drive.listarCreativos).toHaveBeenLastCalledWith(ARCHIVO, undefined, { palabras: [], tipo: null, orden: "nombre" });
+  });
+});
+
+describe("elegir la plantilla", () => {
+  it("lee los anuncios de toda la campaña; sin campaña, los de un conjunto; sin ninguno, nada", async () => {
+    mocks.meta.anunciosDeCampana.mockResolvedValue([{ id: "1", conjuntoId: "223" }]);
+    mocks.meta.anunciosDeConjunto.mockResolvedValue([{ id: "2", conjuntoId: "222" }]);
+
+    const deCampana = await GET(get("&ver=anuncios&cuenta=977543905316404&campana=111&conjunto=222"));
+    expect(await deCampana.json()).toEqual({ anuncios: [{ id: "1", conjuntoId: "223" }] });
+    expect(mocks.meta.anunciosDeCampana).toHaveBeenCalledWith("977543905316404", "111", { store: "mireva-cr" });
+    expect(mocks.meta.anunciosDeConjunto).not.toHaveBeenCalled();
+
+    const deConjunto = await GET(get("&ver=anuncios&cuenta=977543905316404&conjunto=222"));
+    expect(await deConjunto.json()).toEqual({ anuncios: [{ id: "2", conjuntoId: "222" }] });
+
+    expect((await GET(get("&ver=anuncios&cuenta=977543905316404&campana=no-es-id"))).status).toBe(400);
+    expect(mocks.meta.anunciosDeCampana).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -6,7 +6,8 @@
 //   GET ?store=…                                  → estado: Drive, Meta, cuentas, tabla.
 //   GET ?store=…&ver=campanas&cuenta=             → campañas activas o en pausa.
 //   GET ?store=…&ver=conjuntos&cuenta=&campana=   → conjuntos de la campaña.
-//   GET ?store=…&ver=anuncios&cuenta=&conjunto=   → anuncios del conjunto como plantillas.
+//   GET ?store=…&ver=anuncios&cuenta=&campana=    → anuncios de la campaña como plantillas
+//                                                   (o &conjunto=, los de un solo conjunto).
 //   GET ?store=…&ver=lote&lote=<uuid>             → los anuncios de un lote, con su estado en Meta.
 //   GET ?store=…&ver=recientes                    → lo último publicado en la tienda.
 //
@@ -47,6 +48,7 @@ import {
 } from "@/lib/marketing-publicador";
 import {
   activarPublicacion,
+  anunciosDeCampana,
   anunciosDeConjunto,
   avanzarPublicacion,
   campanasDestino,
@@ -165,8 +167,11 @@ export async function GET(req: NextRequest) {
       return marketingReply({ conjuntos: await conjuntosDestino(cuenta, campana, { store }) });
     }
     if (ver === "anuncios") {
+      // Toda la campaña (la plantilla puede ser de otro conjunto) o un solo conjunto.
+      const campana = idMeta(params.get("campana"));
+      if (campana) return marketingReply({ anuncios: await anunciosDeCampana(cuenta, campana, { store }) });
       const conjunto = idMeta(params.get("conjunto"));
-      if (!conjunto) return marketingReply({ error: "Falta el conjunto." }, 400);
+      if (!conjunto) return marketingReply({ error: "Falta la campaña o el conjunto." }, 400);
       return marketingReply({ anuncios: await anunciosDeConjunto(cuenta, conjunto, { store }) });
     }
     return marketingReply({ error: "Consulta no reconocida." }, 400);

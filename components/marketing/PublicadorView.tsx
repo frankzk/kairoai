@@ -79,6 +79,7 @@ interface Anuncio {
   id: string;
   nombre: string;
   estado: string;
+  conjuntoId: string;
   plantilla: Plantilla | null;
   motivo: string | null;
   identidad: Identidad | null;
@@ -500,22 +501,57 @@ export function PublicadorView() {
       vivo = false;
     };
   }, [api, cuenta, campana]);
+  // Los anuncios de toda la campaña: el conjunto elegido puede estar vacío (uno
+  // recién creado) y los textos se copian igual de un anuncio de otro conjunto.
   useEffect(() => {
     setAnuncios(null);
-    setPlantillaId("");
-    if (!cuenta || !conjunto) return;
+    if (!cuenta || !campana) return;
     let vivo = true;
-    api<{ anuncios: Anuncio[] }>(`?ver=anuncios&cuenta=${cuenta}&conjunto=${conjunto}`).then((r) => {
+    api<{ anuncios: Anuncio[] }>(`?ver=anuncios&cuenta=${cuenta}&campana=${campana}`).then((r) => {
       if (!vivo) return;
-      if (r.ok) {
-        setAnuncios(r.datos.anuncios);
-        setPlantillaId(r.datos.anuncios.find((a) => a.plantilla)?.id ?? "");
-      } else setDestinoError(r.error);
+      if (r.ok) setAnuncios(r.datos.anuncios);
+      else setDestinoError(r.error);
     });
     return () => {
       vivo = false;
     };
-  }, [api, cuenta, conjunto]);
+  }, [api, cuenta, campana]);
+  // De entrada, el primer anuncio que sirve del conjunto elegido (los activos primero).
+  // Si el conjunto no tiene ninguno, no se elige solo uno de otro conjunto.
+  const plantillaSugerida = useMemo(() => (anuncios ?? []).find((a) => a.plantilla && a.conjuntoId === conjunto)?.id ?? "", [anuncios, conjunto]);
+  useEffect(() => setPlantillaId(plantillaSugerida), [plantillaSugerida]);
+  const opcionesDePlantilla = useMemo(() => {
+    const propio = modo === "conjunto" ? "Este conjunto" : "El conjunto que copias";
+    const nombres = new Map((conjuntos ?? []).map((c) => [c.id, c.nombre]));
+    const grupoDe = (a: Anuncio) => (a.conjuntoId === conjunto ? propio : (nombres.get(a.conjuntoId) ?? "Otro conjunto"));
+    const usables = (anuncios ?? []).filter((a) => a.plantilla);
+    const conActivos = new Set(usables.filter((a) => a.estado === "ACTIVE").map((a) => a.conjuntoId));
+    // El conjunto elegido arriba; después los que tienen anuncios activos, de la A a la Z.
+    // Dentro de cada uno queda el orden del servidor: activos primero.
+    return [...usables]
+      .sort(
+        (a, b) =>
+          Number(b.conjuntoId === conjunto) - Number(a.conjuntoId === conjunto) ||
+          Number(conActivos.has(b.conjuntoId)) - Number(conActivos.has(a.conjuntoId)) ||
+          grupoDe(a).localeCompare(grupoDe(b), "es"),
+      )
+      .map((a) => ({ id: a.id, nombre: a.nombre, detalle: a.estado !== "ACTIVE" ? "en pausa" : null, grupo: grupoDe(a) }));
+  }, [anuncios, conjuntos, conjunto, modo]);
+  const noSirvenDelConjunto = useMemo(() => (anuncios ?? []).filter((a) => !a.plantilla && a.conjuntoId === conjunto), [anuncios, conjunto]);
+  /**
+   * Una plantilla de otro conjunto puede llevar a otro destino: un anuncio a
+   * WhatsApp en un conjunto de sitio web (o al revés) Meta lo puede rechazar.
+   * Solo se avisa cuando el conjunto dice claramente a dónde lleva.
+   */
+  const otroDestino = useMemo(() => {
+    const elegido = (anuncios ?? []).find((a) => a.id === plantillaId);
+    const destino = (conjuntos ?? []).find((c) => c.id === conjunto)?.destino.toUpperCase();
+    if (!elegido?.plantilla || elegido.conjuntoId === conjunto || (destino !== "WHATSAPP" && destino !== "WEBSITE")) return null;
+    const delConjunto = destino === "WHATSAPP" ? "whatsapp" : "web";
+    if (elegido.plantilla.destino === delConjunto) return null;
+    const a = (d: string) => (d === "whatsapp" ? "WhatsApp" : d === "web" ? "un sitio web" : "otro destino");
+    return `Este anuncio lleva a ${a(elegido.plantilla.destino)} y el conjunto lleva a ${a(delConjunto)}: Meta puede rechazar los anuncios. Mejor elige uno que lleve al mismo destino.`;
+  }, [anuncios, conjuntos, conjunto, plantillaId]);
   const plantilla = useMemo(() => (anuncios ?? []).find((a) => a.id === plantillaId)?.plantilla ?? null, [anuncios, plantillaId]);
   const identidad = useMemo(() => (anuncios ?? []).find((a) => a.id === plantillaId)?.identidad ?? null, [anuncios, plantillaId]);
   /**
@@ -525,7 +561,7 @@ export function PublicadorView() {
   const [revisando, setRevisando] = useState(false);
   const revisarDeNuevo = async () => {
     setRevisando(true);
-    const r = await api<{ anuncios: Anuncio[] }>(`?ver=anuncios&cuenta=${cuenta}&conjunto=${conjunto}`);
+    const r = await api<{ anuncios: Anuncio[] }>(`?ver=anuncios&cuenta=${cuenta}&campana=${campana}`);
     setRevisando(false);
     if (!r.ok) return setDestinoError(r.error);
     const nuevas = new Map(r.datos.anuncios.map((a) => [a.id, a.identidad]));
@@ -1062,19 +1098,39 @@ export function PublicadorView() {
           <h3>
             <span className={s.num}>3</span> Textos y botón
           </h3>
-          <label className={s.etiqueta}>
-            Copiar de este anuncio
-            <select className={s.campo} value={plantillaId} onChange={(e) => setPlantillaId(e.target.value)} disabled={!anuncios}>
-              <option value="">{anuncios ? (anuncios.some((a) => a.plantilla) ? "Elige un anuncio" : "Ningún anuncio de este conjunto sirve de plantilla") : "Cargando…"}</option>
-              {(anuncios ?? []).map((a) => (
-                <option key={a.id} value={a.id} disabled={!a.plantilla}>
-                  {a.nombre}
-                  {a.estado !== "ACTIVE" ? " (en pausa)" : ""}
-                  {a.plantilla ? "" : " · no sirve de plantilla"}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Buscador
+            etiqueta="Copiar de este anuncio"
+            opciones={opcionesDePlantilla}
+            valor={plantillaId}
+            onChange={setPlantillaId}
+            disabled={!anuncios || !opcionesDePlantilla.length}
+            placeholder={
+              !anuncios
+                ? "Cargando…"
+                : !opcionesDePlantilla.length
+                  ? "Ningún anuncio de esta campaña sirve de plantilla"
+                  : opcionesDePlantilla[0].grupo === (modo === "conjunto" ? "Este conjunto" : "El conjunto que copias")
+                    ? "Elige o escribe para buscar"
+                    : noSirvenDelConjunto.length
+                      ? "Ninguno de este conjunto sirve: elige uno de otro conjunto"
+                      : "Este conjunto no tiene anuncios: elige uno de otro conjunto"
+            }
+          />
+          {anuncios && noSirvenDelConjunto.length > 0 && (
+            <p className={s.nota}>
+              {noSirvenDelConjunto.length === 1
+                ? `«${noSirvenDelConjunto[0].nombre}»: ${noSirvenDelConjunto[0].motivo ?? "no sirve de plantilla."}`
+                : `${enLista([
+                    ...noSirvenDelConjunto.slice(0, 3).map((a) => `«${a.nombre}»`),
+                    ...(noSirvenDelConjunto.length > 3 ? [`${noSirvenDelConjunto.length - 3} más`] : []),
+                  ])} no sirven de plantilla.`}
+            </p>
+          )}
+          {otroDestino && (
+            <p className={s.aviso} role="alert">
+              {otroDestino}
+            </p>
+          )}
           {plantilla && (
             <div className={s.plantilla}>
               <dl className={s.datos}>
@@ -1406,7 +1462,7 @@ function QueFalta({ identidad }: { identidad: Identidad }) {
 interface OpcionBuscable {
   id: string;
   nombre: string;
-  /** Texto apagado al lado del nombre: "en pausa". En la lista no se repite si hay grupo. */
+  /** Texto apagado al lado del nombre: "en pausa". En la lista no se repite si es lo que ya dice el grupo. */
   detalle?: string | null;
   /** Título del tramo de la lista: «Activas», «En pausa». Los grupos salen en el orden en que aparecen. */
   grupo?: string;
@@ -1547,7 +1603,7 @@ function Buscador({
                         onClick={() => elegir(o)}
                       >
                         <span>{o.nombre}</span>
-                        {o.detalle && !o.grupo && <span className={s.buscadorDetalle}>{o.detalle}</span>}
+                        {o.detalle && normalizar(o.detalle) !== normalizar(o.grupo ?? "") && <span className={s.buscadorDetalle}>{o.detalle}</span>}
                       </li>
                     );
                   })}
