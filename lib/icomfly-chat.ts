@@ -12,7 +12,6 @@
 
 import type { ConversationMessage, IcomflyConversation } from "./leads-types";
 import { VENTANA_CERRADA } from "./chat-ventana";
-import { cuentaDeAsesora, type CuentaIcomfly } from "./icomfly-cuentas";
 
 export { VENTANA_CERRADA };
 
@@ -26,13 +25,6 @@ async function loginForToken(): Promise<string> {
   if (!email || !password) {
     throw new Error("iComfly no configurado: define ICOMFLY_EMAIL + ICOMFLY_PASSWORD (o ICOMFLY_TOKEN).");
   }
-  const token = await loginConCredenciales(email, password);
-  cachedToken = { token, expiresAt: Date.now() + 50 * 60 * 1000 };
-  return token;
-}
-
-/** Inicia sesión en iComfly y devuelve el JWT. El error nunca lleva la contraseña. */
-async function loginConCredenciales(email: string, password: string): Promise<string> {
   const res = await fetch(`${BASE}/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -52,90 +44,8 @@ async function loginConCredenciales(email: string, password: string): Promise<st
     (data.token as string) ||
     (data.accessToken as string);
   if (!token) throw new Error("iComfly login: no se encontro token en la respuesta.");
+  cachedToken = { token, expiresAt: Date.now() + 50 * 60 * 1000 };
   return token;
-}
-
-// Tokens de las asesoras que envían con su propio usuario (lib/icomfly-cuentas.ts).
-const tokensDeAsesoras = new Map<string, { token: string; expiresAt: number }>();
-
-async function tokenDeCuenta(cuenta: CuentaIcomfly | null, forceFresh: boolean): Promise<string> {
-  if (!cuenta) return getChatToken(forceFresh);
-  const guardado = tokensDeAsesoras.get(cuenta.clave);
-  if (!forceFresh && guardado && guardado.expiresAt > Date.now()) return guardado.token;
-  tokensDeAsesoras.delete(cuenta.clave);
-  const token = await loginConCredenciales(cuenta.email, cuenta.password);
-  tokensDeAsesoras.set(cuenta.clave, { token, expiresAt: Date.now() + 50 * 60 * 1000 });
-  return token;
-}
-
-/** Con qué usuario de iComfly salió un envío. */
-export type Firma = "asesora" | "general";
-
-/**
- * Un POST de envío con el usuario de la cuenta (null = la general), con un
- * reintento tras un 401. `armar` crea el cuerpo en cada intento (un FormData
- * no se reusa). Si el inicio de sesión falla, no se envió nada: lanza
- * `SinSesion` para que quien llama pueda usar la cuenta general.
- */
-class SinSesion extends Error {}
-
-async function postCon(
-  path: string,
-  externalStoreId: number,
-  cuenta: CuentaIcomfly | null,
-  armar: () => { body: BodyInit; headers: Record<string, string> },
-): Promise<Response> {
-  const intento = async (forceFresh: boolean) => {
-    let token: string;
-    try {
-      token = await tokenDeCuenta(cuenta, forceFresh);
-    } catch (err) {
-      if (cuenta) throw new SinSesion(err instanceof Error ? err.message : "sin sesión");
-      throw err;
-    }
-    const { body, headers } = armar();
-    return fetch(`${BASE}${path}`, {
-      method: "POST",
-      headers: { ...headers, Authorization: `Bearer ${token}`, "X-Active-Store-Ids": String(externalStoreId) },
-      body,
-      cache: "no-store",
-    });
-  };
-  let res = await intento(false);
-  if (res.status === 401) {
-    if (cuenta) tokensDeAsesoras.delete(cuenta.clave);
-    else cachedToken = null;
-    res = await intento(true);
-  }
-  return res;
-}
-
-/**
- * Envía con el usuario de iComfly de la asesora si lo tiene configurado, así
- * en iComfly aparece su nombre. Si no lo tiene, si su inicio de sesión falla
- * o iComfly rechaza su usuario (401/403: no se envió nada), sale con la
- * cuenta general, como siempre. Cualquier otro rechazo es del mensaje y se
- * devuelve tal cual: reenviarlo con otra cuenta no lo arregla y podría
- * duplicarlo.
- */
-async function enviarFirmado(
-  path: string,
-  externalStoreId: number,
-  asesora: number | null | undefined,
-  armar: () => { body: BodyInit; headers: Record<string, string> },
-): Promise<{ res: Response; firma: Firma }> {
-  const cuenta = cuentaDeAsesora(asesora ?? null);
-  if (cuenta) {
-    try {
-      const res = await postCon(path, externalStoreId, cuenta, armar);
-      if (res.status !== 401 && res.status !== 403) return { res, firma: "asesora" };
-      console.warn(`[icomfly] el usuario de la asesora ${asesora} fue rechazado (${res.status}); se envía con la cuenta general.`);
-    } catch (err) {
-      if (!(err instanceof SinSesion)) throw err;
-      console.warn(`[icomfly] la asesora ${asesora} no pudo iniciar sesión en iComfly; se envía con la cuenta general.`);
-    }
-  }
-  return { res: await postCon(path, externalStoreId, null, armar), firma: "general" };
 }
 
 // Preferimos el login por credenciales (se auto-refresca y quedo verificado que
@@ -244,21 +154,34 @@ export function motivoDeRechazo(status: number, cuerpo: unknown): string {
 export async function sendChatMessage(
   conversationId: string,
   externalStoreId: number,
-  message: string,
-  opciones: { asesora?: number | null } = {}
-): Promise<{ firma: Firma }> {
+  message: string
+): Promise<void> {
   const text = message.trim();
   if (!text) throw new Error("El mensaje esta vacio.");
   const path = `/chat/conversations/${encodeURIComponent(conversationId)}/send`;
 
-  const { res, firma } = await enviarFirmado(path, externalStoreId, opciones.asesora, () => ({
-    body: JSON.stringify({ message: text }),
-    headers: { "Content-Type": "application/json" },
-  }));
+  const post = async (forceFresh: boolean) => {
+    const token = await getChatToken(forceFresh);
+    return fetch(`${BASE}${path}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "X-Active-Store-Ids": String(externalStoreId),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ message: text }),
+      cache: "no-store",
+    });
+  };
+
+  let res = await post(false);
+  if (res.status === 401) {
+    cachedToken = null;
+    res = await post(true);
+  }
   if (!res.ok) {
     throw new Error(motivoDeRechazo(res.status, await res.text()));
   }
-  return { firma };
 }
 
 /**
@@ -272,21 +195,32 @@ export async function sendChatMessage(
 export async function sendChatMedia(
   conversationId: string,
   externalStoreId: number,
-  media: { data: Blob; filename: string; mediaType: "audio" | "image" | "video"; message?: string },
-  opciones: { asesora?: number | null } = {}
-): Promise<{ firma: Firma }> {
+  media: { data: Blob; filename: string; mediaType: "audio" | "image" | "video"; message?: string }
+): Promise<void> {
   if (!media.data.size) throw new Error("El archivo esta vacio.");
   const path = `/chat/conversations/${encodeURIComponent(conversationId)}/send`;
 
-  // Un FormData nuevo por intento: el cuerpo no se puede reusar. Sin
-  // Content-Type: fetch pone el multipart con su boundary.
-  const { res, firma } = await enviarFirmado(path, externalStoreId, opciones.asesora, () => {
+  const post = async (forceFresh: boolean) => {
+    const token = await getChatToken(forceFresh);
+    // Un FormData nuevo por intento: el cuerpo no se puede reusar. Sin
+    // Content-Type: fetch pone el multipart con su boundary.
     const form = new FormData();
     form.append("message", media.message ?? "");
     form.append("media", media.data, media.filename);
     form.append("mediaType", media.mediaType);
-    return { body: form, headers: {} };
-  });
+    return fetch(`${BASE}${path}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "X-Active-Store-Ids": String(externalStoreId) },
+      body: form,
+      cache: "no-store",
+    });
+  };
+
+  let res = await post(false);
+  if (res.status === 401) {
+    cachedToken = null;
+    res = await post(true);
+  }
   if (!res.ok) {
     throw new Error(motivoDeRechazo(res.status, await res.text()));
   }
@@ -297,7 +231,7 @@ export async function sendChatMedia(
     const claro = motivoDeRechazo(res.status, body);
     if (claro === VENTANA_CERRADA) throw new Error(VENTANA_CERRADA);
     throw new Error(motivo ? `iComfly no envió ${que}: ${motivo.slice(0, 200)}` : `iComfly no envió ${que}.`);
-  }  return { firma };
+  }
 }
 
 // ─── Helpers de normalizacion ────────────────────────────────────────────────

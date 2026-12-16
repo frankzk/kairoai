@@ -15,7 +15,6 @@ import {
   registrarEvento,
 } from "@/lib/usuarios";
 import { validarAcceso } from "@/lib/usuarios-validar";
-import { asesorasConUsuario } from "@/lib/icomfly-cuentas";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,9 +32,6 @@ export async function GET() {
     return NextResponse.json({
       usuarios: usuarios.map(aPublico),
       staff: staffRes.data ?? [],
-      // Asesoras que envían a iComfly con su propio usuario (solo el número;
-      // las credenciales nunca salen del servidor).
-      icomflyPropio: asesorasConUsuario(((staffRes.data ?? []) as Array<{ id: number }>).map((s) => s.id)),
       catalogo: {
         permisos: PERMISOS.map((p) => ({ id: p, ...PERMISO_INFO[p] })),
         roles: ROLES.map((r) => ({ id: r, ...ROL_INFO[r] })),
