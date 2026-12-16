@@ -4,7 +4,8 @@
 // PAUSA; activar es otro clic. La pantalla nunca decide nada sola: cada paso
 // lo pide la persona y el servidor vuelve a comprobarlo todo
 // (app/api/marketing/publicador/route.ts).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { palabrasDeBusqueda } from "@/lib/drive";
 import { marketingStoreInfo } from "@/lib/marketing-stores";
 import { useMarketingStore } from "./MarketingStoreContext";
 import s from "./publicador.module.css";
@@ -58,12 +59,20 @@ interface Plantilla {
   descripciones: string[];
   miniatura: string | null;
 }
+/** La página y el Instagram con los que sale el anuncio (los de la plantilla). */
+interface Identidad {
+  pagina: { id: string; nombre: string | null };
+  instagram: { id: string; usuario: string | null } | null;
+  /** Si el usuario del sistema de Kairo puede anunciar con esa página. */
+  acceso: "si" | "no" | "desconocido";
+}
 interface Anuncio {
   id: string;
   nombre: string;
   estado: string;
   plantilla: Plantilla | null;
   motivo: string | null;
+  identidad: Identidad | null;
 }
 interface Publicacion {
   id: number;
@@ -119,6 +128,131 @@ const ddmm = (zona: string) => {
   const partes = new Intl.DateTimeFormat("es-CR", { timeZone: zona, day: "2-digit", month: "2-digit" }).formatToParts(new Date());
   return `${partes.find((p) => p.type === "day")?.value ?? ""}${partes.find((p) => p.type === "month")?.value ?? ""}`;
 };
+/* -------------------------------------------------------------- Progreso */
+
+const sinTerminar = (p: Publicacion) => p.estado === "pendiente" || p.estado === "subiendo" || p.estado === "procesando";
+
+interface ResumenLote {
+  total: number;
+  listos: number;
+  enCurso: number;
+  enCola: number;
+  errores: number;
+  /** Sin terminar y sin nadie que los avance en esta pestaña: piden «Continuar». */
+  detenidos: number;
+}
+
+/** Cómo va el lote, contado desde lo que esta pestaña sabe de cada anuncio. */
+function resumirLote(lote: Publicacion[], activos: number[], esperando: number[]): ResumenLote {
+  const r: ResumenLote = { total: 0, listos: 0, enCurso: 0, enCola: 0, errores: 0, detenidos: 0 };
+  for (const p of lote) {
+    if (p.estado === "cancelado") continue;
+    r.total += 1;
+    if (p.estado === "creado" || p.estado === "activo") r.listos += 1;
+    else if (p.estado === "error") r.errores += 1;
+    else if (activos.includes(p.id)) r.enCurso += 1;
+    else if (esperando.includes(p.id)) r.enCola += 1;
+    else r.detenidos += 1;
+  }
+  return r;
+}
+
+const PARTES_RESUMEN: Array<[keyof ResumenLote, string, string]> = [
+  ["enCurso", "en curso", "en curso"],
+  ["enCola", "en cola", "en cola"],
+  ["detenidos", "detenido", "detenidos"],
+  ["errores", "con error", "con error"],
+];
+
+/** "4 de 13 creados · 2 en curso · 6 en cola · 1 con error". */
+function textoResumen(r: ResumenLote): string {
+  return [`${r.listos} de ${r.total} ${r.total === 1 ? "creado" : "creados"}`, ...PARTES_RESUMEN.filter(([k]) => r[k] > 0).map(([k, uno, varios]) => `${r[k]} ${r[k] === 1 ? uno : varios}`)].join(" · ");
+}
+
+/** La barra del lote: lo listo crece desde la izquierda; lo detenido y los errores se juntan a la derecha. */
+function BarraLote({ r, chica = false }: { r: ResumenLote; chica?: boolean }) {
+  const ancho = (n: number) => `${(n / Math.max(1, r.total)) * 100}%`;
+  return (
+    <span
+      className={s.barraLote}
+      data-chica={chica || undefined}
+      {...(chica
+        ? { "aria-hidden": true }
+        : { role: "progressbar", "aria-label": "Avance del lote", "aria-valuemin": 0, "aria-valuemax": r.total, "aria-valuenow": r.listos, "aria-valuetext": textoResumen(r) })}
+    >
+      <span data-parte="listos" style={{ width: ancho(r.listos) }} />
+      <span data-parte="curso" style={{ width: ancho(r.enCurso) }} />
+      <span data-parte="cola" />
+      <span data-parte="detenido" style={{ width: ancho(r.detenidos) }} />
+      <span data-parte="error" style={{ width: ancho(r.errores) }} />
+    </span>
+  );
+}
+
+/**
+ * Las etapas de un anuncio (subir, que Meta procese el video, crear) como
+ * tramos: lo hecho lleno, lo que corre a medias o animado, lo que falta vacío.
+ */
+function Etapas({ p, quieto }: { p: Publicacion; quieto: boolean }) {
+  const despues = (...estados: Publicacion["estado"][]) => estados.includes(p.estado);
+  const etapas: Array<{ nombre: string; lleno: number | "andando" }> = [
+    { nombre: "Subir a Meta", lleno: p.estado === "subiendo" ? (p.avance ?? (quieto ? 0 : "andando")) : despues("procesando", "creado", "activo") ? 1 : 0 },
+    ...(p.archivo.tipo === "video"
+      ? [{ nombre: "Meta procesa el video", lleno: p.estado === "procesando" ? (quieto ? 0 : ("andando" as const)) : despues("creado", "activo") ? 1 : 0 }]
+      : []),
+    { nombre: "Crear en pausa", lleno: despues("creado", "activo") ? 1 : 0 },
+  ];
+  return (
+    <span className={s.etapas} aria-hidden="true">
+      {etapas.map((e) => (
+        <span
+          key={e.nombre}
+          className={s.etapa}
+          title={e.nombre}
+          data-andando={e.lleno === "andando" || undefined}
+          style={{ "--lleno": e.lleno === "andando" ? 0 : e.lleno } as React.CSSProperties}
+        />
+      ))}
+    </span>
+  );
+}
+
+/** "@mireva_honduras", o qué pasa si la plantilla no lleva una cuenta de Instagram propia. */
+const textoInstagram = (i: Identidad) =>
+  !i.instagram ? "Sin cuenta propia (en Instagram sale con la página)" : i.instagram.usuario ? `@${i.instagram.usuario}` : `ID ${i.instagram.id}`;
+
+/** "8 s", "1 min 05 s": cuánto lleva algo, sin prometer cuánto falta. */
+const transcurrido = (desde: number, ahora: number) => {
+  const seg = Math.max(0, Math.floor((ahora - desde) / 1000));
+  return seg < 60 ? `${seg} s` : `${Math.floor(seg / 60)} min ${String(seg % 60).padStart(2, "0")} s`;
+};
+
+/** Si un elemento está en pantalla: el aviso fijo de abajo solo aparece cuando el progreso no se ve. */
+function useEnPantalla() {
+  const [visible, setVisible] = useState(true);
+  const nodo = useRef<HTMLElement | null>(null);
+  const observador = useRef<IntersectionObserver | null>(null);
+  const ref = useCallback((el: HTMLElement | null) => {
+    observador.current?.disconnect();
+    observador.current = null;
+    nodo.current = el;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    observador.current = new IntersectionObserver(([e]) => setVisible(e.isIntersecting));
+    observador.current.observe(el);
+  }, []);
+  return { ref, visible, nodo };
+}
+
+/** Lo ya cargado más lo que trajo una búsqueda en Drive: sin repetir (gana lo nuevo) y por nombre. */
+const sumarCreativos = (actual: Creativo[] | null, nuevos: Creativo[]): Creativo[] | null => {
+  if (!actual) return actual;
+  const porId = new Map(actual.map((c) => [c.id, c]));
+  for (const c of nuevos) porId.set(c.id, c);
+  return Array.from(porId.values()).sort((a, b) => a.nombre.localeCompare(b.nombre, "es", { numeric: true }));
+};
 
 /* ------------------------------------------------------------- Componente */
 
@@ -170,19 +304,31 @@ export function PublicadorView() {
   const [carpetaError, setCarpetaError] = useState("");
   const [cargandoCarpeta, setCargandoCarpeta] = useState(false);
   const [incompleta, setIncompleta] = useState(false);
+  // La carpeta abierta: su enlace y una marca nueva en cada apertura, para
+  // repetir las búsquedas en Drive al pulsar "Actualizar".
+  const [abierta, setAbierta] = useState<{ enlace: string; vez: number } | null>(null);
+  // Sube en cada apertura y al cambiar de tienda: una respuesta de Drive que
+  // llega después se descarta en vez de mezclarse con otra carpeta.
+  const generacion = useRef(0);
+  // Búsquedas en Drive ya hechas en esta carpeta → si quedaron incompletas.
+  const yaBuscadas = useRef(new Map<string, boolean>());
   const abrirCarpeta = useCallback(
     async (valor: string) => {
       if (!valor.trim()) return;
+      const mia = ++generacion.current;
       setCargandoCarpeta(true);
       setCarpetaError("");
       const r = await api<{ creativos: Creativo[]; incompleta: boolean }>(`/carpeta?enlace=${encodeURIComponent(valor.trim())}`);
+      if (mia !== generacion.current) return;
       setCargandoCarpeta(false);
       if (!r.ok) {
         setCarpetaError(r.error);
         return;
       }
+      yaBuscadas.current.clear();
       setCreativos(r.datos.creativos);
       setIncompleta(r.datos.incompleta);
+      setAbierta({ enlace: valor.trim(), vez: mia });
       setElegidos([]);
       try {
         window.localStorage.setItem(claveCarpeta, valor.trim());
@@ -199,7 +345,11 @@ export function PublicadorView() {
     } catch {
       setEnlace("");
     }
+    generacion.current += 1;
+    setCargandoCarpeta(false);
     setCreativos(null);
+    setIncompleta(false);
+    setAbierta(null);
   }, [claveCarpeta]);
 
   /* Cuadrícula */
@@ -209,8 +359,8 @@ export function PublicadorView() {
   const [orden, setOrden] = useState<"nombre" | "reciente">("nombre");
   const [elegidos, setElegidos] = useState<string[]>([]);
   const [viendo, setViendo] = useState<Creativo | null>(null);
+  const palabras = useMemo(() => palabrasDeBusqueda(busqueda), [busqueda]);
   const visibles = useMemo(() => {
-    const palabras = busqueda.toLowerCase().split(/\s+/).filter(Boolean);
     const filtrados = (creativos ?? []).filter(
       (c) =>
         (tipo === "todos" || c.tipo === tipo) &&
@@ -218,7 +368,52 @@ export function PublicadorView() {
         palabras.every((p) => c.nombre.toLowerCase().includes(p)),
     );
     return orden === "reciente" ? [...filtrados].sort((a, b) => (b.modificado ?? "").localeCompare(a.modificado ?? "")) : filtrados;
-  }, [creativos, busqueda, tipo, soloNuevos, orden]);
+  }, [creativos, palabras, tipo, soloNuevos, orden]);
+
+  // Una carpeta de más de 1.000 archivos llega con los primeros 1.000 por
+  // nombre. El filtro, el tipo y "Más recientes" se piden entonces a Drive
+  // sobre la carpeta entera, y lo que llega se suma a lo ya cargado.
+  const [buscandoEnDrive, setBuscandoEnDrive] = useState(false);
+  const [busquedaIncompleta, setBusquedaIncompleta] = useState(false);
+  const [busquedaError, setBusquedaError] = useState("");
+  const consultaDrive =
+    incompleta && abierta && (palabras.length > 0 || tipo !== "todos" || orden === "reciente")
+      ? new URLSearchParams({ buscar: palabras.join(" "), tipo, orden }).toString()
+      : "";
+  useEffect(() => {
+    setBusquedaError("");
+    if (!consultaDrive || !abierta) {
+      setBuscandoEnDrive(false);
+      setBusquedaIncompleta(false);
+      return;
+    }
+    const hecha = yaBuscadas.current.get(consultaDrive);
+    if (hecha !== undefined) {
+      setBuscandoEnDrive(false);
+      setBusquedaIncompleta(hecha);
+      return;
+    }
+    const mia = generacion.current;
+    let vigente = true;
+    setBuscandoEnDrive(true);
+    // Espera a que se deje de escribir antes de preguntar a Drive.
+    const pausa = window.setTimeout(async () => {
+      const r = await api<{ creativos: Creativo[]; incompleta: boolean }>(`/carpeta?enlace=${encodeURIComponent(abierta.enlace)}&${consultaDrive}`);
+      if (!vigente || mia !== generacion.current) return;
+      setBuscandoEnDrive(false);
+      if (!r.ok) {
+        setBusquedaError(r.error);
+        return;
+      }
+      yaBuscadas.current.set(consultaDrive, r.datos.incompleta);
+      setBusquedaIncompleta(r.datos.incompleta);
+      setCreativos((actual) => sumarCreativos(actual, r.datos.creativos));
+    }, 400);
+    return () => {
+      vigente = false;
+      window.clearTimeout(pausa);
+    };
+  }, [consultaDrive, abierta, api]);
   const tope = estado?.limites.lote ?? 20;
   const alternar = (c: Creativo) => {
     if (c.problemas.length) return;
@@ -258,6 +453,15 @@ export function PublicadorView() {
     };
   }, [api, cuenta]);
   const campanasDelModo = useMemo(() => (campanas ?? []).filter((c) => modo === "conjunto" || c.cbo), [campanas, modo]);
+  // Activas arriba y en pausa abajo, cada tramo con su título y de la A a la Z: sin el título, la lista
+  // parecía empezar dos veces el abecedario y una campaña activa se buscaba entre las pausadas.
+  const opcionesDeCampana = useMemo(
+    () =>
+      [...campanasDelModo]
+        .sort((a, b) => Number(b.estado === "ACTIVE") - Number(a.estado === "ACTIVE") || a.nombre.localeCompare(b.nombre, "es"))
+        .map((c) => ({ id: c.id, nombre: c.nombre, detalle: c.estado !== "ACTIVE" ? "en pausa" : null, grupo: c.estado === "ACTIVE" ? "Activas" : "En pausa" })),
+    [campanasDelModo],
+  );
   useEffect(() => {
     if (!campanasDelModo.some((c) => c.id === campana)) setCampana("");
   }, [campanasDelModo, campana]);
@@ -294,6 +498,20 @@ export function PublicadorView() {
     };
   }, [api, cuenta, conjunto]);
   const plantilla = useMemo(() => (anuncios ?? []).find((a) => a.id === plantillaId)?.plantilla ?? null, [anuncios, plantillaId]);
+  const identidad = useMemo(() => (anuncios ?? []).find((a) => a.id === plantillaId)?.identidad ?? null, [anuncios, plantillaId]);
+  /**
+   * Tras dar acceso en Meta: relee solo la página y el acceso de cada
+   * plantilla. La plantilla elegida y los textos editados no se tocan.
+   */
+  const [revisando, setRevisando] = useState(false);
+  const revisarDeNuevo = async () => {
+    setRevisando(true);
+    const r = await api<{ anuncios: Anuncio[] }>(`?ver=anuncios&cuenta=${cuenta}&conjunto=${conjunto}`);
+    setRevisando(false);
+    if (!r.ok) return setDestinoError(r.error);
+    const nuevas = new Map(r.datos.anuncios.map((a) => [a.id, a.identidad]));
+    setAnuncios((actual) => (actual ? actual.map((a) => (nuevas.has(a.id) ? { ...a, identidad: nuevas.get(a.id) ?? null } : a)) : actual));
+  };
 
   /* Textos (se parte de los de la plantilla) */
   const [cuerpos, setCuerpos] = useState<string[]>([]);
@@ -336,6 +554,17 @@ export function PublicadorView() {
 
   /** Anuncios que esta pestaña está avanzando ahora mismo. */
   const [activos, setActivos] = useState<number[]>([]);
+  /** Anuncios en la cola de esta pestaña, en orden: les toca en cuanto se libere uno de los dos turnos. */
+  const [esperando, setEsperando] = useState<number[]>([]);
+  /** Mientras Kairo arma el lote (plantilla, archivos, conjunto nuevo): antes de que exista ningún anuncio. */
+  const [armando, setArmando] = useState<{ desde: number; total: number; conjunto: string | null } | null>(null);
+  const [ahora, setAhora] = useState(() => Date.now());
+  useEffect(() => {
+    if (!armando) return;
+    setAhora(Date.now());
+    const reloj = setInterval(() => setAhora(Date.now()), 1000);
+    return () => clearInterval(reloj);
+  }, [armando]);
   const [loteAviso, setLoteAviso] = useState("");
   const ponerError = useCallback((id: number, error: string) => {
     setLote((actual) => actual.map((x) => (x.id === id ? { ...x, error } : x)));
@@ -375,8 +604,13 @@ export function PublicadorView() {
   const correrVarios = useCallback(
     async (ids: number[], simple = false) => {
       const cola = [...ids];
+      setEsperando((actual) => [...actual, ...ids.filter((id) => !actual.includes(id))]);
       const trabajador = async () => {
-        for (let id = cola.shift(); id !== undefined; id = cola.shift()) await correr(id, simple);
+        for (let id = cola.shift(); id !== undefined; id = cola.shift()) {
+          const turno = id;
+          setEsperando((actual) => actual.filter((x) => x !== turno));
+          await correr(turno, simple);
+        }
       };
       await Promise.all([trabajador(), trabajador()]);
       cargarRecientes();
@@ -418,6 +652,7 @@ export function PublicadorView() {
     setConfirmar(null);
     setEnviando(true);
     setEnvioError("");
+    setArmando({ desde: Date.now(), total: seleccion.length, conjunto: modo === "conjunto_nuevo" ? nombreConjunto.trim() : null });
     const r = await api<{ lote: string; publicaciones: Publicacion[]; aviso?: string | null }>("", {
       accion: "lote",
       cuenta,
@@ -427,6 +662,7 @@ export function PublicadorView() {
       textos: textosCambiados,
     });
     setEnviando(false);
+    setArmando(null);
     if (!r.ok) {
       setEnvioError(r.error);
       return;
@@ -462,6 +698,37 @@ export function PublicadorView() {
     else ponerError(p.id, r.error);
   };
 
+  /* ------------------------------------------------------------- Progreso */
+
+  const resumen = useMemo(() => resumirLote(lote, activos, esperando), [lote, activos, esperando]);
+  const enMarcha = resumen.enCurso + resumen.enCola > 0;
+  const progresoArmando = useEnPantalla();
+  const progresoLote = useEnPantalla();
+  const progresoAncla = armando ? progresoArmando : progresoLote;
+  const irAlProgreso = () => {
+    const quieto = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    progresoAncla.nodo.current?.scrollIntoView({ behavior: quieto ? "auto" : "smooth", block: "center" });
+  };
+
+  // La pestaña dice cómo va aunque se mire otra: "(4/13) Kairo".
+  const marcaTitulo = armando ? "(…)" : enMarcha ? `(${resumen.listos}/${resumen.total})` : "";
+  const tituloBase = useRef<string | null>(null);
+  useEffect(() => {
+    if (!marcaTitulo) {
+      if (tituloBase.current != null) document.title = tituloBase.current;
+      tituloBase.current = null;
+      return;
+    }
+    if (tituloBase.current == null) tituloBase.current = document.title;
+    document.title = `${marcaTitulo} ${tituloBase.current}`;
+  }, [marcaTitulo]);
+  useEffect(
+    () => () => {
+      if (tituloBase.current != null) document.title = tituloBase.current;
+    },
+    [],
+  );
+
   /* ---------------------------------------------------------------- Vista */
 
   if (sinAcceso) {
@@ -476,10 +743,23 @@ export function PublicadorView() {
 
   const listo = estado.drive.listo && estado.meta.listo && estado.tabla;
   const porActivar = lote.filter((p) => p.estado === "creado").map((p) => p.id);
-  const sinTerminar = (p: Publicacion) => ["pendiente", "subiendo", "procesando"].includes(p.estado);
-  const enMarcha = lote.some((p) => sinTerminar(p) && activos.includes(p.id));
 
-  const fila = (p: Publicacion, conLote: boolean) => (
+  /** Lo que dice la etiqueta de un anuncio sin terminar: si corre, su etapa; si no, si espera turno o se detuvo. */
+  const etiquetaDe = (p: Publicacion): { texto: string; clave: string } => {
+    if (!sinTerminar(p) || activos.includes(p.id)) {
+      const pct = p.estado === "subiendo" && p.avance != null ? ` ${Math.round(p.avance * 100)} %` : "";
+      return { texto: p.estado === "pendiente" ? "Empezando" : `${ETIQUETA_ESTADO[p.estado]}${pct}`, clave: p.estado };
+    }
+    const turno = esperando.indexOf(p.id);
+    if (turno >= 0) return { texto: `En cola · turno ${turno + 1}`, clave: "pendiente" };
+    return { texto: "Detenido", clave: "detenido" };
+  };
+
+  const fila = (p: Publicacion, conLote: boolean) => {
+    const etiqueta = etiquetaDe(p);
+    const corre = activos.includes(p.id);
+    const detenido = etiqueta.clave === "detenido";
+    return (
     <li key={p.id} className={s.fila} data-estado={p.estado}>
       <div className={s.filaNombre}>
         <strong>{p.anuncio}</strong>
@@ -494,9 +774,8 @@ export function PublicadorView() {
         )}
       </div>
       <div className={s.filaEstado}>
-        <span className={s.estado} data-estado={p.estado}>
-          {ETIQUETA_ESTADO[p.estado]}
-          {p.estado === "subiendo" && p.avance != null ? ` ${Math.round(p.avance * 100)} %` : ""}
+        <span className={s.estado} data-estado={etiqueta.clave}>
+          {etiqueta.texto}
         </span>
         {p.enMeta && (p.estado === "creado" || p.estado === "activo") && (
           <span className={s.enMeta} data-clave={p.enMeta.clave}>
@@ -504,7 +783,8 @@ export function PublicadorView() {
             {p.enMeta.motivo ? `. ${p.enMeta.motivo}` : ""}
           </span>
         )}
-        {p.estado === "subiendo" && p.avance != null && <span className={s.barra} style={{ "--avance": p.avance } as React.CSSProperties} aria-hidden="true" />}
+        {sinTerminar(p) && <Etapas p={p} quieto={!corre} />}
+        {detenido && !p.error && <span className={s.nota}>Pulsa «Continuar» para seguir donde quedó: lo ya subido no se vuelve a subir.</span>}
         {p.error && <span className={s.error}>{p.error}</span>}
       </div>
       <div className={s.filaAcciones}>
@@ -525,8 +805,8 @@ export function PublicadorView() {
             )}
           </>
         )}
-        {/* Sin terminar y nadie lo está avanzando en esta pestaña: se cortó (red, tiempo) o viene de antes. */}
-        {sinTerminar(p) && !activos.includes(p.id) && (
+        {/* Sin terminar, nadie lo avanza en esta pestaña y no espera turno: se cortó (red, tiempo) o viene de antes. */}
+        {detenido && (
           <>
             <button type="button" className={s.boton} onClick={() => correrVarios([p.id])}>
               Continuar
@@ -545,7 +825,8 @@ export function PublicadorView() {
         )}
       </div>
     </li>
-  );
+    );
+  };
 
   return (
     <section className={s.view}>
@@ -622,7 +903,8 @@ export function PublicadorView() {
             </div>
             <div className={s.conteo}>
               <span>
-                {visibles.length} de {creativos.length} creativos · <strong>{elegidos.length}</strong> elegidos (máx. {tope})
+                {visibles.length} de {incompleta ? "más de 1.000" : creativos.length} creativos · <strong>{elegidos.length}</strong> elegidos (máx. {tope})
+                {buscandoEnDrive && " · buscando en toda la carpeta…"}
               </span>
               <span className={s.conteoAcciones}>
                 <button
@@ -642,9 +924,21 @@ export function PublicadorView() {
                 </button>
               </span>
             </div>
-            {incompleta && <p className={s.nota}>La carpeta tiene más de 1.000 archivos: se muestran los primeros. Usa una carpeta más chica o muévelos a subcarpetas.</p>}
+            {incompleta && (
+              <p className={s.nota}>
+                La carpeta tiene más de 1.000 archivos: sin filtro se ven los primeros 1.000 por nombre. El filtro, el tipo y «Más recientes» buscan en toda la carpeta (por el inicio de cada palabra del nombre).
+              </p>
+            )}
+            {busquedaIncompleta && palabras.length > 0 && <p className={s.nota}>Más de 1.000 archivos coinciden con el filtro: se muestran los primeros. Agrega otra palabra para acotar.</p>}
+            {busquedaError && <p className={s.error}>No se pudo buscar en toda la carpeta: {busquedaError}</p>}
             {visibles.length === 0 ? (
-              <p className={s.vacio}>{creativos.length ? "Ningún creativo coincide con el filtro." : "Esta carpeta no tiene videos ni imágenes (las subcarpetas no se abren)."}</p>
+              <p className={s.vacio}>
+                {buscandoEnDrive
+                  ? "Buscando en toda la carpeta…"
+                  : creativos.length
+                    ? "Ningún creativo coincide con el filtro."
+                    : "Esta carpeta no tiene videos ni imágenes (las subcarpetas no se abren)."}
+              </p>
             ) : (
               <ul className={s.cuadricula}>
                 {visibles.map((c) => {
@@ -715,30 +1009,22 @@ export function PublicadorView() {
                 ))}
               </select>
             </label>
-            <label className={s.etiqueta}>
-              {modo === "conjunto_nuevo" ? "Campaña CBO" : "Campaña"}
-              <select className={s.campo} value={campana} onChange={(e) => setCampana(e.target.value)} disabled={!campanas}>
-                <option value="">{campanas ? "Elige una campaña" : "Cargando…"}</option>
-                {campanasDelModo.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nombre}
-                    {c.estado !== "ACTIVE" ? " (en pausa)" : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className={s.etiqueta}>
-              {modo === "conjunto_nuevo" ? "Copiar la configuración de" : "Conjunto de anuncios"}
-              <select className={s.campo} value={conjunto} onChange={(e) => setConjunto(e.target.value)} disabled={!conjuntos}>
-                <option value="">{campana ? (conjuntos ? "Elige un conjunto" : "Cargando…") : "Primero la campaña"}</option>
-                {(conjuntos ?? []).map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nombre}
-                    {c.estado !== "ACTIVE" ? " (en pausa)" : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <Buscador
+              etiqueta={modo === "conjunto_nuevo" ? "Campaña CBO" : "Campaña"}
+              opciones={opcionesDeCampana}
+              valor={campana}
+              onChange={setCampana}
+              disabled={!campanas}
+              placeholder={campanas ? (campanasDelModo.length ? "Elige o escribe para buscar" : "Sin campañas") : "Cargando…"}
+            />
+            <Buscador
+              etiqueta={modo === "conjunto_nuevo" ? "Copiar la configuración de" : "Conjunto de anuncios"}
+              opciones={(conjuntos ?? []).map((c) => ({ id: c.id, nombre: c.nombre, detalle: c.estado !== "ACTIVE" ? "en pausa" : null }))}
+              valor={conjunto}
+              onChange={setConjunto}
+              disabled={!conjuntos}
+              placeholder={campana ? (conjuntos ? (conjuntos.length ? "Elige o escribe para buscar" : "La campaña no tiene conjuntos") : "Cargando…") : "Primero la campaña"}
+            />
             {modo === "conjunto_nuevo" && (
               <label className={s.etiqueta}>
                 Nombre del conjunto nuevo
@@ -783,6 +1069,18 @@ export function PublicadorView() {
                   <dt>Botón</dt>
                   <dd>{plantilla.boton ? (BOTON[plantilla.boton.type] ?? plantilla.boton.type.replace(/_/g, " ").toLowerCase()) : "Sin botón"}</dd>
                 </div>
+                {identidad && (
+                  <>
+                    <div>
+                      <dt>Página</dt>
+                      <dd>{identidad.pagina.nombre ?? `ID ${identidad.pagina.id}`}</dd>
+                    </div>
+                    <div>
+                      <dt>Instagram</dt>
+                      <dd>{textoInstagram(identidad)}</dd>
+                    </div>
+                  </>
+                )}
                 <div>
                   <dt>Opciones de texto</dt>
                   <dd>
@@ -790,6 +1088,16 @@ export function PublicadorView() {
                   </dd>
                 </div>
               </dl>
+              {identidad?.acceso === "no" && (
+                <div className={s.aviso} role="alert">
+                  <p>
+                    Kairo no tiene acceso a la página «{identidad.pagina.nombre ?? identidad.pagina.id}» en Meta: los anuncios se quedarían en error al crearse. En la Configuración del negocio de Meta, asigna esa página al usuario del sistema de Kairo con permiso de anuncios. Si la página es de otro negocio, primero compártela con el negocio de Kairo.
+                  </p>
+                  <button type="button" className={s.boton} onClick={revisarDeNuevo} disabled={revisando}>
+                    {revisando ? "Revisando…" : "Volver a revisar"}
+                  </button>
+                </div>
+              )}
               <div className={s.muestra}>
                 <span>Primer texto que se publica</span>
                 <p>{cuerpos[0] || "Sin texto principal."}</p>
@@ -835,18 +1143,57 @@ export function PublicadorView() {
           </ul>
           <div className={s.cierre}>
             <button type="button" className={s.botonFuerte} disabled={Boolean(falta) || enviando || !listo || enMarcha} onClick={() => setConfirmar("crear")}>
-              {enviando ? "Preparando…" : `Crear ${seleccion.length} ${seleccion.length === 1 ? "anuncio" : "anuncios"} en pausa`}
+              {armando ? "Armando el lote…" : `Crear ${seleccion.length} ${seleccion.length === 1 ? "anuncio" : "anuncios"} en pausa`}
             </button>
             {falta && <span className={s.nota}>{falta}</span>}
+            {!falta && enMarcha && !armando && <span className={s.nota}>Espera a que termine el lote en curso para crear otro.</span>}
             {envioError && <span className={s.error}>{envioError}</span>}
           </div>
+          {armando && (
+            <div className={s.armando} role="status" ref={progresoArmando.ref}>
+              <span className={s.andando} aria-hidden="true" />
+              <p>
+                <strong>Armando el lote</strong>
+                <span className={s.reloj} aria-hidden="true">
+                  {transcurrido(armando.desde, ahora)}
+                </span>
+              </p>
+              <p className={s.nota}>
+                Kairo revisa la plantilla y {armando.total === 1 ? "el archivo" : `los ${armando.total} archivos`} en Drive
+                {armando.conjunto ? <>, y crea el conjunto «{armando.conjunto}» en pausa en Meta</> : null}. Después verás aquí el avance de cada anuncio.
+              </p>
+            </div>
+          )}
         </section>
       )}
 
       {/* Lote en curso */}
       {lote.length > 0 && (
         <section className={s.paso}>
-          <h3>Este lote</h3>
+          <div className={s.loteCabeza} ref={progresoLote.ref}>
+            <h3>Este lote</h3>
+            <span className={s.loteCuenta} aria-live="polite">
+              {resumen.listos} de {resumen.total} {resumen.total === 1 ? "creado" : "creados"}
+            </span>
+          </div>
+          <BarraLote r={resumen} />
+          <ul className={s.leyenda} aria-hidden="true">
+            {(
+              [
+                ["listos", resumen.listos, resumen.listos === 1 ? "creado" : "creados"],
+                ["curso", resumen.enCurso, "en curso"],
+                ["cola", resumen.enCola, "en cola"],
+                ["detenido", resumen.detenidos, resumen.detenidos === 1 ? "detenido" : "detenidos"],
+                ["error", resumen.errores, "con error"],
+              ] as const
+            )
+              .filter(([, n]) => n > 0)
+              .map(([clave, n, texto]) => (
+                <li key={clave} data-parte={clave}>
+                  {n} {texto}
+                </li>
+              ))}
+          </ul>
           {loteAviso && <p className={s.aviso}>{loteAviso}</p>}
           <ul className={s.filas}>{lote.map((p) => fila(p, true))}</ul>
           <div className={s.cierre}>
@@ -869,6 +1216,28 @@ export function PublicadorView() {
           <ul className={s.filas}>{recientes.filter((p) => p.estado !== "cancelado" && !lote.some((l) => l.id === p.id)).map((p) => fila(p, false))}</ul>
         )}
       </section>
+
+      {/* Mientras corre y el progreso no se ve: un aviso fijo abajo con el resumen. */}
+      {(armando || enMarcha) && !progresoAncla.visible && (
+        <div className={s.muelle}>
+          {armando ? (
+            <>
+              <span className={s.andando} aria-hidden="true" />
+              <span className={s.muelleTexto}>
+                Armando el lote · <span className={s.reloj}>{transcurrido(armando.desde, ahora)}</span>
+              </span>
+            </>
+          ) : (
+            <>
+              <BarraLote r={resumen} chica />
+              <span className={s.muelleTexto}>{textoResumen(resumen)}</span>
+            </>
+          )}
+          <button type="button" className={s.botonPlano} onClick={irAlProgreso}>
+            Ver el lote
+          </button>
+        </div>
+      )}
 
       {/* Vista previa del creativo */}
       {viendo && (
@@ -919,6 +1288,15 @@ export function PublicadorView() {
                     <dt>Conjunto</dt>
                     <dd>{modo === "conjunto_nuevo" ? `Nuevo: «${nombreConjunto.trim()}», copiado de «${(conjuntos ?? []).find((c) => c.id === conjunto)?.nombre}»` : (conjuntos ?? []).find((c) => c.id === conjunto)?.nombre}</dd>
                   </div>
+                  {identidad && (
+                    <div>
+                      <dt>Página e Instagram</dt>
+                      <dd>
+                        {identidad.pagina.nombre ?? `ID ${identidad.pagina.id}`} · {textoInstagram(identidad)}
+                        {identidad.acceso === "no" && <span className={s.error}> Kairo no tiene acceso a esta página: los anuncios quedarían en error.</span>}
+                      </dd>
+                    </div>
+                  )}
                   <div>
                     <dt>Textos y botón</dt>
                     <dd>
@@ -956,6 +1334,173 @@ export function PublicadorView() {
         </div>
       )}
     </section>
+  );
+}
+
+/* ------------------------------------------------------------ Buscador */
+
+interface OpcionBuscable {
+  id: string;
+  nombre: string;
+  /** Texto apagado al lado del nombre: "en pausa". En la lista no se repite si hay grupo. */
+  detalle?: string | null;
+  /** Título del tramo de la lista: «Activas», «En pausa». Los grupos salen en el orden en que aparecen. */
+  grupo?: string;
+}
+
+/** Sin mayúsculas ni tildes: «cápsulas» encuentra «CAPSULAS». */
+const normalizar = (texto: string) => texto.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+/**
+ * Una lista larga que se puede escribir para buscar (campañas, conjuntos).
+ * Cada palabra escrita tiene que estar en el nombre, en cualquier parte y en
+ * cualquier orden. Teclado: flechas, Enter para elegir, Esc para salir.
+ */
+function Buscador({
+  etiqueta,
+  opciones,
+  valor,
+  onChange,
+  disabled = false,
+  placeholder,
+}: {
+  etiqueta: string;
+  opciones: OpcionBuscable[];
+  valor: string;
+  onChange: (id: string) => void;
+  disabled?: boolean;
+  placeholder: string;
+}) {
+  const base = useId();
+  const [abierto, setAbierto] = useState(false);
+  const [consulta, setConsulta] = useState("");
+  const [activa, setActiva] = useState(0);
+  const campo = useRef<HTMLInputElement>(null);
+  const elegida = opciones.find((o) => o.id === valor) ?? null;
+  const visibles = useMemo(() => {
+    const palabras = normalizar(consulta).split(/\s+/).filter(Boolean);
+    const halladas = palabras.length ? opciones.filter((o) => palabras.every((p) => normalizar(o.nombre).includes(p))) : opciones;
+    // Cada grupo junto, en el orden en que aparece: así el orden de la pantalla es el de las flechas.
+    const orden = new Map<string, number>();
+    for (const o of halladas) if (o.grupo && !orden.has(o.grupo)) orden.set(o.grupo, orden.size);
+    return orden.size ? [...halladas].sort((a, b) => (orden.get(a.grupo ?? "") ?? -1) - (orden.get(b.grupo ?? "") ?? -1)) : halladas;
+  }, [opciones, consulta]);
+  const tramos = useMemo(() => {
+    const salida: { grupo: string | null; desde: number; filas: OpcionBuscable[] }[] = [];
+    visibles.forEach((o, i) => {
+      const ultimo = salida[salida.length - 1];
+      if (ultimo && ultimo.grupo === (o.grupo ?? null)) ultimo.filas.push(o);
+      else salida.push({ grupo: o.grupo ?? null, desde: i, filas: [o] });
+    });
+    return salida;
+  }, [visibles]);
+  const idOpcion = (i: number) => `${base}-opcion-${i}`;
+
+  const abrir = () => {
+    if (abierto || disabled) return;
+    setConsulta("");
+    setActiva(Math.max(0, opciones.findIndex((o) => o.id === valor)));
+    setAbierto(true);
+  };
+  const elegir = (o: OpcionBuscable) => {
+    onChange(o.id);
+    setAbierto(false);
+  };
+  useEffect(() => {
+    if (abierto) document.getElementById(idOpcion(activa))?.scrollIntoView({ block: "nearest" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [abierto, activa]);
+
+  const teclas = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!abierto) return abrir();
+      const paso = e.key === "ArrowDown" ? 1 : -1;
+      setActiva((i) => (visibles.length ? (i + paso + visibles.length) % visibles.length : 0));
+    } else if (e.key === "Enter" && abierto) {
+      e.preventDefault();
+      if (visibles[activa]) elegir(visibles[activa]);
+    } else if (e.key === "Escape" && abierto) {
+      e.preventDefault();
+      setAbierto(false);
+    }
+  };
+
+  return (
+    <div className={s.etiqueta}>
+      <span id={`${base}-etiqueta`}>{etiqueta}</span>
+      <div className={s.buscador} data-abierto={abierto || undefined}>
+        <input
+          ref={campo}
+          className={s.campo}
+          role="combobox"
+          aria-labelledby={`${base}-etiqueta`}
+          aria-expanded={abierto}
+          aria-controls={`${base}-lista`}
+          aria-autocomplete="list"
+          aria-activedescendant={abierto && visibles[activa] ? idOpcion(activa) : undefined}
+          autoComplete="off"
+          spellCheck={false}
+          disabled={disabled}
+          placeholder={abierto ? (elegida ? `Buscar (ahora: ${elegida.nombre})` : "Escribe para buscar…") : placeholder}
+          value={abierto ? consulta : elegida ? `${elegida.nombre}${elegida.detalle ? ` (${elegida.detalle})` : ""}` : ""}
+          // Al llegar con Tab, el nombre queda seleccionado: lo que se escriba lo reemplaza y abre la lista.
+          onFocus={(e) => e.target.select()}
+          onClick={abrir}
+          onBlur={() => setAbierto(false)}
+          onKeyDown={teclas}
+          onChange={(e) => {
+            setConsulta(e.target.value);
+            setActiva(0);
+            setAbierto(true);
+          }}
+        />
+        {abierto && (
+          // Un clic en la lista no le quita el foco al campo: así no se cierra antes de elegir.
+          <div className={s.buscadorCaja} onMouseDown={(e) => e.preventDefault()}>
+            <div id={`${base}-lista`} role="listbox" aria-labelledby={`${base}-etiqueta`} className={s.buscadorLista}>
+              {tramos.map((tramo) => (
+                <ul
+                  key={`${tramo.grupo ?? ""}-${tramo.desde}`}
+                  role={tramo.grupo ? "group" : "none"}
+                  aria-labelledby={tramo.grupo ? `${base}-grupo-${tramo.desde}` : undefined}
+                >
+                  {tramo.grupo && (
+                    <li role="presentation" id={`${base}-grupo-${tramo.desde}`} className={s.buscadorGrupo}>
+                      {tramo.grupo} · {tramo.filas.length}
+                    </li>
+                  )}
+                  {tramo.filas.map((o, j) => {
+                    const i = tramo.desde + j;
+                    return (
+                      <li
+                        key={o.id}
+                        id={idOpcion(i)}
+                        role="option"
+                        aria-selected={i === activa}
+                        data-elegida={o.id === valor || undefined}
+                        onMouseEnter={() => setActiva(i)}
+                        onClick={() => elegir(o)}
+                      >
+                        <span>{o.nombre}</span>
+                        {o.detalle && !o.grupo && <span className={s.buscadorDetalle}>{o.detalle}</span>}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ))}
+            </div>
+            <p className={s.buscadorPie} role="status">
+              {!visibles.length
+                ? `Ninguna coincide con «${consulta.trim()}».`
+                : consulta.trim()
+                  ? `${visibles.length} de ${opciones.length}`
+                  : `${opciones.length} · escribe para buscar`}
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 

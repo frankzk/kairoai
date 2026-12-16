@@ -52,6 +52,14 @@
   font-size: 13px;
   line-height: 1.5;
 }
+div.aviso {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+div.aviso p {
+  margin: 0;
+}
 .pendientes {
   list-style: none;
   display: grid;
@@ -182,6 +190,121 @@ textarea.campo {
   font-size: 12px;
   font-weight: 600;
   color: var(--mk-muted);
+}
+/* Lista que se puede escribir para buscar (campañas, conjuntos). */
+.buscador {
+  position: relative;
+  min-width: 0;
+  font-weight: 400;
+}
+.buscador > .campo {
+  padding-right: 30px;
+  text-overflow: ellipsis;
+}
+.buscador > .campo:not(:disabled) {
+  cursor: pointer;
+}
+.buscador[data-abierto] > .campo {
+  cursor: text;
+}
+.buscador::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  width: 6px;
+  height: 6px;
+  margin-top: -5px;
+  border-right: 1.5px solid var(--mk-muted);
+  border-bottom: 1.5px solid var(--mk-muted);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.buscador[data-abierto]::after {
+  margin-top: -1px;
+  transform: rotate(-135deg);
+}
+.buscadorCaja {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 100%;
+  width: max-content;
+  max-width: min(560px, 90vw);
+  border: 1px solid var(--mk-border);
+  border-radius: 10px;
+  background: var(--mk-surface);
+  box-shadow: 0 10px 28px rgb(20 20 31 / 0.14);
+  overflow: hidden;
+}
+.buscadorLista {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 300px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.buscadorLista ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.buscadorLista li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  color: var(--mk-text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.buscadorLista li[aria-selected="true"] {
+  background: var(--mk-hover);
+}
+.buscadorLista li[data-elegida] {
+  font-weight: 650;
+  color: var(--mk-accent-strong);
+}
+/* Título del tramo («Activas · 7»): queda arriba mientras se recorre su tramo. */
+.buscadorLista li.buscadorGrupo {
+  position: sticky;
+  top: -4px;
+  z-index: 1;
+  display: block;
+  margin: 0 -4px;
+  padding: 8px 14px 4px;
+  border-radius: 0;
+  background: var(--mk-surface);
+  color: var(--mk-muted);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+.buscadorLista ul + ul > li.buscadorGrupo {
+  border-top: 1px solid var(--mk-border);
+  margin-top: 4px;
+}
+.buscadorDetalle {
+  flex: none;
+  color: var(--mk-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.buscadorPie {
+  margin: 0;
+  padding: 6px 12px;
+  border-top: 1px solid var(--mk-border);
+  color: var(--mk-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.buscadorPie:only-child {
+  border-top: 0;
 }
 .campos {
   display: grid;
@@ -552,6 +675,18 @@ textarea.campo {
   background: var(--mk-bad-soft);
   color: var(--mk-bad);
 }
+.estado[data-estado="subiendo"],
+.estado[data-estado="procesando"] {
+  background: var(--mk-accent-soft);
+  color: var(--mk-accent-strong);
+}
+.estado[data-estado="pendiente"] {
+  color: var(--mk-muted);
+}
+.estado[data-estado="detenido"] {
+  background: var(--mk-warn-soft);
+  color: var(--mk-warn);
+}
 .enMeta {
   font-size: 12px;
   color: var(--mk-muted);
@@ -560,17 +695,167 @@ textarea.campo {
   color: var(--mk-bad);
   font-weight: 600;
 }
-.barra {
-  display: block;
-  height: 4px;
-  border-radius: 999px;
-  background: linear-gradient(to right, var(--mk-accent) calc(var(--avance) * 100%), var(--mk-track) 0);
-}
 .filaAcciones {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
+}
+
+/* Progreso. Lo que avanza va en el acento; lo hecho, en verde; lo que pide
+   atención, en ámbar o rojo. Siempre acompañado de texto. */
+.etapas {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 3px;
+  max-width: 220px;
+  margin-top: 4px;
+}
+.etapa {
+  position: relative;
+  overflow: hidden;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--mk-accent) calc(var(--lleno, 0) * 100%), var(--mk-track) 0);
+}
+.loteCabeza {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  scroll-margin: 24px;
+}
+.loteCuenta {
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.barraLote {
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--mk-track);
+}
+.barraLote > span {
+  flex: none;
+  height: 100%;
+}
+.barraLote > [data-parte="cola"] {
+  flex: 1 1 0;
+}
+.barraLote [data-parte="listos"],
+.leyenda [data-parte="listos"]::before {
+  background: var(--mk-good);
+}
+.barraLote [data-parte="curso"],
+.leyenda [data-parte="curso"]::before {
+  background: var(--mk-accent);
+}
+.barraLote [data-parte="detenido"],
+.leyenda [data-parte="detenido"]::before {
+  background: var(--mk-warn);
+}
+.barraLote [data-parte="error"],
+.leyenda [data-parte="error"]::before {
+  background: var(--mk-bad);
+}
+.barraLote[data-chica] {
+  flex: none;
+  width: 96px;
+  height: 6px;
+}
+.leyenda {
+  list-style: none;
+  margin: -4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 12px;
+  color: var(--mk-muted);
+  font-variant-numeric: tabular-nums;
+}
+.leyenda li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.leyenda li::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--mk-track);
+}
+.leyenda [data-parte="cola"]::before {
+  box-shadow: inset 0 0 0 1px var(--mk-accent);
+}
+.armando {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--mk-border);
+  border-radius: 10px;
+  background: var(--mk-soft);
+  scroll-margin: 24px;
+}
+.armando p {
+  margin: 0;
+}
+.armando p:first-of-type {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+.reloj {
+  color: var(--mk-muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+/* Algo corre y no se sabe cuánto falta: una franja que va y viene, sin porcentaje. */
+.andando {
+  position: relative;
+  overflow: hidden;
+  display: block;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--mk-track);
+}
+.andando::after,
+.etapa[data-andando]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--mk-accent);
+  opacity: 0.45;
+}
+.muelle {
+  position: sticky;
+  bottom: 16px;
+  z-index: 5;
+  justify-self: center;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--mk-border);
+  border-radius: 12px;
+  background: var(--mk-surface);
+  box-shadow: 0 6px 24px rgb(20 20 31 / 0.12);
+}
+.muelle > .andando {
+  flex: none;
+  width: 96px;
+}
+.muelleTexto {
+  min-width: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Visor y confirmación */
@@ -649,6 +934,21 @@ textarea.campo {
   .filaAcciones {
     justify-content: flex-start;
   }
+  .muelle {
+    justify-self: stretch;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 10px;
+    padding: 10px 8px 8px 12px;
+  }
+  .muelle > .barraLote,
+  .muelle > .andando {
+    grid-column: 1 / -1;
+    width: auto;
+  }
+  .muelleTexto {
+    font-size: 12.5px;
+  }
   .nombres li {
     flex-wrap: wrap;
   }
@@ -658,5 +958,20 @@ textarea.campo {
   .chip,
   .opcion {
     transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+  }
+  .andando::after,
+  .etapa[data-andando]::after {
+    inset: 0 auto 0 0;
+    width: 35%;
+    opacity: 1;
+    animation: vaiven 1.4s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+  }
+}
+@keyframes vaiven {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(290%);
   }
 }

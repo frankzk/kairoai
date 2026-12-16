@@ -17,6 +17,7 @@ vi.mock("../lib/drive-server", async (original) => ({ ...(await original<typeof 
 
 import {
   activarPublicacion,
+  anunciosDeConjunto,
   avanzarPublicacion,
   campanasDestino,
   copiarConjunto,
@@ -24,6 +25,7 @@ import {
   leerDestino,
   PRESUPUESTO_MS,
   PublicadorError,
+  SIN_PERMISO_EN_CREATIVO,
 } from "../lib/marketing-publicador-server";
 import type { Publicacion } from "../lib/marketing-publicador";
 
@@ -334,6 +336,20 @@ describe("publicar un video", () => {
     aviso.mockRestore();
   });
 
+  it("sin permiso al crear el creativo, dice que falta el acceso a la página o al Instagram de la plantilla", async () => {
+    const g = graph(
+      REGLAS_VIDEO([
+        [/^POST \/act_\d+\/adcreatives$/, () => ({ status: 400, json: { error: { code: 200, error_subcode: 1815199, type: "OAuthException", message: "Permissions error" } } })],
+      ]),
+    );
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { ultimo: r } = await hastaTerminar(pub(), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(r).toEqual({ cambios: { estado: "error", error: SIN_PERMISO_EN_CREATIVO }, seguir: false });
+    expect(SIN_PERMISO_EN_CREATIVO).toContain("Instagram");
+    expect(g.rutas().filter((x) => x === `POST /act_${CUENTA}/ads`)).toHaveLength(0);
+    aviso.mockRestore();
+  });
+
   it("si Meta le cambió el id al creativo, reconoce su anuncio por el nombre y por haber nacido después del renglón", async () => {
     const enConjunto = (creado: string) =>
       graph(REGLAS_VIDEO([[/^GET \/act_\d+\/ads$/, (l) => ({ json: { data: l.params.filtering.includes('"id"') ? [PLANTILLA_AD] : [{ id: "7770009", name: "BATANA_1512_A 1", created_time: creado, creative: { id: "otro" } }] } })]]));
@@ -502,5 +518,60 @@ describe("conjunto nuevo, destino y activación", () => {
     const estados = await estadosEnMeta(CUENTA, ["1", "2"], { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
     expect(estados.get("1")).toEqual({ clave: "revision", etiqueta: "En revisión de Meta", motivo: null });
     expect(estados.get("2")).toEqual({ clave: "rechazado", etiqueta: "Rechazado por Meta", motivo: "Afirmaciones de salud" });
+  });
+});
+
+describe("la página y el Instagram de la plantilla", () => {
+  const CON_IG = { ...PLANTILLA_AD, creative: { ...PLANTILLA_AD.creative, object_story_spec: { ...PLANTILLA_AD.creative.object_story_spec, instagram_user_id: "17841400000000001" } } };
+  const anunciosDe = (...filas: unknown[]): [RegExp, (l: Llamada) => Respuesta] => [/^GET \/act_\d+\/ads$/, () => ({ json: { data: filas } })];
+
+  it("con la página asignada al token y permiso de anuncios: nombre, Instagram y acceso", async () => {
+    const g = graph([
+      anunciosDe(CON_IG, { ...CON_IG, id: "334", name: "WSP BATANA 20" }),
+      [
+        /^GET \/me\/accounts$/,
+        () => ({ json: { data: [{ id: "876784432194385", name: "Mireva Honduras", tasks: ["ADVERTISE", "ANALYZE"], instagram_business_account: { id: "17841400000000001", username: "mireva_honduras" } }] } }),
+      ],
+    ]);
+    const anuncios = await anunciosDeConjunto(CUENTA, "222", { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(anuncios.map((a) => a.identidad)).toEqual([
+      { pagina: { id: "876784432194385", nombre: "Mireva Honduras" }, instagram: { id: "17841400000000001", usuario: "mireva_honduras" }, acceso: "si" },
+      { pagina: { id: "876784432194385", nombre: "Mireva Honduras" }, instagram: { id: "17841400000000001", usuario: "mireva_honduras" }, acceso: "si" },
+    ]);
+    // Todo salió de la lista de páginas del token: ninguna lectura más.
+    expect(g.rutas().sort()).toEqual(["GET /act_977543905316404/ads", "GET /me/accounts"]);
+  });
+
+  it("sin la página entre las del token (o sin permiso de anuncios en ella): acceso no, y el nombre se lee aparte una vez", async () => {
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const g = graph([
+      anunciosDe(PLANTILLA_AD, { ...PLANTILLA_AD, id: "334", name: "WSP BATANA 20" }),
+      [/^GET \/me\/accounts$/, () => ({ json: { data: [{ id: "651454458052149", name: "Otra", tasks: ["ADVERTISE"] }] } })],
+      [/^GET \/876784432194385$/, () => ({ json: { name: "Mireva Honduras" } })],
+    ]);
+    const anuncios = await anunciosDeConjunto(CUENTA, "222", { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(anuncios[0].identidad).toEqual({ pagina: { id: "876784432194385", nombre: "Mireva Honduras" }, instagram: null, acceso: "no" });
+    expect(g.rutas().filter((r) => r === "GET /876784432194385")).toHaveLength(1);
+
+    const soloVer = graph([
+      anunciosDe(PLANTILLA_AD),
+      [/^GET \/me\/accounts$/, () => ({ json: { data: [{ id: "876784432194385", name: "Mireva Honduras", tasks: ["ANALYZE", "MODERATE"] }] } })],
+    ]);
+    expect((await anunciosDeConjunto(CUENTA, "222", { store: "mireva-cr", env: ENV, fetcher: soloVer.fetcher }))[0].identidad?.acceso).toBe("no");
+    aviso.mockRestore();
+  });
+
+  it("si Meta no da las páginas del token, el acceso queda desconocido y la plantilla se lee igual", async () => {
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const g = graph([
+      anunciosDe(PLANTILLA_AD, { id: "335", name: "Carrusel", creative: { id: "445", object_story_spec: {} } }),
+      [/^GET \/me\/accounts$/, () => ({ status: 403, json: { error: { code: 200, message: "Permissions error" } } })],
+      [/^GET \/876784432194385$/, () => ({ status: 403, json: { error: { code: 10, message: "No permission" } } })],
+    ]);
+    const anuncios = await anunciosDeConjunto(CUENTA, "222", { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(anuncios.find((a) => a.id === "333")?.identidad).toEqual({ pagina: { id: "876784432194385", nombre: null }, instagram: null, acceso: "desconocido" });
+    expect(anuncios.find((a) => a.id === "335")).toMatchObject({ plantilla: null, identidad: null });
+    expect(JSON.stringify(aviso.mock.calls)).not.toContain(TOKEN);
+    aviso.mockRestore();
   });
 });

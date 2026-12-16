@@ -12,7 +12,7 @@
 // Lo puro (qué carpeta nombra un enlace, qué archivo sirve) está en
 // lib/drive.ts. Pruebas: tests/drive-server.test.ts.
 import { createSign } from "node:crypto";
-import { creativosDeCarpeta, type CreativoDrive } from "./drive";
+import { consultaDeCarpeta, creativosDeCarpeta, type CreativoDrive, type TipoCreativo } from "./drive";
 
 type Env = Record<string, string | undefined>;
 type Fetcher = typeof fetch;
@@ -187,20 +187,37 @@ async function pedir(ruta: string, cabeceras: Record<string, string>, deps: Driv
   return { respuesta, cuenta };
 }
 
-/** Los videos e imágenes de una carpeta (sin entrar a subcarpetas), por nombre. */
+export interface OpcionesListado {
+  /** Palabras que el nombre debe llevar (ver palabrasDeBusqueda). Vacío = todos. */
+  palabras?: string[];
+  /** Solo videos o solo imágenes. null = los dos. */
+  tipo?: TipoCreativo | null;
+  /**
+   * Qué archivos trae primero cuando hay más que el tope: "nombre" (A→Z) o
+   * "reciente" (los últimos modificados). La lista vuelve siempre por nombre.
+   */
+  orden?: "nombre" | "reciente";
+}
+
+/**
+ * Los videos e imágenes de una carpeta (sin entrar a subcarpetas), por nombre.
+ * Trae hasta PAGINA × MAX_PAGINAS; `incompleta` avisa que había más. El filtro
+ * va a Drive, no a esa lista: así encuentra archivos de toda la carpeta.
+ */
 export async function listarCreativos(
   carpeta: string,
   deps: DriveDeps = {},
+  opciones: OpcionesListado = {},
 ): Promise<{ creativos: CreativoDrive[]; incompleta: boolean }> {
   const filas: unknown[] = [];
   let pagina: string | null = null;
   let vueltas = 0;
   do {
     const consulta = new URLSearchParams({
-      q: `'${carpeta.replace(/['\\]/g, "")}' in parents and trashed = false`,
+      q: consultaDeCarpeta(carpeta.replace(/['\\]/g, ""), opciones.palabras ?? [], opciones.tipo ?? null),
       fields: CAMPOS,
       pageSize: String(PAGINA),
-      orderBy: "name",
+      orderBy: opciones.orden === "reciente" ? "modifiedTime desc" : "name",
       supportsAllDrives: "true",
       includeItemsFromAllDrives: "true",
     });
