@@ -4,9 +4,11 @@ import { generateKeyPairSync, createVerify } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   carpetaDeEnlace,
+  consultaDeCarpeta,
   creativoDe,
   creativosDeCarpeta,
   MAX_VIDEO_BYTES,
+  palabrasDeBusqueda,
   proporcionDe,
   sinExtension,
   type ArchivoDrive,
@@ -40,6 +42,28 @@ describe("enlace de carpeta", () => {
     expect(carpetaDeEnlace("https://example.com/drive/folders/" + CARPETA)).toBeNull();
     expect(carpetaDeEnlace(`https://drive.google.com/file/d/${CARPETA}/view`)).toBeNull();
     expect(carpetaDeEnlace("mi carpeta de videos")).toBeNull();
+  });
+});
+
+describe("buscar en la carpeta", () => {
+  it("parte el filtro en palabras como lo compara la pantalla, y lo acota", () => {
+    expect(palabrasDeBusqueda("  Sugar   COMPLEX ")).toEqual(["sugar", "complex"]);
+    expect(palabrasDeBusqueda("")).toEqual([]);
+    expect(palabrasDeBusqueda(null)).toEqual([]);
+    expect(palabrasDeBusqueda("a b c d e f g h")).toHaveLength(6);
+    expect(palabrasDeBusqueda("x".repeat(200))[0]).toHaveLength(60);
+  });
+
+  it("sin filtro pide solo videos e imágenes de la carpeta", () => {
+    expect(consultaDeCarpeta(CARPETA)).toBe(`'${CARPETA}' in parents and trashed = false and (mimeType contains 'video/' or mimeType contains 'image/')`);
+    expect(consultaDeCarpeta(CARPETA, [], "imagen")).toBe(`'${CARPETA}' in parents and trashed = false and mimeType contains 'image/'`);
+  });
+
+  it("cada palabra del filtro es una condición sobre el nombre, con comillas escapadas", () => {
+    expect(consultaDeCarpeta(CARPETA, ["sugar", "o'neil", "a\\b"])).toBe(
+      `'${CARPETA}' in parents and trashed = false and (mimeType contains 'video/' or mimeType contains 'image/')` +
+        ` and name contains 'sugar' and name contains 'o\\'neil' and name contains 'a\\\\b'`,
+    );
   });
 });
 
@@ -156,9 +180,31 @@ describe("leer la carpeta", () => {
     await listarCreativos(CARPETA, { env: ENV, fetcher });
     expect(primera).toEqual({ creativos: [expect.objectContaining({ id: "a", tipo: "video" })], incompleta: false });
     expect(llamadas).toHaveLength(3); // un token, dos listados
-    expect(new URL(llamadas[1].url).searchParams.get("q")).toBe(`'${CARPETA}' in parents and trashed = false`);
+    expect(new URL(llamadas[1].url).searchParams.get("q")).toBe(
+      `'${CARPETA}' in parents and trashed = false and (mimeType contains 'video/' or mimeType contains 'image/')`,
+    );
+    expect(new URL(llamadas[1].url).searchParams.get("orderBy")).toBe("name");
     expect((llamadas[1].init.headers as Record<string, string>).Authorization).toBe("Bearer tok");
     expect(llamadas[1].url).not.toContain("tok");
+  });
+
+  it("el filtro, el tipo y el orden van a Drive, sobre la carpeta entera", async () => {
+    const { fetcher, llamadas } = respuestas([TOKEN, { json: { files: [{ id: "s", name: "GC SUGAR COMPLEX 0209 (01).mp4", mimeType: "video/mp4", size: "1000" }] } }]);
+    const r = await listarCreativos(CARPETA, { env: ENV, fetcher }, { palabras: ["sugar", "0209"], tipo: "video", orden: "reciente" });
+    expect(r.creativos.map((c) => c.id)).toEqual(["s"]);
+    const pedido = new URL(llamadas[1].url).searchParams;
+    expect(pedido.get("q")).toBe(`'${CARPETA}' in parents and trashed = false and mimeType contains 'video/' and name contains 'sugar' and name contains '0209'`);
+    expect(pedido.get("orderBy")).toBe("modifiedTime desc");
+  });
+
+  it("avisa que la carpeta sigue cuando Drive manda otra página después del tope", async () => {
+    const pagina = (n: number) => ({ json: { files: [{ id: `f${n}`, name: `${n}.mp4`, mimeType: "video/mp4", size: "1000" }], nextPageToken: `p${n + 1}` } });
+    const { fetcher, llamadas } = respuestas([TOKEN, pagina(1), pagina(2), pagina(3), pagina(4), pagina(5)]);
+    const r = await listarCreativos(CARPETA, { env: ENV, fetcher });
+    expect(r.incompleta).toBe(true);
+    expect(r.creativos).toHaveLength(5);
+    expect(llamadas).toHaveLength(6); // un token y cinco páginas: no sigue de largo
+    expect(new URL(llamadas[2].url).searchParams.get("pageToken")).toBe("p2");
   });
 
   it("una carpeta sin compartir avisa con el correo de la cuenta", async () => {

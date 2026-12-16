@@ -5,6 +5,7 @@
 // lo pide la persona y el servidor vuelve a comprobarlo todo
 // (app/api/marketing/publicador/route.ts).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { palabrasDeBusqueda } from "@/lib/drive";
 import { marketingStoreInfo } from "@/lib/marketing-stores";
 import { useMarketingStore } from "./MarketingStoreContext";
 import s from "./publicador.module.css";
@@ -119,6 +120,13 @@ const ddmm = (zona: string) => {
   const partes = new Intl.DateTimeFormat("es-CR", { timeZone: zona, day: "2-digit", month: "2-digit" }).formatToParts(new Date());
   return `${partes.find((p) => p.type === "day")?.value ?? ""}${partes.find((p) => p.type === "month")?.value ?? ""}`;
 };
+/** Lo ya cargado más lo que trajo una búsqueda en Drive: sin repetir (gana lo nuevo) y por nombre. */
+const sumarCreativos = (actual: Creativo[] | null, nuevos: Creativo[]): Creativo[] | null => {
+  if (!actual) return actual;
+  const porId = new Map(actual.map((c) => [c.id, c]));
+  for (const c of nuevos) porId.set(c.id, c);
+  return Array.from(porId.values()).sort((a, b) => a.nombre.localeCompare(b.nombre, "es", { numeric: true }));
+};
 
 /* ------------------------------------------------------------- Componente */
 
@@ -170,19 +178,31 @@ export function PublicadorView() {
   const [carpetaError, setCarpetaError] = useState("");
   const [cargandoCarpeta, setCargandoCarpeta] = useState(false);
   const [incompleta, setIncompleta] = useState(false);
+  // La carpeta abierta: su enlace y una marca nueva en cada apertura, para
+  // repetir las búsquedas en Drive al pulsar "Actualizar".
+  const [abierta, setAbierta] = useState<{ enlace: string; vez: number } | null>(null);
+  // Sube en cada apertura y al cambiar de tienda: una respuesta de Drive que
+  // llega después se descarta en vez de mezclarse con otra carpeta.
+  const generacion = useRef(0);
+  // Búsquedas en Drive ya hechas en esta carpeta → si quedaron incompletas.
+  const yaBuscadas = useRef(new Map<string, boolean>());
   const abrirCarpeta = useCallback(
     async (valor: string) => {
       if (!valor.trim()) return;
+      const mia = ++generacion.current;
       setCargandoCarpeta(true);
       setCarpetaError("");
       const r = await api<{ creativos: Creativo[]; incompleta: boolean }>(`/carpeta?enlace=${encodeURIComponent(valor.trim())}`);
+      if (mia !== generacion.current) return;
       setCargandoCarpeta(false);
       if (!r.ok) {
         setCarpetaError(r.error);
         return;
       }
+      yaBuscadas.current.clear();
       setCreativos(r.datos.creativos);
       setIncompleta(r.datos.incompleta);
+      setAbierta({ enlace: valor.trim(), vez: mia });
       setElegidos([]);
       try {
         window.localStorage.setItem(claveCarpeta, valor.trim());
@@ -199,7 +219,11 @@ export function PublicadorView() {
     } catch {
       setEnlace("");
     }
+    generacion.current += 1;
+    setCargandoCarpeta(false);
     setCreativos(null);
+    setIncompleta(false);
+    setAbierta(null);
   }, [claveCarpeta]);
 
   /* Cuadrícula */
@@ -209,8 +233,8 @@ export function PublicadorView() {
   const [orden, setOrden] = useState<"nombre" | "reciente">("nombre");
   const [elegidos, setElegidos] = useState<string[]>([]);
   const [viendo, setViendo] = useState<Creativo | null>(null);
+  const palabras = useMemo(() => palabrasDeBusqueda(busqueda), [busqueda]);
   const visibles = useMemo(() => {
-    const palabras = busqueda.toLowerCase().split(/\s+/).filter(Boolean);
     const filtrados = (creativos ?? []).filter(
       (c) =>
         (tipo === "todos" || c.tipo === tipo) &&
@@ -218,7 +242,52 @@ export function PublicadorView() {
         palabras.every((p) => c.nombre.toLowerCase().includes(p)),
     );
     return orden === "reciente" ? [...filtrados].sort((a, b) => (b.modificado ?? "").localeCompare(a.modificado ?? "")) : filtrados;
-  }, [creativos, busqueda, tipo, soloNuevos, orden]);
+  }, [creativos, palabras, tipo, soloNuevos, orden]);
+
+  // Una carpeta de más de 1.000 archivos llega con los primeros 1.000 por
+  // nombre. El filtro, el tipo y "Más recientes" se piden entonces a Drive
+  // sobre la carpeta entera, y lo que llega se suma a lo ya cargado.
+  const [buscandoEnDrive, setBuscandoEnDrive] = useState(false);
+  const [busquedaIncompleta, setBusquedaIncompleta] = useState(false);
+  const [busquedaError, setBusquedaError] = useState("");
+  const consultaDrive =
+    incompleta && abierta && (palabras.length > 0 || tipo !== "todos" || orden === "reciente")
+      ? new URLSearchParams({ buscar: palabras.join(" "), tipo, orden }).toString()
+      : "";
+  useEffect(() => {
+    setBusquedaError("");
+    if (!consultaDrive || !abierta) {
+      setBuscandoEnDrive(false);
+      setBusquedaIncompleta(false);
+      return;
+    }
+    const hecha = yaBuscadas.current.get(consultaDrive);
+    if (hecha !== undefined) {
+      setBuscandoEnDrive(false);
+      setBusquedaIncompleta(hecha);
+      return;
+    }
+    const mia = generacion.current;
+    let vigente = true;
+    setBuscandoEnDrive(true);
+    // Espera a que se deje de escribir antes de preguntar a Drive.
+    const pausa = window.setTimeout(async () => {
+      const r = await api<{ creativos: Creativo[]; incompleta: boolean }>(`/carpeta?enlace=${encodeURIComponent(abierta.enlace)}&${consultaDrive}`);
+      if (!vigente || mia !== generacion.current) return;
+      setBuscandoEnDrive(false);
+      if (!r.ok) {
+        setBusquedaError(r.error);
+        return;
+      }
+      yaBuscadas.current.set(consultaDrive, r.datos.incompleta);
+      setBusquedaIncompleta(r.datos.incompleta);
+      setCreativos((actual) => sumarCreativos(actual, r.datos.creativos));
+    }, 400);
+    return () => {
+      vigente = false;
+      window.clearTimeout(pausa);
+    };
+  }, [consultaDrive, abierta, api]);
   const tope = estado?.limites.lote ?? 20;
   const alternar = (c: Creativo) => {
     if (c.problemas.length) return;
@@ -622,7 +691,8 @@ export function PublicadorView() {
             </div>
             <div className={s.conteo}>
               <span>
-                {visibles.length} de {creativos.length} creativos · <strong>{elegidos.length}</strong> elegidos (máx. {tope})
+                {visibles.length} de {incompleta ? "más de 1.000" : creativos.length} creativos · <strong>{elegidos.length}</strong> elegidos (máx. {tope})
+                {buscandoEnDrive && " · buscando en toda la carpeta…"}
               </span>
               <span className={s.conteoAcciones}>
                 <button
@@ -642,9 +712,21 @@ export function PublicadorView() {
                 </button>
               </span>
             </div>
-            {incompleta && <p className={s.nota}>La carpeta tiene más de 1.000 archivos: se muestran los primeros. Usa una carpeta más chica o muévelos a subcarpetas.</p>}
+            {incompleta && (
+              <p className={s.nota}>
+                La carpeta tiene más de 1.000 archivos: sin filtro se ven los primeros 1.000 por nombre. El filtro, el tipo y «Más recientes» buscan en toda la carpeta (por el inicio de cada palabra del nombre).
+              </p>
+            )}
+            {busquedaIncompleta && palabras.length > 0 && <p className={s.nota}>Más de 1.000 archivos coinciden con el filtro: se muestran los primeros. Agrega otra palabra para acotar.</p>}
+            {busquedaError && <p className={s.error}>No se pudo buscar en toda la carpeta: {busquedaError}</p>}
             {visibles.length === 0 ? (
-              <p className={s.vacio}>{creativos.length ? "Ningún creativo coincide con el filtro." : "Esta carpeta no tiene videos ni imágenes (las subcarpetas no se abren)."}</p>
+              <p className={s.vacio}>
+                {buscandoEnDrive
+                  ? "Buscando en toda la carpeta…"
+                  : creativos.length
+                    ? "Ningún creativo coincide con el filtro."
+                    : "Esta carpeta no tiene videos ni imágenes (las subcarpetas no se abren)."}
+              </p>
             ) : (
               <ul className={s.cuadricula}>
                 {visibles.map((c) => {

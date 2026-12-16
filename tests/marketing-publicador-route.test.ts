@@ -144,6 +144,22 @@ describe("quién entra al Publicador", () => {
   });
 });
 
+describe("leer la carpeta", () => {
+  it("el filtro, el tipo y el orden llegan a Drive; sin ellos, la carpeta entera por nombre", async () => {
+    mocks.drive.listarCreativos.mockResolvedValue({ creativos: [], incompleta: true });
+    mocks.db.publicadosPorMd5.mockResolvedValue(new Map());
+    const pedir = (extra: string) => carpeta(new NextRequest(`http://x/api/marketing/publicador/carpeta?store=mireva-cr&enlace=${ARCHIVO}${extra}`));
+
+    const res = await pedir("&buscar=%20Sugar%20%200209&tipo=video&orden=reciente");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ incompleta: true, creativos: [] });
+    expect(mocks.drive.listarCreativos).toHaveBeenLastCalledWith(ARCHIVO, undefined, { palabras: ["sugar", "0209"], tipo: "video", orden: "reciente" });
+
+    await pedir("&tipo=todos&orden=otro");
+    expect(mocks.drive.listarCreativos).toHaveBeenLastCalledWith(ARCHIVO, undefined, { palabras: [], tipo: null, orden: "nombre" });
+  });
+});
+
 describe("armar un lote", () => {
   it("en un conjunto existente anota un renglón por archivo, con quién lo pidió, y no crea nada en Meta", async () => {
     const res = await POST(post(lote()));

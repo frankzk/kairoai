@@ -64,6 +64,42 @@ export function carpetaDeEnlace(texto: string | null | undefined): string | null
     : null;
 }
 
+/** Cuántas palabras de un filtro se mandan a Drive, y cuánto puede medir cada una. */
+const MAX_PALABRAS = 6;
+const MAX_LARGO_PALABRA = 60;
+
+/**
+ * Las palabras de un filtro por nombre, como las compara la pantalla: en
+ * minúscula y sin espacios. Acotadas para que la consulta a Drive no crezca.
+ */
+export function palabrasDeBusqueda(texto: string | null | undefined): string[] {
+  return (texto ?? "")
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, MAX_PALABRAS)
+    .map((p) => p.slice(0, MAX_LARGO_PALABRA));
+}
+
+/** Un texto entre comillas simples para la consulta de Drive. */
+const literal = (valor: string) => `'${valor.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+
+/**
+ * La consulta `q` de `files.list`: los videos y/o imágenes de la carpeta (sin
+ * entrar a subcarpetas) y, si hay filtro, solo los que lo llevan en el nombre.
+ * Drive compara por el INICIO de cada palabra, sin distinguir mayúsculas:
+ * "sugar" encuentra "GC SUGAR COMPLEX.mp4".
+ */
+export function consultaDeCarpeta(carpeta: string, palabras: string[] = [], tipo: TipoCreativo | null = null): string {
+  const tipos =
+    tipo === "video"
+      ? "mimeType contains 'video/'"
+      : tipo === "imagen"
+        ? "mimeType contains 'image/'"
+        : "(mimeType contains 'video/' or mimeType contains 'image/')";
+  return [`${literal(carpeta)} in parents`, "trashed = false", tipos, ...palabras.map((p) => `name contains ${literal(p)}`)].join(" and ");
+}
+
 /** La proporción más cercana de las que usa Meta; "otra" si no se parece a ninguna. */
 export function proporcionDe(width: number | null, height: number | null): string | null {
   if (!width || !height || width <= 0 || height <= 0) return null;
