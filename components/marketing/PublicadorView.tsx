@@ -6,7 +6,7 @@
 // (app/api/marketing/publicador/route.ts).
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { palabrasDeBusqueda } from "@/lib/drive";
-import { marcarPublicados } from "@/lib/marketing-publicador";
+import { avisoDeVolumen, marcarPublicados, type VolumenPagina } from "@/lib/marketing-publicador";
 import { marketingStoreInfo } from "@/lib/marketing-stores";
 import { useMarketingStore } from "./MarketingStoreContext";
 import s from "./publicador.module.css";
@@ -234,6 +234,14 @@ const textoInstagram = (i: Identidad) =>
   !i.instagram ? "Sin cuenta propia (en Instagram sale con la página)" : i.instagram.usuario ? `@${i.instagram.usuario}` : `ID ${i.instagram.id}`;
 
 /** "8 s", "1 min 05 s": cuánto lleva algo, sin prometer cuánto falta. */
+/** «2:05» para una cuenta atrás. */
+const restante = (ms: number) => {
+  const seg = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(seg / 60)}:${String(seg % 60).padStart(2, "0")}`;
+};
+/** Cuántas pausas seguidas por el límite de Meta aguanta un anuncio antes de detenerse. */
+const PAUSAS_MAX = 6;
+
 const transcurrido = (desde: number, ahora: number) => {
   const seg = Math.max(0, Math.floor((ahora - desde) / 1000));
   return seg < 60 ? `${seg} s` : `${Math.floor(seg / 60)} min ${String(seg % 60).padStart(2, "0")} s`;
@@ -647,13 +655,23 @@ export function PublicadorView() {
   const [esperando, setEsperando] = useState<number[]>([]);
   /** Mientras Kairo arma el lote (plantilla, archivos, conjunto nuevo): antes de que exista ningún anuncio. */
   const [armando, setArmando] = useState<{ desde: number; total: number; conjunto: string | null } | null>(null);
+  /**
+   * Hasta cuándo pidió Meta no enviarle nada (límite de solicitudes de la cuenta).
+   * Es de toda la cola: los dos turnos esperan y siguen solos al terminar.
+   */
+  const pausaRef = useRef(0);
+  const [pausaHasta, setPausaHasta] = useState<number | null>(null);
   const [ahora, setAhora] = useState(() => Date.now());
   useEffect(() => {
-    if (!armando) return;
+    if (!armando && !pausaHasta) return;
     setAhora(Date.now());
     const reloj = setInterval(() => setAhora(Date.now()), 1000);
     return () => clearInterval(reloj);
-  }, [armando]);
+  }, [armando, pausaHasta]);
+  useEffect(() => {
+    if (pausaHasta && ahora >= pausaHasta) setPausaHasta(null);
+  }, [ahora, pausaHasta]);
+  const enPausa = pausaHasta != null && pausaHasta > ahora;
   const [loteAviso, setLoteAviso] = useState("");
   const ponerError = useCallback((id: number, error: string) => {
     setLote((actual) => actual.map((x) => (x.id === id ? { ...x, error } : x)));
@@ -671,14 +689,32 @@ export function PublicadorView() {
       corriendo.current.add(id);
       setActivos((actual) => [...actual, id]);
       try {
+        let pausas = 0;
         for (let vuelta = 0; vuelta < 400; vuelta++) {
-          const r = await api<{ publicacion: Publicacion; seguir?: boolean; ocupado?: boolean }>("", { accion: "paso", id, simple });
+          // Si Meta pidió una pausa (a este o al otro turno), nadie le escribe hasta que pase.
+          const falta = pausaRef.current - Date.now();
+          if (falta > 0) await espera(falta);
+          const r = await api<{ publicacion: Publicacion; seguir?: boolean; ocupado?: boolean; espera?: number }>("", { accion: "paso", id, simple });
           if (!r.ok) {
             // 429/502/504 o sin red: se corta aquí y el renglón ofrece «Continuar».
             ponerError(id, `${r.error} Lo ya subido no se pierde: pulsa «Continuar».`);
             return;
           }
           poner(r.datos.publicacion);
+          if (r.datos.espera) {
+            pausas += 1;
+            if (pausas > PAUSAS_MAX) {
+              ponerError(id, "Meta sigue limitando las solicitudes de esta cuenta. Pulsa «Continuar» más tarde: lo ya subido no se pierde.");
+              return;
+            }
+            const hasta = Date.now() + r.datos.espera * 1000;
+            if (hasta > pausaRef.current) {
+              pausaRef.current = hasta;
+              setPausaHasta(hasta);
+            }
+            continue;
+          }
+          pausas = 0;
           if (!r.datos.seguir) return;
           await espera(r.datos.ocupado ? 5000 : r.datos.publicacion.estado === "procesando" ? 4000 : 300);
         }
@@ -762,6 +798,24 @@ export function PublicadorView() {
     correrVarios(r.datos.publicaciones.map((p) => p.id));
   };
 
+  /**
+   * Antes de activar: cuántos anuncios activos o en revisión tiene cada página
+   * contra su tope en Meta. Si no se puede leer, no se muestra nada.
+   */
+  const [volumen, setVolumen] = useState<VolumenPagina[] | null>(null);
+  const pedidoDeVolumen = useRef(0);
+  const abrirActivar = (ids: number[]) => {
+    setConfirmar({ activar: ids });
+    setVolumen(null);
+    const pedido = ++pedidoDeVolumen.current;
+    const cuentasDe = Array.from(new Set([...lote, ...(recientes ?? [])].filter((p) => ids.includes(p.id)).map((p) => p.cuenta)));
+    Promise.all(cuentasDe.map((c) => api<{ paginas: VolumenPagina[] }>(`?ver=volumen&cuenta=${c}`))).then((rs) => {
+      if (pedido !== pedidoDeVolumen.current) return;
+      const paginas = new Map<string, VolumenPagina>();
+      for (const r of rs) if (r.ok) for (const p of r.datos.paginas) paginas.set(p.id, p);
+      setVolumen(Array.from(paginas.values()));
+    });
+  };
   const activar = async (ids: number[]) => {
     setConfirmar(null);
     setEnviando(true);
@@ -835,6 +889,7 @@ export function PublicadorView() {
 
   /** Lo que dice la etiqueta de un anuncio sin terminar: si corre, su etapa; si no, si espera turno o se detuvo. */
   const etiquetaDe = (p: Publicacion): { texto: string; clave: string } => {
+    if (enPausa && sinTerminar(p) && activos.includes(p.id)) return { texto: "Pausa de Meta", clave: "pendiente" };
     if (!sinTerminar(p) || activos.includes(p.id)) {
       const pct = p.estado === "subiendo" && p.avance != null ? ` ${Math.round(p.avance * 100)} %` : "";
       return { texto: p.estado === "pendiente" ? "Empezando" : `${ETIQUETA_ESTADO[p.estado]}${pct}`, clave: p.estado };
@@ -908,7 +963,7 @@ export function PublicadorView() {
           </>
         )}
         {p.estado === "creado" && (
-          <button type="button" className={s.boton} onClick={() => setConfirmar({ activar: [p.id] })}>
+          <button type="button" className={s.boton} onClick={() => abrirActivar([p.id])}>
             Activar
           </button>
         )}
@@ -1312,9 +1367,15 @@ export function PublicadorView() {
               ))}
           </ul>
           {loteAviso && <p className={s.aviso}>{loteAviso}</p>}
+          {enPausa && pausaHasta && (
+            <p className={s.aviso} role="status">
+              Meta pidió una pausa: la cuenta llegó a su límite de solicitudes. Kairo sigue solo en <span className={s.reloj}>{restante(pausaHasta - ahora)}</span>, sin
+              perder lo ya subido. No cierres esta pestaña.
+            </p>
+          )}
           <ul className={s.filas}>{lote.map((p) => fila(p, true))}</ul>
           <div className={s.cierre}>
-            <button type="button" className={s.botonFuerte} disabled={!porActivar.length || enviando} onClick={() => setConfirmar({ activar: porActivar })}>
+            <button type="button" className={s.botonFuerte} disabled={!porActivar.length || enviando} onClick={() => abrirActivar(porActivar)}>
               Activar los {porActivar.length} creados
             </button>
             <span className={s.nota}>{enMarcha ? "No cierres esta pestaña mientras se suben los videos. Si la cierras, puedes continuar desde «Publicados recientemente»." : "Meta revisa cada anuncio aunque esté en pausa."}</span>
@@ -1347,7 +1408,15 @@ export function PublicadorView() {
           ) : (
             <>
               <BarraLote r={resumen} chica />
-              <span className={s.muelleTexto}>{textoResumen(resumen)}</span>
+              <span className={s.muelleTexto}>
+                {textoResumen(resumen)}
+                {enPausa && pausaHasta && (
+                  <>
+                    {" "}
+                    · pausa de Meta, sigue en <span className={s.reloj}>{restante(pausaHasta - ahora)}</span>
+                  </>
+                )}
+              </span>
             </>
           )}
           <button type="button" className={s.botonPlano} onClick={irAlProgreso}>
@@ -1437,6 +1506,7 @@ export function PublicadorView() {
                   Activar {confirmar.activar.length} {confirmar.activar.length === 1 ? "anuncio" : "anuncios"}
                 </h4>
                 <p className={s.nota}>Empiezan a correr en cuanto Meta los apruebe y usan el presupuesto de su campaña. Si el conjunto es nuevo, también se activa.</p>
+                <VolumenDePaginas volumen={volumen} nuevos={confirmar.activar.length} />
                 <div className={s.dialogoPie}>
                   <button type="button" className={s.botonPlano} onClick={() => setConfirmar(null)}>
                     Volver
@@ -1451,6 +1521,23 @@ export function PublicadorView() {
         </div>
       )}
     </section>
+  );
+}
+
+/* ------------------------------------------- Anuncios activos por página */
+
+/** Cuántos anuncios activos o en revisión tiene la página y si con estos se pasa del tope de Meta. */
+function VolumenDePaginas({ volumen, nuevos }: { volumen: VolumenPagina[] | null; nuevos: number }) {
+  if (!volumen) return <p className={s.nota}>Revisando cuántos anuncios activos tiene la página…</p>;
+  const aviso = avisoDeVolumen(volumen, nuevos);
+  if (!aviso) return null;
+  return (
+    <div className={aviso.nivel === "ok" ? s.volumen : s.aviso} role={aviso.nivel === "pasa" ? "alert" : undefined}>
+      {aviso.lineas.map((linea) => (
+        <p key={linea}>{linea}</p>
+      ))}
+      {aviso.consejo && <p>{aviso.consejo}</p>}
+    </div>
   );
 }
 

@@ -15,6 +15,8 @@
 //
 // Lecturas, siempre por los bordes de la cuenta (NUNCA `?ids=`: Meta rechazó
 // esa consulta en estas cuentas, ver lib/marketing-publicidad-server.ts).
+// Con el límite de solicitudes, el tiempo de espera sale de las cabeceras de
+// uso de Meta (esperaDeMeta) y un anuncio a medias espera en vez de fallar.
 //
 // Nunca se reenvía el mensaje técnico de Meta; de un rechazo se muestra solo
 // el título y la explicación que Meta escribe para la persona (falloDeMeta).
@@ -31,17 +33,22 @@ import {
 import {
   anuncioNuevo,
   creativoNuevo,
+  ESPERA_SIN_DATO_SEG,
+  esperaDeMeta,
   estadoEnMeta,
   falloDeMeta,
   formasDeMejoras,
   limpiarNombre,
   motivoDeRechazo,
   plantillaDeAnuncio,
+  textoDeLimite,
+  volumenDePaginas,
   type AvanceSubida,
   type FalloPublicador,
   type MedioNuevo,
   type PlantillaCreativo,
   type Publicacion,
+  type VolumenPagina,
 } from "./marketing-publicador";
 import type { FinanceStoreCode } from "./store-config";
 
@@ -84,6 +91,8 @@ export class PublicadorError extends Error {
     readonly fallo: FalloPublicador | "config" | "datos",
     readonly texto: string,
     readonly status = 502,
+    /** Con el límite de solicitudes: cuántos segundos pidió Meta esperar (null si no lo dijo). */
+    readonly esperaSeg: number | null = null,
   ) {
     super(texto);
     this.name = "PublicadorError";
@@ -115,17 +124,9 @@ function avisar(graph: Pick<Graph, "token">, paso: string, detalle: Json) {
   console.warn(`[publicador] ${paso}: ${graph.token ? text.split(graph.token).join("***") : text}`);
 }
 
-function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json): PublicadorError {
+function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json, cabeceras?: Headers): PublicadorError {
   const error = obj(cuerpo.error);
   const code = Number.isInteger(Number(error.code)) ? Number(error.code) : null;
-  avisar(graph, paso, {
-    http,
-    code,
-    subcode: error.error_subcode ?? null,
-    type: error.type ?? null,
-    trace: error.fbtrace_id ?? null,
-    message: typeof error.message === "string" ? error.message : null,
-  });
   const f = falloDeMeta({
     // Un 200 sin lo esperado no se entiende: no se sabe si creó algo.
     http: http >= 200 && http < 300 ? 0 : http,
@@ -134,18 +135,36 @@ function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json): 
     userTitle: error.error_user_title,
     userMsg: error.error_user_msg,
   });
+  // Con el límite, Meta dice en las cabeceras cuánto falta para recuperar el cupo.
+  const uso =
+    f.fallo === "limite" && cabeceras
+      ? esperaDeMeta({ negocio: cabeceras.get("x-business-use-case-usage"), cuenta: cabeceras.get("x-ad-account-usage") })
+      : null;
+  // Encender: Meta deja cambiar un mismo conjunto una vez cada 30 segundos
+  // (16/12/2026: código 613, subcódigo 4841018); no son «unos minutos».
+  const cada30 = code === 613 && paso.startsWith("activar") && /30 seconds/i.test(String(error.message ?? ""));
+  const esperaSeg = f.fallo !== "limite" ? null : cada30 ? 30 : (uso?.segundos ?? null);
+  avisar(graph, paso, {
+    http,
+    code,
+    subcode: error.error_subcode ?? null,
+    type: error.type ?? null,
+    trace: error.fbtrace_id ?? null,
+    message: typeof error.message === "string" ? error.message : null,
+    ...(uso ? { espera: uso.segundos, acceso: uso.acceso } : {}),
+  });
   // El creativo usa la página y la cuenta de Instagram del anuncio plantilla:
   // sin permiso ahí, lo que falta es el acceso del token de Kairo a una de las
   // dos, no a la cuenta publicitaria (16/12/2026: código 200, subcódigo 1815199).
-  // Encender: Meta deja cambiar un mismo conjunto una vez cada 30 segundos
-  // (16/12/2026: código 613, subcódigo 4841018); no son «unos minutos».
   const texto =
     f.fallo === "permiso" && paso === "creativo"
       ? SIN_PERMISO_EN_CREATIVO
-      : code === 613 && paso.startsWith("activar") && /30 seconds/i.test(String(error.message ?? ""))
+      : cada30
         ? CADA_30_SEGUNDOS
-        : f.texto;
-  return new PublicadorError(f.fallo, texto, f.fallo === "limite" ? 429 : f.fallo === "rechazado" ? 422 : 502);
+        : f.fallo === "limite"
+          ? textoDeLimite(esperaSeg)
+          : f.texto;
+  return new PublicadorError(f.fallo, texto, f.fallo === "limite" ? 429 : f.fallo === "rechazado" ? 422 : 502, esperaSeg);
 }
 
 export const CADA_30_SEGUNDOS = "Meta deja cambiar el mismo conjunto una vez cada 30 segundos. Espera medio minuto y pulsa «Activar» otra vez.";
@@ -172,7 +191,7 @@ async function pedir(graph: Graph, paso: string, url: string, init: RequestInit 
     throw new PublicadorError(f.fallo, f.texto);
   }
   const cuerpo = obj(await respuesta.json().catch(() => null));
-  if (!respuesta.ok || cuerpo.error) throw errorDeCuerpo(graph, paso, respuesta.status, cuerpo);
+  if (!respuesta.ok || cuerpo.error) throw errorDeCuerpo(graph, paso, respuesta.status, cuerpo, respuesta.headers);
   return cuerpo;
 }
 
@@ -579,6 +598,29 @@ export async function estadosEnMeta(cuenta: string, anuncios: string[], deps: Pu
   return salida;
 }
 
+/**
+ * Cuántos anuncios activos o en revisión tiene cada página que usa la cuenta,
+ * contra el tope que Meta le pone según lo que gasta la página. Los anuncios
+ * en pausa no cuentan. Si Meta no acepta los campos pedidos, se lee con los
+ * que Meta da por omisión.
+ */
+export async function volumenDeAnuncios(cuenta: string, deps: PublicadorDeps): Promise<VolumenPagina[]> {
+  const graph = graphOf(deps);
+  const leerCon = (campos: string | null) => {
+    const url = new URL(`${cuentaDe(graph, cuenta)}/ads_volume`);
+    url.searchParams.set("show_breakdown_by_actor", "true");
+    if (campos) url.searchParams.set("fields", campos);
+    url.searchParams.set("limit", "50");
+    return paginas(graph, "anuncios por página", url);
+  };
+  try {
+    return volumenDePaginas(await leerCon("actor_id,actor_name,ads_running_or_in_review_count,limit_on_ads_running_or_in_review"));
+  } catch (fallo) {
+    if (!(fallo instanceof PublicadorError) || fallo.fallo !== "rechazado") throw fallo;
+    return volumenDePaginas(await leerCon(null));
+  }
+}
+
 /* --------------------------------------------------------------- Escrituras */
 
 /**
@@ -744,6 +786,8 @@ async function portadaDeVideo(graph: Graph, pub: Publicacion, video: string, dep
 export interface ResultadoPaso {
   cambios: Partial<Pick<Publicacion, "estado" | "avance" | "video_id" | "image_hash" | "creative_id" | "ad_id" | "error">>;
   seguir: boolean;
+  /** Meta limitó las solicitudes: seguir después de tantos segundos, sin marcar error. */
+  esperaSeg?: number;
 }
 
 /** Guarda el avance a mitad de un paso (la subida de un video dura varias llamadas). */
@@ -883,6 +927,9 @@ export async function avanzarPublicacion(
         );
     return { cambios: { estado: "creado", ad_id: adId, creative_id: creativeId, error: null }, seguir: false };
   } catch (fallo) {
+    // Límite de solicitudes: lo ya subido quedó guardado y nada se creó a medias.
+    // El anuncio no queda en error: la pantalla espera lo que pidió Meta y sigue sola.
+    if (fallo instanceof PublicadorError && fallo.fallo === "limite") return { cambios: {}, seguir: true, esperaSeg: fallo.esperaSeg ?? ESPERA_SIN_DATO_SEG };
     if (fallo instanceof PublicadorError) return error(fallo.texto);
     if (fallo instanceof DriveError) return error(textoDeFalloDrive(fallo));
     console.warn("[publicador] paso:", fallo instanceof Error ? fallo.message : fallo);
