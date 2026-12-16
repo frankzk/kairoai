@@ -306,6 +306,19 @@ async function anunciosPor(graph: Graph, cuenta: string, campo: "adset.id" | "id
   return paginas(graph, "anuncios", url);
 }
 
+/**
+ * Con qué página y qué cuenta de Instagram sale el anuncio (las de la
+ * plantilla), y si el token de Kairo puede anunciar con esa página. Sin ese
+ * acceso Meta crea el conjunto pero rechaza cada anuncio al crear el creativo
+ * (16/12/2026: código 200, subcódigo 1815199).
+ */
+export interface IdentidadPlantilla {
+  pagina: { id: string; nombre: string | null };
+  instagram: { id: string; usuario: string | null } | null;
+  /** "desconocido" si Meta no lo dice: no bloquea nada. */
+  acceso: "si" | "no" | "desconocido";
+}
+
 export interface AnuncioPlantilla {
   id: string;
   nombre: string;
@@ -313,12 +326,84 @@ export interface AnuncioPlantilla {
   /** null = no sirve de plantilla; `motivo` dice por qué. */
   plantilla: PlantillaCreativo | null;
   motivo: string | null;
+  identidad: IdentidadPlantilla | null;
 }
 
-/** Los anuncios de un conjunto, cada uno leído como posible plantilla. */
+interface PaginaDelToken {
+  nombre: string | null;
+  /** Puede crear anuncios con ella (tarea ADVERTISE o MANAGE, o Meta no dice las tareas). */
+  anuncios: boolean;
+  instagram: { id: string; usuario: string | null } | null;
+}
+
+/**
+ * Las páginas asignadas a quien es dueño del token (el usuario del sistema
+ * de Kairo), con su Instagram. null si Meta no las da (p. ej. un token sin
+ * `pages_show_list`): entonces el acceso queda "desconocido".
+ */
+async function paginasDelToken(graph: Graph): Promise<Map<string, PaginaDelToken> | null> {
+  try {
+    const url = new URL(`${raiz(graph)}/me/accounts`);
+    url.searchParams.set("fields", "id,name,tasks,instagram_business_account{id,username}");
+    url.searchParams.set("limit", "100");
+    const mapa = new Map<string, PaginaDelToken>();
+    for (const f of await paginas(graph, "páginas del token", url)) {
+      if (!ID.test(str(f.id))) continue;
+      const tareas = arr(f.tasks).map(str);
+      const ig = obj(f.instagram_business_account);
+      mapa.set(str(f.id), {
+        nombre: str(f.name) || null,
+        anuncios: !tareas.length || tareas.includes("ADVERTISE") || tareas.includes("MANAGE"),
+        instagram: ID.test(str(ig.id)) ? { id: str(ig.id), usuario: str(ig.username) || null } : null,
+      });
+    }
+    return mapa;
+  } catch {
+    return null;
+  }
+}
+
+/** Un campo de un objeto de Meta, o null si no se puede leer (no corta nada). */
+async function campoDe(graph: Graph, id: string, campo: "name" | "username"): Promise<string | null> {
+  try {
+    const url = new URL(`${raiz(graph)}/${id}`);
+    url.searchParams.set("fields", campo);
+    return str((await leer(graph, "nombre de la identidad", url))[campo]) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Página e Instagram de cada plantilla, con una sola lectura por página o cuenta distinta. */
+async function identidades(graph: Graph, plantillas: PlantillaCreativo[], delToken: Map<string, PaginaDelToken> | null) {
+  const nombres = new Map<string, Promise<string | null>>();
+  const nombre = (id: string, campo: "name" | "username", conocido: string | null | undefined) => {
+    if (conocido) return Promise.resolve(conocido);
+    if (!nombres.has(id)) nombres.set(id, campoDe(graph, id, campo));
+    return nombres.get(id) as Promise<string | null>;
+  };
+  return Promise.all(
+    plantillas.map(async (p): Promise<IdentidadPlantilla> => {
+      const pagina = delToken?.get(p.pageId);
+      const igConocido = pagina?.instagram?.id === p.instagramUserId ? pagina.instagram.usuario : null;
+      const [nombrePagina, usuario] = await Promise.all([
+        nombre(p.pageId, "name", pagina?.nombre),
+        p.instagramUserId ? nombre(p.instagramUserId, "username", igConocido) : Promise.resolve(null),
+      ]);
+      return {
+        pagina: { id: p.pageId, nombre: nombrePagina },
+        instagram: p.instagramUserId ? { id: p.instagramUserId, usuario } : null,
+        acceso: !delToken ? "desconocido" : pagina?.anuncios ? "si" : "no",
+      };
+    }),
+  );
+}
+
+/** Los anuncios de un conjunto, cada uno leído como posible plantilla (con su página e Instagram). */
 export async function anunciosDeConjunto(cuenta: string, conjunto: string, deps: PublicadorDeps): Promise<AnuncioPlantilla[]> {
   const graph = graphOf(deps);
-  return (await anunciosPor(graph, cuenta, "adset.id", [conjunto]))
+  const [filas, delToken] = await Promise.all([anunciosPor(graph, cuenta, "adset.id", [conjunto]), paginasDelToken(graph)]);
+  const anuncios = filas
     .filter((f) => ID.test(str(f.id)))
     .map((f) => {
       const leida = plantillaDeAnuncio(f);
@@ -328,9 +413,14 @@ export async function anunciosDeConjunto(cuenta: string, conjunto: string, deps:
         estado: str(f.effective_status),
         plantilla: "plantilla" in leida ? leida.plantilla : null,
         motivo: "error" in leida ? leida.error : null,
+        identidad: null as IdentidadPlantilla | null,
       };
     })
     .sort((a, b) => Number(b.estado === "ACTIVE") - Number(a.estado === "ACTIVE") || a.nombre.localeCompare(b.nombre, "es", { numeric: true }));
+  const conPlantilla = anuncios.filter((a) => a.plantilla);
+  const leidas = await identidades(graph, conPlantilla.map((a) => a.plantilla as PlantillaCreativo), delToken);
+  conPlantilla.forEach((a, i) => (a.identidad = leidas[i]));
+  return anuncios;
 }
 
 /** La plantilla de UN anuncio, releída en el servidor. */

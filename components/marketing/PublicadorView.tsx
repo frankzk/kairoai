@@ -4,7 +4,7 @@
 // PAUSA; activar es otro clic. La pantalla nunca decide nada sola: cada paso
 // lo pide la persona y el servidor vuelve a comprobarlo todo
 // (app/api/marketing/publicador/route.ts).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { palabrasDeBusqueda } from "@/lib/drive";
 import { marketingStoreInfo } from "@/lib/marketing-stores";
 import { useMarketingStore } from "./MarketingStoreContext";
@@ -59,12 +59,20 @@ interface Plantilla {
   descripciones: string[];
   miniatura: string | null;
 }
+/** La página y el Instagram con los que sale el anuncio (los de la plantilla). */
+interface Identidad {
+  pagina: { id: string; nombre: string | null };
+  instagram: { id: string; usuario: string | null } | null;
+  /** Si el usuario del sistema de Kairo puede anunciar con esa página. */
+  acceso: "si" | "no" | "desconocido";
+}
 interface Anuncio {
   id: string;
   nombre: string;
   estado: string;
   plantilla: Plantilla | null;
   motivo: string | null;
+  identidad: Identidad | null;
 }
 interface Publicacion {
   id: number;
@@ -208,6 +216,10 @@ function Etapas({ p, quieto }: { p: Publicacion; quieto: boolean }) {
     </span>
   );
 }
+
+/** "@mireva_honduras", o qué pasa si la plantilla no lleva una cuenta de Instagram propia. */
+const textoInstagram = (i: Identidad) =>
+  !i.instagram ? "Sin cuenta propia (en Instagram sale con la página)" : i.instagram.usuario ? `@${i.instagram.usuario}` : `ID ${i.instagram.id}`;
 
 /** "8 s", "1 min 05 s": cuánto lleva algo, sin prometer cuánto falta. */
 const transcurrido = (desde: number, ahora: number) => {
@@ -477,6 +489,20 @@ export function PublicadorView() {
     };
   }, [api, cuenta, conjunto]);
   const plantilla = useMemo(() => (anuncios ?? []).find((a) => a.id === plantillaId)?.plantilla ?? null, [anuncios, plantillaId]);
+  const identidad = useMemo(() => (anuncios ?? []).find((a) => a.id === plantillaId)?.identidad ?? null, [anuncios, plantillaId]);
+  /**
+   * Tras dar acceso en Meta: relee solo la página y el acceso de cada
+   * plantilla. La plantilla elegida y los textos editados no se tocan.
+   */
+  const [revisando, setRevisando] = useState(false);
+  const revisarDeNuevo = async () => {
+    setRevisando(true);
+    const r = await api<{ anuncios: Anuncio[] }>(`?ver=anuncios&cuenta=${cuenta}&conjunto=${conjunto}`);
+    setRevisando(false);
+    if (!r.ok) return setDestinoError(r.error);
+    const nuevas = new Map(r.datos.anuncios.map((a) => [a.id, a.identidad]));
+    setAnuncios((actual) => (actual ? actual.map((a) => (nuevas.has(a.id) ? { ...a, identidad: nuevas.get(a.id) ?? null } : a)) : actual));
+  };
 
   /* Textos (se parte de los de la plantilla) */
   const [cuerpos, setCuerpos] = useState<string[]>([]);
@@ -974,30 +1000,22 @@ export function PublicadorView() {
                 ))}
               </select>
             </label>
-            <label className={s.etiqueta}>
-              {modo === "conjunto_nuevo" ? "Campaña CBO" : "Campaña"}
-              <select className={s.campo} value={campana} onChange={(e) => setCampana(e.target.value)} disabled={!campanas}>
-                <option value="">{campanas ? "Elige una campaña" : "Cargando…"}</option>
-                {campanasDelModo.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nombre}
-                    {c.estado !== "ACTIVE" ? " (en pausa)" : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className={s.etiqueta}>
-              {modo === "conjunto_nuevo" ? "Copiar la configuración de" : "Conjunto de anuncios"}
-              <select className={s.campo} value={conjunto} onChange={(e) => setConjunto(e.target.value)} disabled={!conjuntos}>
-                <option value="">{campana ? (conjuntos ? "Elige un conjunto" : "Cargando…") : "Primero la campaña"}</option>
-                {(conjuntos ?? []).map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nombre}
-                    {c.estado !== "ACTIVE" ? " (en pausa)" : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <Buscador
+              etiqueta={modo === "conjunto_nuevo" ? "Campaña CBO" : "Campaña"}
+              opciones={campanasDelModo.map((c) => ({ id: c.id, nombre: c.nombre, detalle: c.estado !== "ACTIVE" ? "en pausa" : null }))}
+              valor={campana}
+              onChange={setCampana}
+              disabled={!campanas}
+              placeholder={campanas ? (campanasDelModo.length ? "Elige o escribe para buscar" : "Sin campañas") : "Cargando…"}
+            />
+            <Buscador
+              etiqueta={modo === "conjunto_nuevo" ? "Copiar la configuración de" : "Conjunto de anuncios"}
+              opciones={(conjuntos ?? []).map((c) => ({ id: c.id, nombre: c.nombre, detalle: c.estado !== "ACTIVE" ? "en pausa" : null }))}
+              valor={conjunto}
+              onChange={setConjunto}
+              disabled={!conjuntos}
+              placeholder={campana ? (conjuntos ? (conjuntos.length ? "Elige o escribe para buscar" : "La campaña no tiene conjuntos") : "Cargando…") : "Primero la campaña"}
+            />
             {modo === "conjunto_nuevo" && (
               <label className={s.etiqueta}>
                 Nombre del conjunto nuevo
@@ -1042,6 +1060,18 @@ export function PublicadorView() {
                   <dt>Botón</dt>
                   <dd>{plantilla.boton ? (BOTON[plantilla.boton.type] ?? plantilla.boton.type.replace(/_/g, " ").toLowerCase()) : "Sin botón"}</dd>
                 </div>
+                {identidad && (
+                  <>
+                    <div>
+                      <dt>Página</dt>
+                      <dd>{identidad.pagina.nombre ?? `ID ${identidad.pagina.id}`}</dd>
+                    </div>
+                    <div>
+                      <dt>Instagram</dt>
+                      <dd>{textoInstagram(identidad)}</dd>
+                    </div>
+                  </>
+                )}
                 <div>
                   <dt>Opciones de texto</dt>
                   <dd>
@@ -1049,6 +1079,16 @@ export function PublicadorView() {
                   </dd>
                 </div>
               </dl>
+              {identidad?.acceso === "no" && (
+                <div className={s.aviso} role="alert">
+                  <p>
+                    Kairo no tiene acceso a la página «{identidad.pagina.nombre ?? identidad.pagina.id}» en Meta: los anuncios se quedarían en error al crearse. En la Configuración del negocio de Meta, asigna esa página al usuario del sistema de Kairo con permiso de anuncios. Si la página es de otro negocio, primero compártela con el negocio de Kairo.
+                  </p>
+                  <button type="button" className={s.boton} onClick={revisarDeNuevo} disabled={revisando}>
+                    {revisando ? "Revisando…" : "Volver a revisar"}
+                  </button>
+                </div>
+              )}
               <div className={s.muestra}>
                 <span>Primer texto que se publica</span>
                 <p>{cuerpos[0] || "Sin texto principal."}</p>
@@ -1239,6 +1279,15 @@ export function PublicadorView() {
                     <dt>Conjunto</dt>
                     <dd>{modo === "conjunto_nuevo" ? `Nuevo: «${nombreConjunto.trim()}», copiado de «${(conjuntos ?? []).find((c) => c.id === conjunto)?.nombre}»` : (conjuntos ?? []).find((c) => c.id === conjunto)?.nombre}</dd>
                   </div>
+                  {identidad && (
+                    <div>
+                      <dt>Página e Instagram</dt>
+                      <dd>
+                        {identidad.pagina.nombre ?? `ID ${identidad.pagina.id}`} · {textoInstagram(identidad)}
+                        {identidad.acceso === "no" && <span className={s.error}> Kairo no tiene acceso a esta página: los anuncios quedarían en error.</span>}
+                      </dd>
+                    </div>
+                  )}
                   <div>
                     <dt>Textos y botón</dt>
                     <dd>
@@ -1276,6 +1325,142 @@ export function PublicadorView() {
         </div>
       )}
     </section>
+  );
+}
+
+/* ------------------------------------------------------------ Buscador */
+
+interface OpcionBuscable {
+  id: string;
+  nombre: string;
+  /** Texto apagado al lado del nombre: "en pausa". */
+  detalle?: string | null;
+}
+
+/** Sin mayúsculas ni tildes: «cápsulas» encuentra «CAPSULAS». */
+const normalizar = (texto: string) => texto.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+/**
+ * Una lista larga que se puede escribir para buscar (campañas, conjuntos).
+ * Cada palabra escrita tiene que estar en el nombre, en cualquier parte y en
+ * cualquier orden. Teclado: flechas, Enter para elegir, Esc para salir.
+ */
+function Buscador({
+  etiqueta,
+  opciones,
+  valor,
+  onChange,
+  disabled = false,
+  placeholder,
+}: {
+  etiqueta: string;
+  opciones: OpcionBuscable[];
+  valor: string;
+  onChange: (id: string) => void;
+  disabled?: boolean;
+  placeholder: string;
+}) {
+  const base = useId();
+  const [abierto, setAbierto] = useState(false);
+  const [consulta, setConsulta] = useState("");
+  const [activa, setActiva] = useState(0);
+  const campo = useRef<HTMLInputElement>(null);
+  const elegida = opciones.find((o) => o.id === valor) ?? null;
+  const visibles = useMemo(() => {
+    const palabras = normalizar(consulta).split(/\s+/).filter(Boolean);
+    return palabras.length ? opciones.filter((o) => palabras.every((p) => normalizar(o.nombre).includes(p))) : opciones;
+  }, [opciones, consulta]);
+  const idOpcion = (i: number) => `${base}-opcion-${i}`;
+
+  const abrir = () => {
+    if (abierto || disabled) return;
+    setConsulta("");
+    setActiva(Math.max(0, opciones.findIndex((o) => o.id === valor)));
+    setAbierto(true);
+  };
+  const elegir = (o: OpcionBuscable) => {
+    onChange(o.id);
+    setAbierto(false);
+  };
+  useEffect(() => {
+    if (abierto) document.getElementById(idOpcion(activa))?.scrollIntoView({ block: "nearest" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [abierto, activa]);
+
+  const teclas = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!abierto) return abrir();
+      const paso = e.key === "ArrowDown" ? 1 : -1;
+      setActiva((i) => (visibles.length ? (i + paso + visibles.length) % visibles.length : 0));
+    } else if (e.key === "Enter" && abierto) {
+      e.preventDefault();
+      if (visibles[activa]) elegir(visibles[activa]);
+    } else if (e.key === "Escape" && abierto) {
+      e.preventDefault();
+      setAbierto(false);
+    }
+  };
+
+  return (
+    <div className={s.etiqueta}>
+      <span id={`${base}-etiqueta`}>{etiqueta}</span>
+      <div className={s.buscador} data-abierto={abierto || undefined}>
+        <input
+          ref={campo}
+          className={s.campo}
+          role="combobox"
+          aria-labelledby={`${base}-etiqueta`}
+          aria-expanded={abierto}
+          aria-controls={`${base}-lista`}
+          aria-autocomplete="list"
+          aria-activedescendant={abierto && visibles[activa] ? idOpcion(activa) : undefined}
+          autoComplete="off"
+          spellCheck={false}
+          disabled={disabled}
+          placeholder={abierto ? (elegida ? `Buscar (ahora: ${elegida.nombre})` : "Escribe para buscar…") : placeholder}
+          value={abierto ? consulta : elegida ? `${elegida.nombre}${elegida.detalle ? ` (${elegida.detalle})` : ""}` : ""}
+          // Al llegar con Tab, el nombre queda seleccionado: lo que se escriba lo reemplaza y abre la lista.
+          onFocus={(e) => e.target.select()}
+          onClick={abrir}
+          onBlur={() => setAbierto(false)}
+          onKeyDown={teclas}
+          onChange={(e) => {
+            setConsulta(e.target.value);
+            setActiva(0);
+            setAbierto(true);
+          }}
+        />
+        {abierto && (
+          // Un clic en la lista no le quita el foco al campo: así no se cierra antes de elegir.
+          <div className={s.buscadorCaja} onMouseDown={(e) => e.preventDefault()}>
+            <ul id={`${base}-lista`} role="listbox" aria-labelledby={`${base}-etiqueta`} className={s.buscadorLista}>
+              {visibles.map((o, i) => (
+                <li
+                  key={o.id}
+                  id={idOpcion(i)}
+                  role="option"
+                  aria-selected={i === activa}
+                  data-elegida={o.id === valor || undefined}
+                  onMouseEnter={() => setActiva(i)}
+                  onClick={() => elegir(o)}
+                >
+                  <span>{o.nombre}</span>
+                  {o.detalle && <span className={s.buscadorDetalle}>{o.detalle}</span>}
+                </li>
+              ))}
+            </ul>
+            <p className={s.buscadorPie} role="status">
+              {!visibles.length
+                ? `Ninguna coincide con «${consulta.trim()}».`
+                : consulta.trim()
+                  ? `${visibles.length} de ${opciones.length}`
+                  : `${opciones.length} · escribe para buscar`}
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
