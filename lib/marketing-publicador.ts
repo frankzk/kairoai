@@ -296,6 +296,14 @@ export interface PlantillaCreativo {
 const MEJORAS_OBSOLETAS = new Set(["standard_enhancements"]);
 
 /**
+ * Mejoras que Meta solo acepta en anuncios con catálogo, y el Publicador no
+ * usa catálogos. El Administrador de anuncios las deja activadas en la
+ * plantilla, pero al crear el creativo por la API Meta lo rechaza
+ * (16/12/2026: «generación de fondos de imágenes», código 100, subcódigo 3858293).
+ */
+const MEJORAS_DE_CATALOGO = new Set(["image_background_gen"]);
+
+/**
  * Lee un anuncio de Meta (con su `creative`) como plantilla. Devuelve el
  * motivo cuando no sirve: carrusel, catálogo, creatividad dinámica o flexible
  * (varios videos o imágenes en un mismo anuncio), o sin página.
@@ -336,7 +344,7 @@ export function plantillaDeAnuncio(fila: unknown): { plantilla: PlantillaCreativ
   const mejoras: Record<string, { enroll_status: string }> = {};
   for (const [nombre, valor] of Object.entries(mejorasCrudas)) {
     const estado = texto(objeto(valor).enroll_status);
-    if (!MEJORAS_OBSOLETAS.has(nombre) && /^[a-z0-9_]{1,80}$/.test(nombre) && (estado === "OPT_IN" || estado === "OPT_OUT"))
+    if (!MEJORAS_OBSOLETAS.has(nombre) && !MEJORAS_DE_CATALOGO.has(nombre) && /^[a-z0-9_]{1,80}$/.test(nombre) && (estado === "OPT_IN" || estado === "OPT_OUT"))
       mejoras[nombre] = { enroll_status: estado };
   }
 
@@ -460,6 +468,24 @@ export function creativoNuevo(
     parametros.degrees_of_freedom_spec = JSON.stringify({ creative_features_spec: plantilla.mejoras });
   if (plantilla.urlTags) parametros.url_tags = plantilla.urlTags;
   return parametros;
+}
+
+/**
+ * Las formas de la plantilla que se prueban, en orden, cuando Meta rechaza las
+ * mejoras de Advantage+ que trae: primero todas; después solo las que la
+ * plantilla apaga (activar una que pide algo que el anuncio no tiene es lo que
+ * Meta rechaza; apagarla no); al final, sin ninguna. Los textos van en todas.
+ */
+export function formasDeMejoras(plantilla: PlantillaCreativo): PlantillaCreativo[] {
+  const mejoras = plantilla.mejoras;
+  if (!mejoras) return [plantilla];
+  const apagadas = Object.fromEntries(Object.entries(mejoras).filter(([, valor]) => valor.enroll_status === "OPT_OUT"));
+  const cuantas = Object.keys(apagadas).length;
+  return [
+    plantilla,
+    ...(cuantas && cuantas < Object.keys(mejoras).length ? [{ ...plantilla, mejoras: apagadas }] : []),
+    { ...plantilla, mejoras: null },
+  ];
 }
 
 /* ------------------------------------------------------- Errores de Meta */

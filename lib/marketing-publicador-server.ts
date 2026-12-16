@@ -33,6 +33,7 @@ import {
   creativoNuevo,
   estadoEnMeta,
   falloDeMeta,
+  formasDeMejoras,
   limpiarNombre,
   motivoDeRechazo,
   plantillaDeAnuncio,
@@ -565,6 +566,34 @@ async function crear(graph: Graph, paso: string, url: string, params: Record<str
   return id;
 }
 
+/**
+ * Crea el creativo. Si Meta rechaza la solicitud y la plantilla trae mejoras de
+ * Advantage+, se prueba de nuevo con menos (ver `formasDeMejoras`) sin tocar
+ * los textos. Un rechazo no crea nada en Meta, así que probar otra forma no
+ * duplica; un fallo de red o de permisos no se reintenta aquí.
+ */
+async function crearCreativo(
+  graph: Graph,
+  pub: Pick<Publicacion, "account_id" | "ad_name" | "textos">,
+  plantilla: PlantillaCreativo,
+  medio: MedioNuevo,
+  simple?: boolean,
+): Promise<string> {
+  const url = `${cuentaDe(graph, pub.account_id)}/adcreatives`;
+  const formas = simple ? [plantilla] : formasDeMejoras(plantilla);
+  for (let i = 0; i < formas.length; i++) {
+    const forma = formas[i];
+    try {
+      return await crear(graph, "creativo", url, creativoNuevo(forma, medio, { nombre: pub.ad_name, textos: pub.textos, simple }));
+    } catch (fallo) {
+      const siguiente = formas[i + 1];
+      if (!siguiente || !(fallo instanceof PublicadorError) || fallo.fallo !== "rechazado") throw fallo;
+      avisar(graph, "creativo", { reintento: siguiente.mejoras ? "solo las mejoras apagadas" : "sin mejoras de Advantage+" });
+    }
+  }
+  throw new PublicadorError("datos", "No se pudo crear el creativo.");
+}
+
 const numero = (valor: unknown): number | null => {
   const n = Number(valor);
   return valor != null && valor !== "" && Number.isSafeInteger(n) && n >= 0 ? n : null;
@@ -773,12 +802,7 @@ export async function avanzarPublicacion(
 
       // 3. El creativo, con lo que se copia del anuncio plantilla.
       plantilla = await leerPlantilla(pub.account_id, pub.plantilla_ad_id, deps);
-      creativeId = await crear(
-        graph,
-        "creativo",
-        `${cuentaDe(graph, pub.account_id)}/adcreatives`,
-        creativoNuevo(plantilla, medio, { nombre: pub.ad_name, textos: pub.textos, simple: opciones.simple }),
-      );
+      creativeId = await crearCreativo(graph, pub, plantilla, medio, opciones.simple);
       await guardar({ creative_id: creativeId });
       if (sinTiempo()) return pausa();
     }

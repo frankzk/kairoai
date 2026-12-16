@@ -13,6 +13,7 @@ import {
   creativoNuevo,
   estadoEnMeta,
   falloDeMeta,
+  formasDeMejoras,
   LOTE_MAX,
   motivoDeRechazo,
   nombreDeAnuncio,
@@ -129,6 +130,7 @@ const ANUNCIO_WSP = {
     degrees_of_freedom_spec: {
       creative_features_spec: {
         standard_enhancements: { enroll_status: "OPT_IN" },
+        image_background_gen: { enroll_status: "OPT_IN" },
         text_optimizations: { enroll_status: "OPT_IN" },
         video_auto_crop: { enroll_status: "OPT_OUT" },
         "raro; nombre": { enroll_status: "OPT_IN" },
@@ -180,11 +182,28 @@ describe("el anuncio plantilla", () => {
     });
   });
 
-  it("no arrastra la mejora obsoleta ni nombres de mejora raros", () => {
+  it("no arrastra la mejora obsoleta, las que piden catálogo ni nombres de mejora raros", () => {
     expect(plantilla(ANUNCIO_WSP).mejoras).toEqual({
       text_optimizations: { enroll_status: "OPT_IN" },
       video_auto_crop: { enroll_status: "OPT_OUT" },
     });
+  });
+
+  it("si Meta rechaza las mejoras, prueba con las que la plantilla apaga y después sin ninguna", () => {
+    const base = plantilla(ANUNCIO_WSP);
+    expect(formasDeMejoras(base).map((f) => f.mejoras)).toEqual([
+      { text_optimizations: { enroll_status: "OPT_IN" }, video_auto_crop: { enroll_status: "OPT_OUT" } },
+      { video_auto_crop: { enroll_status: "OPT_OUT" } },
+      null,
+    ]);
+    // Todo lo demás de la plantilla (textos, página, botón) sigue igual en cada forma.
+    for (const forma of formasDeMejoras(base)) expect({ ...forma, mejoras: null }).toEqual({ ...base, mejoras: null });
+    // Sin ninguna apagada, o con todas apagadas, no hay forma intermedia; sin mejoras, una sola forma.
+    const activadas = { ...base, mejoras: { text_optimizations: { enroll_status: "OPT_IN" } } };
+    expect(formasDeMejoras(activadas).map((f) => f.mejoras)).toEqual([activadas.mejoras, null]);
+    const apagadas = { ...base, mejoras: { video_auto_crop: { enroll_status: "OPT_OUT" } } };
+    expect(formasDeMejoras(apagadas).map((f) => f.mejoras)).toEqual([apagadas.mejoras, null]);
+    expect(formasDeMejoras({ ...base, mejoras: null })).toEqual([{ ...base, mejoras: null }]);
   });
 
   it("un anuncio a sitio web trae su enlace, sus UTM y el dominio de conversión", () => {

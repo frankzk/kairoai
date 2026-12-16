@@ -350,6 +350,84 @@ describe("publicar un video", () => {
     aviso.mockRestore();
   });
 
+  describe("mejoras de Advantage+ que Meta rechaza", () => {
+    const CON_MEJORAS = {
+      ...PLANTILLA_AD,
+      creative: {
+        ...PLANTILLA_AD.creative,
+        degrees_of_freedom_spec: {
+          creative_features_spec: {
+            image_background_gen: { enroll_status: "OPT_IN" },
+            text_optimizations: { enroll_status: "OPT_IN" },
+            video_auto_crop: { enroll_status: "OPT_OUT" },
+          },
+        },
+      },
+    };
+    const leerConMejoras: [RegExp, (l: Llamada) => Respuesta] = [
+      /^GET \/act_\d+\/ads$/,
+      (l) => ({ json: { data: l.params.filtering.includes('"id"') ? [CON_MEJORAS] : [] } }),
+    ];
+    const sinCatalogo = (msg = "La función de generación de fondos de imágenes solo está disponible si seleccionas un catálogo.") => ({
+      status: 400,
+      json: { error: { code: 100, error_subcode: 3858293, type: "OAuthException", message: "Invalid parameter", error_user_title: "No se seleccionó ningún catálogo", error_user_msg: msg } },
+    });
+    const mejorasDe = (l: Llamada) => (l.params.degrees_of_freedom_spec ? JSON.parse(l.params.degrees_of_freedom_spec).creative_features_spec : null);
+    const creativos = (g: ReturnType<typeof graph>) => g.llamadas.filter((l) => l.ruta === `POST /act_${CUENTA}/adcreatives`);
+
+    it("no manda la que pide catálogo; si rechaza una activada, lo crea con las que la plantilla apaga y con todos los textos", async () => {
+      const g = graph(
+        REGLAS_VIDEO([
+          leerConMejoras,
+          [/^POST \/act_\d+\/adcreatives$/, (l) => (l.params.degrees_of_freedom_spec?.includes("OPT_IN") ? sinCatalogo() : { json: { id: "6660001" } })],
+        ]),
+      );
+      const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const { ultimo: r } = await hastaTerminar(pub(), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+      expect(r).toEqual({ cambios: { estado: "creado", ad_id: "7770001", creative_id: "6660001", error: null }, seguir: false });
+      const [primero, segundo, ...resto] = creativos(g);
+      expect(resto).toHaveLength(0);
+      expect(mejorasDe(primero)).toEqual({ text_optimizations: { enroll_status: "OPT_IN" }, video_auto_crop: { enroll_status: "OPT_OUT" } });
+      expect(mejorasDe(segundo)).toEqual({ video_auto_crop: { enroll_status: "OPT_OUT" } });
+      for (const l of [primero, segundo]) expect(JSON.parse(l.params.asset_feed_spec).bodies).toEqual([{ text: "A" }, { text: "B" }]);
+      expect(aviso.mock.calls.flat().join(" ")).toContain("solo las mejoras apagadas");
+      aviso.mockRestore();
+    });
+
+    it("si las rechaza en todas las formas, prueba sin ninguna y deja el último motivo de Meta", async () => {
+      let vez = 0;
+      const g = graph(REGLAS_VIDEO([leerConMejoras, [/^POST \/act_\d+\/adcreatives$/, () => sinCatalogo(`Motivo ${++vez}`)]]));
+      const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const { ultimo: r } = await hastaTerminar(pub(), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+      expect(r).toEqual({ cambios: { estado: "error", error: "Meta rechazó la solicitud. No se seleccionó ningún catálogo: Motivo 3" }, seguir: false });
+      const llamadas = creativos(g);
+      expect(llamadas.map(mejorasDe)).toEqual([
+        { text_optimizations: { enroll_status: "OPT_IN" }, video_auto_crop: { enroll_status: "OPT_OUT" } },
+        { video_auto_crop: { enroll_status: "OPT_OUT" } },
+        null,
+      ]);
+      expect(JSON.parse(llamadas[2].params.asset_feed_spec).bodies).toHaveLength(2);
+      expect(g.rutas()).not.toContain(`POST /act_${CUENTA}/ads`);
+      aviso.mockRestore();
+    });
+
+    it("un fallo de permisos o la forma simple no prueban otra forma", async () => {
+      const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const sinPermiso = graph(
+        REGLAS_VIDEO([leerConMejoras, [/^POST \/act_\d+\/adcreatives$/, () => ({ status: 400, json: { error: { code: 200, error_subcode: 1815199, message: "Permissions error" } } })]]),
+      );
+      const a = await hastaTerminar(pub(), { store: "mireva-cr", env: ENV, fetcher: sinPermiso.fetcher });
+      expect(a.ultimo.cambios).toEqual({ estado: "error", error: SIN_PERMISO_EN_CREATIVO });
+      expect(creativos(sinPermiso)).toHaveLength(1);
+
+      const simple = graph(REGLAS_VIDEO([leerConMejoras, [/^POST \/act_\d+\/adcreatives$/, () => sinCatalogo()]]));
+      const b = await hastaTerminar(pub(), { store: "mireva-cr", env: ENV, fetcher: simple.fetcher }, { simple: true });
+      expect(b.ultimo.cambios).toMatchObject({ estado: "error" });
+      expect(creativos(simple).map(mejorasDe)).toEqual([null]);
+      aviso.mockRestore();
+    });
+  });
+
   it("si Meta le cambió el id al creativo, reconoce su anuncio por el nombre y por haber nacido después del renglón", async () => {
     const enConjunto = (creado: string) =>
       graph(REGLAS_VIDEO([[/^GET \/act_\d+\/ads$/, (l) => ({ json: { data: l.params.filtering.includes('"id"') ? [PLANTILLA_AD] : [{ id: "7770009", name: "BATANA_1512_A 1", created_time: creado, creative: { id: "otro" } }] } })]]));
