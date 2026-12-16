@@ -65,6 +65,14 @@ interface Identidad {
   instagram: { id: string; usuario: string | null } | null;
   /** Si el usuario del sistema de Kairo puede anunciar con esa página. */
   acceso: "si" | "no" | "desconocido";
+  /** Solo sin acceso: con qué usuario entra Kairo a Meta y qué le falta. */
+  diagnostico?: {
+    usuario: { id: string; nombre: string | null } | null;
+    paginas: string[] | null;
+    sinTareaDeAnuncios: boolean;
+    faltan: string[] | null;
+    variable: string;
+  };
 }
 interface Anuncio {
   id: string;
@@ -1090,9 +1098,8 @@ export function PublicadorView() {
               </dl>
               {identidad?.acceso === "no" && (
                 <div className={s.aviso} role="alert">
-                  <p>
-                    Kairo no tiene acceso a la página «{identidad.pagina.nombre ?? identidad.pagina.id}» en Meta: los anuncios se quedarían en error al crearse. En la Configuración del negocio de Meta, asigna esa página al usuario del sistema de Kairo con permiso de anuncios. Si la página es de otro negocio, primero compártela con el negocio de Kairo.
-                  </p>
+                  <p>Kairo no tiene acceso a la página «{identidad.pagina.nombre ?? identidad.pagina.id}» en Meta: los anuncios se quedarían en error al crearse.</p>
+                  <QueFalta identidad={identidad} />
                   <button type="button" className={s.boton} onClick={revisarDeNuevo} disabled={revisando}>
                     {revisando ? "Revisando…" : "Volver a revisar"}
                   </button>
@@ -1334,6 +1341,54 @@ export function PublicadorView() {
         </div>
       )}
     </section>
+  );
+}
+
+/* ------------------------------------------------------- Sin acceso a la página */
+
+const enLista = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} y ${xs[xs.length - 1]}`);
+
+/** Qué arreglar en Meta cuando Kairo no puede anunciar con la página de la plantilla. */
+function QueFalta({ identidad }: { identidad: Identidad }) {
+  const d = identidad.diagnostico;
+  if (!d) {
+    return (
+      <p>
+        En la Configuración del negocio de Meta, asigna esa página al usuario del sistema de Kairo con permiso de anuncios. Si la página es de otro negocio, primero compártela con el negocio de Kairo.
+      </p>
+    );
+  }
+  const quien = d.usuario ? `«${d.usuario.nombre ?? d.usuario.id}»` : "el usuario del token";
+  const vistas = d.paginas ?? [];
+  const nombres = vistas.length > 6 ? [...vistas.slice(0, 5), `${vistas.length - 5} más`] : vistas;
+  return (
+    <>
+      <p>
+        {d.usuario ? (
+          <>
+            Kairo entra a Meta como <strong>{quien}</strong> (ID {d.usuario.id}).{" "}
+          </>
+        ) : (
+          "Meta no dice con qué usuario entra Kairo. "
+        )}
+        {d.sinTareaDeAnuncios
+          ? `Ese usuario ve la página, pero sin permiso para anunciar: dale «Anuncios» o control total sobre ella.`
+          : d.paginas === null
+            ? ""
+            : vistas.length
+              ? `Ve ${vistas.length === 1 ? "1 página" : `${vistas.length} páginas`} (${enLista(nombres)}) y esta no está entre ellas.`
+              : "No ve ninguna página."}
+      </p>
+      {d.faltan && d.faltan.length > 0 ? (
+        <p>
+          A su token le faltan permisos de páginas: <strong>{enLista(d.faltan)}</strong>. Meta los pide para leer la página y anunciar con ella, aunque esté asignada. En la Configuración del negocio › Usuarios del sistema › {quien}, genera un token nuevo marcando esos permisos y reemplaza con él la variable {d.variable} de Kairo en Vercel.
+        </p>
+      ) : (
+        <p>
+          En la Configuración del negocio de Meta, asigna esa página a {quien} con permiso de anuncios. Si la página es de otro negocio, primero compártela con el negocio de Kairo.
+        </p>
+      )}
+    </>
   );
 }
 

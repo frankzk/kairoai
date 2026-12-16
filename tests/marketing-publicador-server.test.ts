@@ -542,22 +542,70 @@ describe("la página y el Instagram de la plantilla", () => {
     expect(g.rutas().sort()).toEqual(["GET /act_977543905316404/ads", "GET /me/accounts"]);
   });
 
-  it("sin la página entre las del token (o sin permiso de anuncios en ella): acceso no, y el nombre se lee aparte una vez", async () => {
+  it("sin la página entre las del token (o sin permiso de anuncios en ella): acceso no, con quién entra Kairo y qué le falta", async () => {
     const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const yo: [RegExp, (l: Llamada) => Respuesta] = [/^GET \/me$/, () => ({ json: { id: "61591285847585", name: "kapso" } })];
+    const permisos: [RegExp, (l: Llamada) => Respuesta] = [
+      /^GET \/me\/permissions$/,
+      () => ({
+        json: {
+          data: [
+            { permission: "ads_management", status: "granted" },
+            { permission: "business_management", status: "granted" },
+            { permission: "pages_show_list", status: "granted" },
+            { permission: "pages_manage_ads", status: "declined" },
+          ],
+        },
+      }),
+    ];
     const g = graph([
       anunciosDe(PLANTILLA_AD, { ...PLANTILLA_AD, id: "334", name: "WSP BATANA 20" }),
       [/^GET \/me\/accounts$/, () => ({ json: { data: [{ id: "651454458052149", name: "Otra", tasks: ["ADVERTISE"] }] } })],
       [/^GET \/876784432194385$/, () => ({ json: { name: "Mireva Honduras" } })],
+      yo,
+      permisos,
     ]);
     const anuncios = await anunciosDeConjunto(CUENTA, "222", { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
-    expect(anuncios[0].identidad).toEqual({ pagina: { id: "876784432194385", nombre: "Mireva Honduras" }, instagram: null, acceso: "no" });
-    expect(g.rutas().filter((r) => r === "GET /876784432194385")).toHaveLength(1);
+    expect(anuncios[0].identidad).toEqual({
+      pagina: { id: "876784432194385", nombre: "Mireva Honduras" },
+      instagram: null,
+      acceso: "no",
+      diagnostico: {
+        usuario: { id: "61591285847585", nombre: "kapso" },
+        paginas: ["Otra"],
+        sinTareaDeAnuncios: false,
+        // Declinado cuenta como faltante; el orden es el de PERMISOS_DE_PAGINA.
+        faltan: ["pages_read_engagement", "pages_manage_ads"],
+        variable: "META_CR_ACCESS_TOKEN",
+      },
+    });
+    // Dos anuncios con la misma página: el nombre, el dueño y los permisos se leen una vez.
+    for (const ruta of ["GET /876784432194385", "GET /me", "GET /me/permissions"]) expect(g.rutas().filter((r) => r === ruta)).toHaveLength(1);
 
     const soloVer = graph([
       anunciosDe(PLANTILLA_AD),
       [/^GET \/me\/accounts$/, () => ({ json: { data: [{ id: "876784432194385", name: "Mireva Honduras", tasks: ["ANALYZE", "MODERATE"] }] } })],
+      yo,
+      permisos,
     ]);
-    expect((await anunciosDeConjunto(CUENTA, "222", { store: "mireva-cr", env: ENV, fetcher: soloVer.fetcher }))[0].identidad?.acceso).toBe("no");
+    const visto = (await anunciosDeConjunto(CUENTA, "222", { store: "mireva-cr", env: ENV, fetcher: soloVer.fetcher }))[0].identidad;
+    expect(visto?.acceso).toBe("no");
+    expect(visto?.diagnostico?.sinTareaDeAnuncios).toBe(true);
+    aviso.mockRestore();
+  });
+
+  it("si Meta no dice el dueño ni los permisos del token, el aviso sigue sin ellos y sin el token en el registro", async () => {
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const g = graph([
+      anunciosDe(PLANTILLA_AD),
+      [/^GET \/me\/accounts$/, () => ({ json: { data: [] } })],
+      [/^GET \/me$/, () => ({ status: 400, json: { error: { code: 100, message: `token ${TOKEN} sin acceso` } } })],
+      [/^GET \/me\/permissions$/, () => ({ status: 400, json: { error: { code: 100, message: "Unsupported" } } })],
+    ]);
+    const identidad = (await anunciosDeConjunto(CUENTA, "222", { store: "mireva-cr", env: ENV, fetcher: g.fetcher }))[0].identidad;
+    expect(identidad?.diagnostico).toEqual({ usuario: null, paginas: [], sinTareaDeAnuncios: false, faltan: null, variable: "META_CR_ACCESS_TOKEN" });
+    expect(JSON.stringify(identidad)).not.toContain(TOKEN);
+    expect(JSON.stringify(aviso.mock.calls)).not.toContain(TOKEN);
     aviso.mockRestore();
   });
 

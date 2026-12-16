@@ -74,6 +74,8 @@ interface Graph {
   headers: Record<string, string>;
   fetcher: typeof fetch;
   ids: string[];
+  /** Nombre (nunca valor) de la variable con el token de esta tienda: META_HN_ACCESS_TOKEN. */
+  variable: string;
 }
 
 export class PublicadorError extends Error {
@@ -96,7 +98,7 @@ function graphOf(deps: PublicadorDeps): Graph {
   } catch {
     throw new PublicadorError("config", metaPendingMessage(config), 409);
   }
-  return { version: config.version, token: config.token, headers: metaAuthHeaders(config), fetcher: deps.fetcher ?? fetch, ids };
+  return { version: config.version, token: config.token, headers: metaAuthHeaders(config), fetcher: deps.fetcher ?? fetch, ids, variable: `${config.prefix}_ACCESS_TOKEN` };
 }
 
 const raiz = (graph: Graph) => `https://graph.facebook.com/${graph.version}`;
@@ -317,7 +319,31 @@ export interface IdentidadPlantilla {
   instagram: { id: string; usuario: string | null } | null;
   /** "desconocido" si Meta no lo dice: no bloquea nada. */
   acceso: "si" | "no" | "desconocido";
+  /** Solo con acceso "no": con qué usuario entra Kairo y qué le falta, para arreglarlo en Meta. */
+  diagnostico?: DiagnosticoToken;
 }
+
+/**
+ * Lo que hace falta para arreglar un «sin acceso» sin adivinar: quién es el
+ * dueño del token, qué páginas ve y qué permisos de páginas no tiene su token.
+ * 16/12/2026: el usuario del sistema tenía la página asignada y Kairo seguía
+ * sin poder leerla (Meta pedía `pages_read_engagement`).
+ */
+export interface DiagnosticoToken {
+  /** null si Meta no lo dice. */
+  usuario: { id: string; nombre: string | null } | null;
+  /** Nombres de las páginas que ve (orden de Meta); null si Meta no las dio. */
+  paginas: string[] | null;
+  /** La página de la plantilla está entre las suyas, pero sin la tarea de anunciar. */
+  sinTareaDeAnuncios: boolean;
+  /** Permisos de páginas que su token no tiene ([] = los tiene todos); null si Meta no lo dice. */
+  faltan: string[] | null;
+  /** Dónde está el token en Kairo: el nombre de la variable, nunca su valor. */
+  variable: string;
+}
+
+/** Los permisos de páginas que un token necesita para ver la página y crear anuncios con ella. */
+export const PERMISOS_DE_PAGINA = ["pages_show_list", "pages_read_engagement", "pages_manage_ads"] as const;
 
 export interface AnuncioPlantilla {
   id: string;
@@ -361,6 +387,23 @@ async function paginasDelToken(graph: Graph): Promise<Map<string, PaginaDelToken
   } catch {
     return null;
   }
+}
+
+/** Dueño del token y sus permisos de páginas; cada lectura que falla queda en null. */
+async function diagnosticoDelToken(graph: Graph, delToken: Map<string, PaginaDelToken> | null) {
+  const yo = new URL(`${raiz(graph)}/me`);
+  yo.searchParams.set("fields", "id,name");
+  const [dueno, permisos] = await Promise.all([
+    leer(graph, "dueño del token", yo).catch(() => null),
+    leer(graph, "permisos del token", new URL(`${raiz(graph)}/me/permissions`)).catch(() => null),
+  ]);
+  const concedidos = permisos ? arr(permisos.data).map(obj).filter((f) => str(f.status) === "granted").map((f) => str(f.permission)) : null;
+  return {
+    usuario: dueno && ID.test(str(dueno.id)) ? { id: str(dueno.id), nombre: str(dueno.name) || null } : null,
+    paginas: delToken ? Array.from(delToken.values(), (p) => p.nombre ?? "sin nombre") : null,
+    faltan: concedidos && concedidos.length ? PERMISOS_DE_PAGINA.filter((x) => !concedidos.includes(x)) : null,
+    variable: graph.variable,
+  };
 }
 
 /** Un campo de un objeto de Meta, o null si no se puede leer (no corta nada). */
@@ -419,6 +462,12 @@ export async function anunciosDeConjunto(cuenta: string, conjunto: string, deps:
     .sort((a, b) => Number(b.estado === "ACTIVE") - Number(a.estado === "ACTIVE") || a.nombre.localeCompare(b.nombre, "es", { numeric: true }));
   const conPlantilla = anuncios.filter((a) => a.plantilla);
   const leidas = await identidades(graph, conPlantilla.map((a) => a.plantilla as PlantillaCreativo), delToken);
+  // Sin acceso: dos lecturas más (una sola vez) para decir qué arreglar en Meta.
+  const sinAcceso = leidas.filter((i) => i.acceso === "no");
+  if (sinAcceso.length) {
+    const comun = await diagnosticoDelToken(graph, delToken);
+    for (const i of sinAcceso) i.diagnostico = { ...comun, sinTareaDeAnuncios: Boolean(delToken?.has(i.pagina.id)) };
+  }
   conPlantilla.forEach((a, i) => (a.identidad = leidas[i]));
   return anuncios;
 }
