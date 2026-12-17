@@ -143,7 +143,8 @@ function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json, c
   // Encender: Meta deja cambiar un mismo conjunto una vez cada 30 segundos
   // (16/12/2026: código 613, subcódigo 4841018); no son «unos minutos».
   const cada30 = code === 613 && paso.startsWith("activar") && /30 seconds/i.test(String(error.message ?? ""));
-  const esperaSeg = f.fallo !== "limite" ? null : cada30 ? 30 : (uso?.segundos ?? null);
+  // Sin dato de Meta se espera un rato fijo: la pantalla vuelve a intentar sola al terminar.
+  const esperaSeg = f.fallo !== "limite" ? null : cada30 ? 30 : (uso?.segundos ?? ESPERA_SIN_DATO_SEG);
   avisar(graph, paso, {
     http,
     code,
@@ -152,6 +153,8 @@ function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json, c
     trace: error.fbtrace_id ?? null,
     message: typeof error.message === "string" ? error.message : null,
     ...(uso ? { espera: uso.segundos, acceso: uso.acceso } : {}),
+    // El uso tal como lo manda Meta, para ver qué cupo se acabó.
+    ...(f.fallo === "limite" && cabeceras ? { uso: cabeceras.get("x-business-use-case-usage")?.slice(0, 400) ?? null, usoCuenta: cabeceras.get("x-ad-account-usage")?.slice(0, 200) ?? null } : {}),
   });
   // El creativo usa la página y la cuenta de Instagram del anuncio plantilla:
   // sin permiso ahí, lo que falta es el acceso del token de Kairo a una de las
@@ -162,7 +165,7 @@ function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json, c
       : cada30
         ? CADA_30_SEGUNDOS
         : f.fallo === "limite"
-          ? textoDeLimite(esperaSeg)
+          ? textoDeLimite(uso?.segundos ?? null)
           : f.texto;
   return new PublicadorError(f.fallo, texto, f.fallo === "limite" ? 429 : f.fallo === "rechazado" ? 422 : 502, esperaSeg);
 }
@@ -437,15 +440,35 @@ async function diagnosticoDelToken(graph: Graph, delToken: Map<string, PaginaDel
   };
 }
 
+/**
+ * Lo ya leído de cada página o Instagram, por token, durante unas horas. Un
+ * Instagram de otro negocio no se deja leer nunca (código 100, subcódigo 33):
+ * sin recordarlo, cada vez que se elegía la campaña se gastaba una consulta
+ * en un error seguro.
+ */
+const NOMBRES_MS = 6 * 3600_000;
+const nombresLeidos = new Map<string, { valor: string | null; hasta: number }>();
+
+/** Para las pruebas: olvida lo leído. */
+export const olvidarNombresLeidos = () => nombresLeidos.clear();
+
 /** Un campo de un objeto de Meta, o null si no se puede leer (no corta nada). */
 async function campoDe(graph: Graph, id: string, campo: "name" | "username"): Promise<string | null> {
+  const clave = `${graph.variable}:${id}:${campo}`;
+  const leido = nombresLeidos.get(clave);
+  if (leido && leido.hasta > Date.now()) return leido.valor;
+  let valor: string | null;
   try {
     const url = new URL(`${raiz(graph)}/${id}`);
     url.searchParams.set("fields", campo);
-    return str((await leer(graph, "nombre de la identidad", url))[campo]) || null;
-  } catch {
-    return null;
+    valor = str((await leer(graph, "nombre de la identidad", url))[campo]) || null;
+  } catch (fallo) {
+    // Con el límite de Meta no se sabe si se deja leer: se intenta la próxima vez.
+    if (fallo instanceof PublicadorError && fallo.fallo === "limite") return null;
+    valor = null;
   }
+  nombresLeidos.set(clave, { valor, hasta: Date.now() + NOMBRES_MS });
+  return valor;
 }
 
 /** Página e Instagram de cada plantilla, con una sola lectura por página o cuenta distinta. */

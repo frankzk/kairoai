@@ -574,8 +574,13 @@ export function falloDeMeta(error: {
 
 /* --------------------------------------------------- Límites de Meta */
 
-/** Sin dato de Meta, cuánto se espera antes de volver a intentar. */
-export const ESPERA_SIN_DATO_SEG = 120;
+/**
+ * Sin dato de Meta, cuánto se espera antes de volver a intentar. Con el
+ * acceso de desarrollo de la app, Meta contestaba con el límite (código 17,
+ * subcódigo 2446079) sin decir cuánto faltaba y seguía bloqueando más de
+ * dos minutos (17/12/2026): reintentar antes solo suma otro error.
+ */
+export const ESPERA_SIN_DATO_SEG = 300;
 
 const json = (valor: string | null | undefined): unknown => {
   if (!valor) return null;

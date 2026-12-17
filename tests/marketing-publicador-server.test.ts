@@ -22,9 +22,11 @@ import {
   avanzarPublicacion,
   CADA_30_SEGUNDOS,
   campanasDestino,
+  conjuntosDestino,
   copiarConjunto,
   estadosEnMeta,
   leerDestino,
+  olvidarNombresLeidos,
   PRESUPUESTO_MS,
   PublicadorError,
   SIN_PERMISO_EN_CREATIVO,
@@ -154,6 +156,7 @@ const REGLAS_VIDEO = (extra: Array<[RegExp, (l: Llamada) => Respuesta]> = []): A
 
 beforeEach(() => {
   vi.clearAllMocks();
+  olvidarNombresLeidos();
   drive.leerCreativo.mockResolvedValue(ARCHIVO);
   drive.descargarTramo.mockImplementation(async (_id: string, desde: number, hasta: number) => Buffer.alloc(hasta - desde, 1));
   drive.miniaturaDe.mockResolvedValue(null);
@@ -387,6 +390,11 @@ describe("publicar un video", () => {
     const fallo = await campanasDestino(CUENTA, { store: "mireva-cr", env: ENV, fetcher: lectura.fetcher }).catch((e) => e);
     expect(fallo).toBeInstanceOf(PublicadorError);
     expect(fallo).toMatchObject({ fallo: "limite", esperaSeg: 290, texto: "Meta está limitando las solicitudes de esta cuenta. Vuelve a intentarlo en 5 minutos." });
+
+    // Sin cabeceras, la lectura también dice cuánto esperar (para repetirse sola), pero el texto no inventa minutos.
+    const sinDato = graph([[/^GET \/act_\d+\/adsets$/, () => ({ status: 400, json: { error: { code: 17, error_subcode: 2446079, message: "User request limit reached" } } })]]);
+    const otro = await conjuntosDestino(CUENTA, "111", { store: "mireva-cr", env: ENV, fetcher: sinDato.fetcher }).catch((e) => e);
+    expect(otro).toMatchObject({ fallo: "limite", esperaSeg: ESPERA_SIN_DATO_SEG, texto: "Meta está limitando las solicitudes de esta cuenta. Espera unos minutos antes de seguir." });
     aviso.mockRestore();
   });
 
@@ -813,6 +821,22 @@ describe("la página y el Instagram de la plantilla", () => {
     ]);
     // Todo salió de la lista de páginas del token: ninguna lectura más.
     expect(g.rutas().sort()).toEqual(["GET /act_977543905316404/ads", "GET /me/accounts"]);
+  });
+
+  it("un Instagram que Meta no deja leer se recuerda: al volver a la campaña no se gasta otra consulta en el mismo error", async () => {
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const g = graph([
+      anunciosDe(CON_IG),
+      [/^GET \/me\/accounts$/, () => ({ json: { data: [{ id: "876784432194385", name: "Mireva Honduras", tasks: ["ADVERTISE"] }] } })],
+      [/^GET \/17841400000000001$/, () => ({ status: 400, json: { error: { code: 100, error_subcode: 33, message: "Unsupported get request." } } })],
+    ]);
+    const deps = { store: "mireva-cr" as const, env: ENV, fetcher: g.fetcher };
+    const primera = await anunciosDeCampana(CUENTA, "111", deps);
+    const segunda = await anunciosDeCampana(CUENTA, "111", deps);
+    expect(primera[0].identidad?.instagram).toEqual({ id: "17841400000000001", usuario: null });
+    expect(segunda[0].identidad?.instagram).toEqual({ id: "17841400000000001", usuario: null });
+    expect(g.rutas().filter((r) => r === "GET /17841400000000001")).toHaveLength(1);
+    aviso.mockRestore();
   });
 
   it("sin la página entre las del token (o sin permiso de anuncios en ella): acceso no, con quién entra Kairo y qué le falta", async () => {
