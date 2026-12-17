@@ -24,6 +24,7 @@ import {
   motivoDeRechazo,
   nombreDeAnuncio,
   plantillaDeAnuncio,
+  TEXTOS_MAX,
   textoDeLimite,
   validarPedido,
   validarTextos,
@@ -96,6 +97,14 @@ describe("lo que puede pedir la pantalla", () => {
     expect(validarTextos({ enlace: "http://sitio.com" })).toHaveProperty("error");
     expect(validarTextos({ enlace: "https://mirevacostarica.com/producto/x" })).toEqual({ textos: { enlace: "https://mirevacostarica.com/producto/x" } });
     expect(validarTextos(undefined)).toEqual({ textos: {} });
+  });
+
+  it("no pasan más de 5 opciones de cada tipo, el máximo de Meta", () => {
+    expect(TEXTOS_MAX).toBe(5);
+    const opciones = (n: number) => Array.from({ length: n }, (_, i) => `Opción ${i + 1}`);
+    expect(validarTextos({ cuerpos: opciones(5), titulos: opciones(5), descripciones: opciones(5) })).toHaveProperty("textos");
+    expect(validarTextos({ cuerpos: opciones(6) })).toEqual({ error: "Textos principales: como máximo 5 opciones." });
+    expect(validarTextos({ titulos: opciones(10) })).toEqual({ error: "Títulos: como máximo 5 opciones." });
   });
 
   it("el nombre del anuncio sale del archivo, sin extensión ni saltos de línea", () => {
@@ -188,6 +197,33 @@ describe("el anuncio plantilla", () => {
       urlTags: null,
       dominioConversion: null,
     });
+  });
+
+  it("de una plantilla con más de 5 opciones por tipo copia solo las 5 primeras, sin repetidas", () => {
+    // Como «Magnesium Complex _1712_ED (1)» (17/12/2026): la API devolvía 10 textos, 10 títulos y 5 descripciones.
+    const n = (prefijo: string, cuantos: number) => Array.from({ length: cuantos }, (_, i) => ({ text: `${prefijo} ${i + 1}` }));
+    const ad = {
+      ...ANUNCIO_WSP,
+      creative: {
+        ...ANUNCIO_WSP.creative,
+        asset_feed_spec: {
+          bodies: [{ text: "Texto 1" }, ...n("Texto", 10)],
+          titles: n("Título", 10),
+          descriptions: n("Descripción", 5),
+          optimization_type: "DEGREES_OF_FREEDOM",
+        },
+      },
+    };
+    const leida = plantilla(ad);
+    expect(leida.cuerpos).toEqual(["Texto 1", "Texto 2", "Texto 3", "Texto 4", "Texto 5"]);
+    expect(leida.titulos).toEqual(["Título 1", "Título 2", "Título 3", "Título 4", "Título 5"]);
+    expect(leida.descripciones).toHaveLength(5);
+    expect(leida.textosDeMas).toEqual({ cuerpos: 5, titulos: 5, descripciones: 0 });
+    const feed = JSON.parse(creativoNuevo(leida, { tipo: "video", videoId: "1", miniaturaHash: "aaaabbbbccccdddd" }, { nombre: "x" }).asset_feed_spec);
+    expect([feed.bodies.length, feed.titles.length, feed.descriptions.length]).toEqual([5, 5, 5]);
+    // Con 5 o menos, nada sobra.
+    expect(plantilla(ANUNCIO_WSP).textosDeMas).toBeNull();
+    expect(plantilla(ANUNCIO_WEB).textosDeMas).toBeNull();
   });
 
   it("no arrastra la mejora obsoleta, las que piden catálogo ni nombres de mejora raros", () => {
@@ -300,6 +336,12 @@ describe("el creativo nuevo", () => {
   });
 
   it("el enlace de WhatsApp no se puede cambiar por otro", () => {
+    const viejo = creativoNuevo(plantilla(ANUNCIO_WSP), VIDEO, {
+      nombre: "x",
+      // Un lote armado antes del tope de 5 todavía puede traer más opciones guardadas.
+      textos: { cuerpos: Array.from({ length: 8 }, (_, i) => `Texto ${i + 1}`) },
+    });
+    expect(JSON.parse(viejo.asset_feed_spec).bodies).toHaveLength(5);
     const p = creativoNuevo(plantilla(ANUNCIO_WSP), VIDEO, { nombre: "x", textos: { enlace: "https://otro-sitio.com" } });
     expect(JSON.stringify(p)).not.toContain("otro-sitio.com");
   });

@@ -19,8 +19,12 @@ export const LOTE_MAX = 20;
 /** Tope de Meta de anuncios por conjunto (sin contar los borrados). */
 export const ANUNCIOS_POR_CONJUNTO = 50;
 export const NOMBRE_MAX = 200;
-/** Opciones de texto por anuncio (Meta admite hasta 5 de cada una al optimizar texto). */
-export const TEXTOS_MAX = 10;
+/**
+ * Opciones de texto por anuncio: Meta admite hasta 5 textos principales, 5
+ * títulos y 5 descripciones. Con más, la API a veces crea el anuncio igual,
+ * pero Ads Manager ya no deja editarlo («Demasiados activos del mismo tipo»).
+ */
+export const TEXTOS_MAX = 5;
 export const TEXTO_MAX_CARACTERES = 5000;
 
 export type EstadoPublicacion =
@@ -248,6 +252,15 @@ const textosDe = (valor: unknown): string[] =>
   lista(valor)
     .map((t) => texto(objeto(t).text))
     .filter(Boolean);
+/**
+ * Los textos de una lista de la plantilla, sin repetidos y solo los
+ * `TEXTOS_MAX` primeros: la API de Meta devuelve a veces más de los que admite
+ * (los que escribió la persona van primero; después, variaciones que agrega Meta).
+ */
+function primerosTextos(valor: unknown): { textos: string[]; deMas: number } {
+  const unicos = Array.from(new Set(textosDe(valor)));
+  return { textos: unicos.slice(0, TEXTOS_MAX), deMas: Math.max(0, unicos.length - TEXTOS_MAX) };
+}
 
 export interface Boton {
   type: string;
@@ -271,6 +284,11 @@ export interface PlantillaCreativo {
   descripciones: string[];
   /** El anuncio guarda varias opciones de texto (como las arma Ads Manager). */
   variosTextos: boolean;
+  /**
+   * Cuántas opciones de cada tipo traía la plantilla por encima de `TEXTOS_MAX`
+   * y no se copian. `null` cuando no sobró ninguna.
+   */
+  textosDeMas: { cuerpos: number; titulos: number; descripciones: number } | null;
   urlTags: string | null;
   /** Mejoras de Advantage+ creative tal como están en la plantilla. */
   mejoras: Record<string, { enroll_status: string }> | null;
@@ -368,9 +386,10 @@ export function plantillaDeAnuncio(fila: unknown): { plantilla: PlantillaCreativ
   const enlace = texto(enlaceDatos.link) || texto(boton?.value.link) || null;
   if (!boton && !enlace) return { error: "Este anuncio no tiene botón ni enlace: no sirve de plantilla." };
 
-  const cuerposFeed = textosDe(feed.bodies);
-  const titulosFeed = textosDe(feed.titles);
-  const descripcionesFeed = textosDe(feed.descriptions);
+  const cuerposFeed = primerosTextos(feed.bodies);
+  const titulosFeed = primerosTextos(feed.titles);
+  const descripcionesFeed = primerosTextos(feed.descriptions);
+  const deMas = { cuerpos: cuerposFeed.deMas, titulos: titulosFeed.deMas, descripciones: descripcionesFeed.deMas };
   const uno = (valor: unknown) => (texto(valor) ? [texto(valor)] : []);
 
   const mejorasCrudas = objeto(objeto(creativo.degrees_of_freedom_spec).creative_features_spec);
@@ -393,10 +412,11 @@ export function plantillaDeAnuncio(fila: unknown): { plantilla: PlantillaCreativ
       boton,
       enlace,
       destino: esWhatsapp ? "whatsapp" : /^https:\/\//.test(enlace ?? "") ? "web" : "otro",
-      cuerpos: cuerposFeed.length ? cuerposFeed : uno(datos.message),
-      titulos: titulosFeed.length ? titulosFeed : uno(esVideo ? datos.title : datos.name),
-      descripciones: descripcionesFeed.length ? descripcionesFeed : uno(esVideo ? datos.link_description : datos.description),
-      variosTextos: cuerposFeed.length + titulosFeed.length + descripcionesFeed.length > 0,
+      cuerpos: cuerposFeed.textos.length ? cuerposFeed.textos : uno(datos.message),
+      titulos: titulosFeed.textos.length ? titulosFeed.textos : uno(esVideo ? datos.title : datos.name),
+      descripciones: descripcionesFeed.textos.length ? descripcionesFeed.textos : uno(esVideo ? datos.link_description : datos.description),
+      variosTextos: cuerposFeed.textos.length + titulosFeed.textos.length + descripcionesFeed.textos.length > 0,
+      textosDeMas: deMas.cuerpos + deMas.titulos + deMas.descripciones > 0 ? deMas : null,
       urlTags: texto(creativo.url_tags) || null,
       mejoras: Object.keys(mejoras).length ? mejoras : null,
       dominioConversion: /^[a-z0-9.-]{3,200}$/i.test(texto(ad.conversion_domain)) ? texto(ad.conversion_domain) : null,
@@ -432,9 +452,10 @@ export function creativoNuevo(
   opciones: { nombre: string; textos?: TextosAnuncio; simple?: boolean },
 ): Record<string, string> {
   const textos = opciones.textos ?? {};
-  const cuerpos = textos.cuerpos ?? plantilla.cuerpos;
-  const titulos = textos.titulos ?? plantilla.titulos;
-  const descripciones = textos.descripciones ?? plantilla.descripciones;
+  // Nunca más de los que admite Meta, aunque vengan de un lote armado antes del tope.
+  const cuerpos = (textos.cuerpos ?? plantilla.cuerpos).slice(0, TEXTOS_MAX);
+  const titulos = (textos.titulos ?? plantilla.titulos).slice(0, TEXTOS_MAX);
+  const descripciones = (textos.descripciones ?? plantilla.descripciones).slice(0, TEXTOS_MAX);
   // El enlace solo se cambia en anuncios a sitio web: el de WhatsApp es fijo.
   const enlace = plantilla.destino === "web" && textos.enlace ? textos.enlace : plantilla.enlace;
   const boton: Boton | null = plantilla.boton
