@@ -1004,3 +1004,152 @@ textarea.campo {
     transform: translateX(290%);
   }
 }
+
+/* Cupo de Meta: una fila por cuenta. Verde se puede seguir, ámbar Kairo va
+   despacio, rojo Meta frenó la cuenta y Kairo espera; el texto lo dice igual. */
+.cupo {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--mk-border);
+  border-radius: 12px;
+  background: var(--mk-surface);
+}
+.cupoCabeza {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.cupoCabeza h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+.cupoAcceso {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--mk-soft);
+  color: var(--mk-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.cupoAcceso[data-acceso="limitado"] {
+  background: var(--mk-warn-soft);
+  color: var(--mk-warn);
+}
+.cupoAcceso[data-acceso="completo"] {
+  background: var(--mk-good-soft);
+  color: var(--mk-good);
+}
+.cupoLista {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.cupoFila {
+  display: grid;
+  grid-template-columns: minmax(0, 13rem) 7.5rem 3.2rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.cupoFila[aria-current="true"] {
+  background: var(--mk-soft);
+}
+.cupoNombre {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--mk-text);
+}
+.cupoFila[aria-current="true"] .cupoNombre {
+  font-weight: 650;
+}
+.cupoBarra {
+  position: relative;
+  display: block;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--mk-track);
+  overflow: hidden;
+}
+.cupoBarra > span {
+  display: block;
+  height: 100%;
+  background: var(--mk-good);
+  transform-origin: left center;
+  transition: transform 400ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.cupoFila[data-nivel="alto"] .cupoBarra > span {
+  background: var(--mk-warn);
+}
+.cupoFila[data-nivel="frenada"] .cupoBarra > span {
+  background: var(--mk-bad);
+}
+.cupoCifra {
+  color: var(--mk-text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.cupoTexto {
+  min-width: 0;
+  color: var(--mk-muted);
+  font-variant-numeric: tabular-nums;
+}
+.cupoFila[data-nivel="libre"] .cupoTexto {
+  color: var(--mk-good);
+  font-weight: 600;
+}
+.cupoFila[data-nivel="alto"] .cupoTexto {
+  color: var(--mk-warn);
+  font-weight: 600;
+}
+.cupoFila[data-nivel="frenada"] .cupoTexto {
+  color: var(--mk-bad);
+  font-weight: 600;
+}
+.cupoVisto {
+  color: var(--mk-subtle);
+  font-size: 12px;
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .cupoFila {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "nombre cifra visto"
+      "barra barra barra"
+      "texto texto texto";
+    row-gap: 6px;
+  }
+  .cupoNombre {
+    grid-area: nombre;
+  }
+  .cupoBarra {
+    grid-area: barra;
+  }
+  .cupoCifra {
+    grid-area: cifra;
+  }
+  .cupoTexto {
+    grid-area: texto;
+  }
+  .cupoVisto {
+    grid-area: visto;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cupoBarra > span {
+    transition: none;
+  }
+}

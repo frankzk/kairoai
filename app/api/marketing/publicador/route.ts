@@ -21,6 +21,12 @@
 //   POST { accion: "reintentar", id }        Devuelve a "pendiente" un anuncio con error.
 //   POST { accion: "cancelar", id }          Descarta un anuncio que aún no se creó en Meta.
 //   POST { accion: "activar", ids: [] }      Activa anuncios ya creados (y su conjunto nuevo).
+//        Si Meta frena a mitad, corta ahí: responde `espera` y `pendientes`
+//        (los que faltan) y la pantalla los activa sola al terminar la pausa.
+//
+// Toda respuesta lleva `cupo`: el uso que Meta contó en las cabeceras de cada
+// cuenta durante la solicitud (cupoDeCabeceras). Con él la pantalla dice si se
+// puede seguir, si conviene ir despacio o cuánto falta para que Meta suelte.
 //
 // Toda la ruta pide el permiso "marketing_publicar" (lib/permisos.ts) además de
 // Marketing, la tienda y no ser solo lectura. La respuesta nunca lleva el
@@ -44,8 +50,10 @@ import {
 import {
   ANUNCIOS_POR_CONJUNTO,
   cabenEnConjunto,
+  cupoParaPantalla,
   LOTE_MAX,
   validarPedido,
+  type CupoCuenta,
   type Publicacion,
   type PublicacionNueva,
 } from "@/lib/marketing-publicador";
@@ -65,6 +73,7 @@ import {
   PublicadorError,
   volumenDeAnuncios,
   type EstadoEnMeta,
+  type PublicadorDeps,
 } from "@/lib/marketing-publicador-server";
 
 export const runtime = "nodejs";
@@ -83,13 +92,29 @@ const idRenglon = (valor: unknown): number | null => {
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-function fallo(error: unknown) {
+type Responder = (cuerpo: Record<string, unknown>, status?: number) => Response;
+
+/**
+ * Responde con el cupo de Meta de lo que tocó la solicitud. Si la respuesta
+ * trae `espera` (Meta frenó), la cuenta en juego queda frenada en el cupo
+ * aunque Meta no haya mandado cabeceras.
+ */
+function conCupo(uso: Map<string, CupoCuenta>, enJuego: () => string | null): Responder {
+  return (cuerpo, status = 200) => {
+    const espera = typeof cuerpo.espera === "number" ? cuerpo.espera : 0;
+    const cuenta = enJuego();
+    const cupo = cupoParaPantalla(uso.values(), cuenta && espera ? { cuenta, espera } : null);
+    return marketingReply(cupo.length ? { ...cuerpo, cupo } : cuerpo, status);
+  };
+}
+
+function fallo(error: unknown, responder: Responder) {
   if (error instanceof PublicadorError)
-    return marketingReply({ error: error.texto, fallo: error.fallo, ...(error.esperaSeg ? { espera: error.esperaSeg } : {}) }, error.status);
-  if (error instanceof DriveError) return marketingReply({ error: textoDeFalloDrive(error), fallo: error.fallo }, 409);
-  if (error instanceof PublicadorSinTabla) return marketingReply({ error: error.message, fallo: "tabla" }, 503);
+    return responder({ error: error.texto, fallo: error.fallo, ...(error.esperaSeg ? { espera: error.esperaSeg } : {}) }, error.status);
+  if (error instanceof DriveError) return responder({ error: textoDeFalloDrive(error), fallo: error.fallo }, 409);
+  if (error instanceof PublicadorSinTabla) return responder({ error: error.message, fallo: "tabla" }, 503);
   console.warn("[publicador]", error instanceof Error ? error.message : error);
-  return marketingReply({ error: "No se pudo completar. Vuelve a intentarlo." }, 502);
+  return responder({ error: "No se pudo completar. Vuelve a intentarlo." }, 502);
 }
 
 /** El renglón tal como lo ve la pantalla (sin datos internos de la subida). */
@@ -121,14 +146,14 @@ function paraPantalla(p: Publicacion, enMeta?: EstadoEnMeta) {
 }
 
 /** Los renglones con el estado que tienen ahora en Meta (best-effort). */
-async function conEstadoEnMeta(filas: Publicacion[], store: string) {
+async function conEstadoEnMeta(filas: Publicacion[], deps: PublicadorDeps) {
   const porCuenta = new Map<string, string[]>();
   for (const f of filas) if (f.ad_id) porCuenta.set(f.account_id, [...(porCuenta.get(f.account_id) ?? []), f.ad_id]);
   const estados = new Map<string, EstadoEnMeta>();
   await Promise.all(
     Array.from(porCuenta.entries()).map(async ([cuenta, ids]) => {
       try {
-        (await estadosEnMeta(cuenta, ids, { store })).forEach((valor, clave) => estados.set(clave, valor));
+        (await estadosEnMeta(cuenta, ids, deps)).forEach((valor, clave) => estados.set(clave, valor));
       } catch {
         // Sin el estado de Meta la lista se muestra igual.
       }
@@ -144,49 +169,52 @@ export async function GET(req: NextRequest) {
   const params = req.nextUrl.searchParams;
   const ver = params.get("ver") ?? "estado";
   const cuenta = idMeta(params.get("cuenta"));
+  const uso = new Map<string, CupoCuenta>();
+  const deps: PublicadorDeps = { store, uso };
+  const reply = conCupo(uso, () => cuenta);
   try {
     if (ver === "estado") {
       const drive = driveConfigurado();
       let meta: { listo: boolean; motivo: string | null; permiso: string; cuentas: Awaited<ReturnType<typeof cuentasDelPublicador>> };
       try {
-        const [cuentas, permiso] = await Promise.all([cuentasDelPublicador({ store }), permisoDeEscritura({ store })]);
+        const [cuentas, permiso] = await Promise.all([cuentasDelPublicador(deps), permisoDeEscritura(deps)]);
         meta = { listo: true, motivo: null, permiso, cuentas };
       } catch (error) {
         meta = { listo: false, motivo: error instanceof PublicadorError ? error.texto : "No se pudo consultar Meta.", permiso: "desconocido", cuentas: [] };
       }
-      return marketingReply({
+      return reply({
         drive,
         meta,
         tabla: await tablaLista().catch(() => false),
         limites: { lote: LOTE_MAX, porConjunto: ANUNCIOS_POR_CONJUNTO },
       });
     }
-    if (ver === "recientes") return marketingReply({ publicaciones: await conEstadoEnMeta(await publicacionesRecientes(allowed.store.id, 60), store) });
+    if (ver === "recientes") return reply({ publicaciones: await conEstadoEnMeta(await publicacionesRecientes(allowed.store.id, 60), deps) });
     if (ver === "lote") {
       const lote = params.get("lote") ?? "";
-      if (!UUID.test(lote)) return marketingReply({ error: "Lote no válido." }, 400);
-      return marketingReply({ publicaciones: await conEstadoEnMeta(await leerLote(allowed.store.id, lote), store) });
+      if (!UUID.test(lote)) return reply({ error: "Lote no válido." }, 400);
+      return reply({ publicaciones: await conEstadoEnMeta(await leerLote(allowed.store.id, lote), deps) });
     }
-    if (!cuenta) return marketingReply({ error: "Falta la cuenta publicitaria." }, 400);
-    if (ver === "campanas") return marketingReply({ campanas: await campanasDestino(cuenta, { store }) });
+    if (!cuenta) return reply({ error: "Falta la cuenta publicitaria." }, 400);
+    if (ver === "campanas") return reply({ campanas: await campanasDestino(cuenta, deps) });
     // Antes de activar: anuncios activos o en revisión de cada página contra su tope en Meta.
-    if (ver === "volumen") return marketingReply({ paginas: await volumenDeAnuncios(cuenta, { store }) });
+    if (ver === "volumen") return reply({ paginas: await volumenDeAnuncios(cuenta, deps) });
     if (ver === "conjuntos") {
       const campana = idMeta(params.get("campana"));
-      if (!campana) return marketingReply({ error: "Falta la campaña." }, 400);
-      return marketingReply({ conjuntos: await conjuntosDestino(cuenta, campana, { store }) });
+      if (!campana) return reply({ error: "Falta la campaña." }, 400);
+      return reply({ conjuntos: await conjuntosDestino(cuenta, campana, deps) });
     }
     if (ver === "anuncios") {
       // Toda la campaña (la plantilla puede ser de otro conjunto) o un solo conjunto.
       const campana = idMeta(params.get("campana"));
-      if (campana) return marketingReply({ anuncios: await anunciosDeCampana(cuenta, campana, { store }) });
+      if (campana) return reply({ anuncios: await anunciosDeCampana(cuenta, campana, deps) });
       const conjunto = idMeta(params.get("conjunto"));
-      if (!conjunto) return marketingReply({ error: "Falta la campaña o el conjunto." }, 400);
-      return marketingReply({ anuncios: await anunciosDeConjunto(cuenta, conjunto, { store }) });
+      if (!conjunto) return reply({ error: "Falta la campaña o el conjunto." }, 400);
+      return reply({ anuncios: await anunciosDeConjunto(cuenta, conjunto, deps) });
     }
-    return marketingReply({ error: "Consulta no reconocida." }, 400);
+    return reply({ error: "Consulta no reconocida." }, 400);
   } catch (error) {
-    return fallo(error);
+    return fallo(error, reply);
   }
 }
 
@@ -203,36 +231,42 @@ export async function POST(req: NextRequest) {
   const store = allowed.store.code;
   const storeId = allowed.store.id;
   const autor = marketingAuthor(allowed.actor);
+  const uso = new Map<string, CupoCuenta>();
+  const deps: PublicadorDeps = { store, uso };
+  /** La cuenta publicitaria que esta solicitud está tocando, para el cupo. */
+  let enJuego: string | null = null;
+  const reply = conCupo(uso, () => enJuego);
 
   try {
     /* ------------------------------------------------------------ lote */
     if (body.accion === "lote") {
       const validado = validarPedido(body);
-      if ("error" in validado) return marketingReply({ error: validado.error }, 400);
+      if ("error" in validado) return reply({ error: validado.error }, 400);
       const { pedido } = validado;
+      enJuego = pedido.cuenta;
       const clave = `lote:${storeId}:${autor}`;
-      if (enCurso.has(clave)) return marketingReply({ error: "Ya se está armando un lote. Espera a que termine." }, 409);
+      if (enCurso.has(clave)) return reply({ error: "Ya se está armando un lote. Espera a que termine." }, 409);
       enCurso.add(clave);
       try {
         if (!(await tablaLista())) throw new PublicadorSinTabla();
-        const cuentas = await cuentasDelPublicador({ store });
+        const cuentas = await cuentasDelPublicador(deps);
         const cuenta = cuentas.find((c) => c.id === pedido.cuenta);
-        if (!cuenta) return marketingReply({ error: "Esa cuenta publicitaria no es de esta tienda." }, 400);
-        if (!cuenta.activa) return marketingReply({ error: "Esa cuenta publicitaria no está activa en Meta. El Publicador solo trabaja en cuentas activas." }, 409);
+        if (!cuenta) return reply({ error: "Esa cuenta publicitaria no es de esta tienda." }, 400);
+        if (!cuenta.activa) return reply({ error: "Esa cuenta publicitaria no está activa en Meta. El Publicador solo trabaja en cuentas activas." }, 409);
 
         // Plantilla y archivos, releídos en el servidor: lo que mandó la pantalla no se da por bueno.
-        const plantilla = await leerPlantilla(pedido.cuenta, pedido.plantillaAd, { store });
+        const plantilla = await leerPlantilla(pedido.cuenta, pedido.plantillaAd, deps);
         const archivos = [];
         for (const pedidoArchivo of pedido.archivos) {
           const archivo = await leerCreativo(pedidoArchivo.id);
-          if (!archivo) return marketingReply({ error: `«${pedidoArchivo.nombre}»: el archivo ya no está en Drive o no es un video ni una imagen.` }, 409);
-          if (archivo.problemas.length) return marketingReply({ error: `«${archivo.name}»: ${archivo.problemas[0]}` }, 409);
+          if (!archivo) return reply({ error: `«${pedidoArchivo.nombre}»: el archivo ya no está en Drive o no es un video ni una imagen.` }, 409);
+          if (archivo.problemas.length) return reply({ error: `«${archivo.name}»: ${archivo.problemas[0]}` }, 409);
           archivos.push({ archivo, nombre: pedidoArchivo.nombre });
         }
 
         // Destino: el conjunto que existe, o uno nuevo copiado dentro de una CBO que existe.
         const origen = pedido.destino.tipo === "conjunto" ? pedido.destino.adsetId : pedido.destino.adsetOrigen;
-        const leido = await leerDestino(pedido.cuenta, origen, { store });
+        const leido = await leerDestino(pedido.cuenta, origen, deps);
         let adsetId = leido.conjunto.id;
         let adsetNombre = leido.conjunto.nombre;
         let campana = leido.campana;
@@ -241,7 +275,7 @@ export async function POST(req: NextRequest) {
         // Antes de tocar Meta: ¿alguno de estos archivos ya está a medio publicar ahí?
         const repetidos = await archivosEnCurso(storeId, campanaDestino, archivos.map(({ archivo }) => archivo.id));
         if (repetidos.length)
-          return marketingReply(
+          return reply(
             {
               error: `Ya hay una publicación sin terminar de ${repetidos.slice(0, 3).map((n) => `«${n}»`).join(", ")}${repetidos.length > 3 ? ` y ${repetidos.length - 3} más` : ""} en esa campaña. Continúala o descártala en «Publicados recientemente» antes de volver a crearla.`,
             },
@@ -250,20 +284,20 @@ export async function POST(req: NextRequest) {
         if (pedido.destino.tipo === "conjunto") {
           const cabe = cabenEnConjunto(leido.anuncios, archivos.length);
           if (!cabe.ok)
-            return marketingReply(
+            return reply(
               { error: `Ese conjunto ya tiene ${leido.anuncios} anuncios y Meta admite ${ANUNCIOS_POR_CONJUNTO}: caben ${cabe.libres} más.` },
               409,
             );
         } else {
           const campanaPedida = pedido.destino.campaignId;
           if (leido.conjunto.campaignId !== campanaPedida)
-            return marketingReply({ error: "El conjunto que se copia tiene que ser de la misma campaña de destino." }, 400);
-          const destino = (await campanasDestino(pedido.cuenta, { store })).find((c) => c.id === campanaPedida);
-          if (!destino) return marketingReply({ error: "La campaña de destino no está activa ni en pausa." }, 409);
+            return reply({ error: "El conjunto que se copia tiene que ser de la misma campaña de destino." }, 400);
+          const destino = (await campanasDestino(pedido.cuenta, deps)).find((c) => c.id === campanaPedida);
+          if (!destino) return reply({ error: "La campaña de destino no está activa ni en pausa." }, 409);
           if (!destino.cbo)
-            return marketingReply({ error: "Esa campaña no tiene el presupuesto en la campaña (CBO): un conjunto nuevo ahí necesitaría su propio presupuesto." }, 409);
+            return reply({ error: "Esa campaña no tiene el presupuesto en la campaña (CBO): un conjunto nuevo ahí necesitaría su propio presupuesto." }, 409);
           campana = destino;
-          const copia = await copiarConjunto({ origen, campana: destino.id, nombre: pedido.destino.nombre }, { store });
+          const copia = await copiarConjunto({ origen, campana: destino.id, nombre: pedido.destino.nombre }, deps);
           adsetId = copia.id;
           if (copia.renombrado) adsetNombre = pedido.destino.nombre;
           else aviso = `El conjunto nuevo se creó, pero Meta no dejó ponerle el nombre: quedó como «${adsetNombre}», igual que el original. Renómbralo en Ads Manager.`;
@@ -292,10 +326,10 @@ export async function POST(req: NextRequest) {
         }));
         try {
           const creadas = await insertarLote(filas);
-          return marketingReply({ lote, publicaciones: creadas.map((p) => paraPantalla(p)), aviso });
+          return reply({ lote, publicaciones: creadas.map((p) => paraPantalla(p)), aviso });
         } catch (error) {
           if (pedido.destino.tipo === "conjunto_nuevo")
-            return marketingReply(
+            return reply(
               { error: `El conjunto «${adsetNombre}» se creó en pausa en Meta, pero no se pudo guardar el lote en Kairo. Puedes usarlo como conjunto existente o borrarlo en Ads Manager.` },
               502,
             );
@@ -309,27 +343,28 @@ export async function POST(req: NextRequest) {
     /* ---------------------------------------------- un anuncio por vez */
     if (body.accion === "paso" || body.accion === "reintentar" || body.accion === "cancelar") {
       const id = idRenglon(body.id);
-      if (!id) return marketingReply({ error: "Falta el anuncio." }, 400);
+      if (!id) return reply({ error: "Falta el anuncio." }, 400);
       const tomada = await tomarPublicacion(storeId, id);
       if (!tomada) {
         const [actual] = await leerPublicaciones(storeId, [id]);
-        if (!actual) return marketingReply({ error: "Ese anuncio no existe en esta tienda." }, 404);
+        if (!actual) return reply({ error: "Ese anuncio no existe en esta tienda." }, 404);
         if (body.accion !== "paso")
-          return marketingReply({ error: "Ese anuncio se está trabajando en este momento. Espera unos segundos y vuelve a intentarlo." }, 409);
-        return marketingReply({ publicacion: paraPantalla(actual), ocupado: true, seguir: true });
+          return reply({ error: "Ese anuncio se está trabajando en este momento. Espera unos segundos y vuelve a intentarlo." }, 409);
+        return reply({ publicacion: paraPantalla(actual), ocupado: true, seguir: true });
       }
+      enJuego = tomada.account_id;
 
       if (body.accion === "cancelar") {
         if (tomada.ad_id) {
           await guardarPublicacion(storeId, id, {});
-          return marketingReply({ error: "Ese anuncio ya se creó en Meta: páusalo o bórralo en Ads Manager." }, 409);
+          return reply({ error: "Ese anuncio ya se creó en Meta: páusalo o bórralo en Ads Manager." }, 409);
         }
-        return marketingReply({ publicacion: paraPantalla(await guardarPublicacion(storeId, id, { estado: "cancelado", error: null })) });
+        return reply({ publicacion: paraPantalla(await guardarPublicacion(storeId, id, { estado: "cancelado", error: null })) });
       }
 
       if (body.accion === "reintentar") {
         if (tomada.estado !== "error") {
-          return marketingReply({ publicacion: paraPantalla(await guardarPublicacion(storeId, id, {})) });
+          return reply({ publicacion: paraPantalla(await guardarPublicacion(storeId, id, {})) });
         }
         // Una subida que no llegó al final se empieza de nuevo: su sesión en Meta pudo vencer.
         const subidaEntera = tomada.avance.consultas != null;
@@ -338,11 +373,11 @@ export async function POST(req: NextRequest) {
           error: null,
           ...(tomada.tipo === "video" && !tomada.creative_id && !subidaEntera ? { video_id: null, avance: {} } : {}),
         });
-        return marketingReply({ publicacion: paraPantalla(guardada), seguir: true });
+        return reply({ publicacion: paraPantalla(guardada), seguir: true });
       }
 
       if (!["pendiente", "subiendo", "procesando"].includes(tomada.estado)) {
-        return marketingReply({ publicacion: paraPantalla(await guardarPublicacion(storeId, id, {})), seguir: false });
+        return reply({ publicacion: paraPantalla(await guardarPublicacion(storeId, id, {})), seguir: false });
       }
       const resultado = await avanzarPublicacion(
         tomada,
@@ -350,37 +385,44 @@ export async function POST(req: NextRequest) {
         async (cambios) => {
           await guardarPublicacion(storeId, id, cambios, false);
         },
-        { store },
+        deps,
       );
       const guardada = await guardarPublicacion(storeId, id, resultado.cambios);
       // `espera`: Meta limitó las solicitudes; la pantalla pausa la cola esos segundos y sigue sola.
-      return marketingReply({ publicacion: paraPantalla(guardada), seguir: resultado.seguir, ...(resultado.esperaSeg ? { espera: resultado.esperaSeg } : {}) });
+      return reply({ publicacion: paraPantalla(guardada), seguir: resultado.seguir, ...(resultado.esperaSeg ? { espera: resultado.esperaSeg } : {}) });
     }
 
     /* --------------------------------------------------------- activar */
     if (body.accion === "activar") {
       const ids = Array.isArray(body.ids) ? body.ids.map(idRenglon).filter((n): n is number => n !== null) : [];
-      if (!ids.length || ids.length > LOTE_MAX) return marketingReply({ error: `Elige entre 1 y ${LOTE_MAX} anuncios para activar.` }, 400);
+      if (!ids.length || ids.length > LOTE_MAX) return reply({ error: `Elige entre 1 y ${LOTE_MAX} anuncios para activar.` }, 400);
       const filas = await leerPublicaciones(storeId, Array.from(new Set(ids)));
       const resultados = [];
       // Cada conjunto nuevo se enciende una sola vez: Meta deja cambiarlo una vez cada 30 segundos.
       const encendidos = new Set<string>();
-      for (const fila of filas) {
+      for (let i = 0; i < filas.length; i++) {
+        const fila = filas[i];
         if (fila.estado !== "creado") {
           resultados.push({ ...paraPantalla(fila), activacion: fila.estado === "activo" ? null : "Solo se activan anuncios ya creados en pausa." });
           continue;
         }
-        const r = await activarPublicacion(fila, { store }, encendidos);
+        enJuego = fila.account_id;
+        const r = await activarPublicacion(fila, deps, encendidos);
+        // Meta frenó: ni este ni los que siguen quedan con error; la pantalla los activa sola tras la pausa.
+        if (!r.ok && r.esperaSeg) {
+          const pendientes = filas.slice(i).filter((f) => f.estado === "creado").map((f) => f.id);
+          return reply({ publicaciones: resultados, espera: r.esperaSeg, pendientes });
+        }
         const guardada = r.ok
           ? await guardarPublicacion(storeId, fila.id, { estado: "activo", activated_by: autor, activated_at: new Date().toISOString(), error: null }, false)
           : fila;
         resultados.push({ ...paraPantalla(guardada), activacion: r.ok ? null : r.texto });
       }
-      return marketingReply({ publicaciones: resultados });
+      return reply({ publicaciones: resultados });
     }
 
-    return marketingReply({ error: "Acción no reconocida." }, 400);
+    return reply({ error: "Acción no reconocida." }, 400);
   } catch (error) {
-    return fallo(error);
+    return fallo(error, reply);
   }
 }

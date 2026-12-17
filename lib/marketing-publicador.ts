@@ -630,6 +630,110 @@ export function duracionEnTexto(segundos: number): string {
 export const textoDeLimite = (segundos: number | null): string =>
   segundos ? `Meta está limitando las solicitudes de esta cuenta. Vuelve a intentarlo en ${duracionEnTexto(segundos)}.` : TEXTO_FALLO.limite;
 
+/* ------------------------------------------------- Cupo de Meta por cuenta */
+
+/**
+ * Acceso de la app de Kairo a la API de anuncios. Con «limitado» (development
+ * access, 17/12/2026) Meta frena cada cuenta tras pocas solicitudes; «completo»
+ * (standard access) llega con la revisión de la app en Meta.
+ */
+export type AccesoMeta = "limitado" | "completo";
+
+/** El cupo de solicitudes de una cuenta publicitaria, tal como lo cuenta Meta en cada respuesta. */
+export interface CupoCuenta {
+  cuenta: string;
+  /** Cuánto del cupo va gastado, de 0 a 100: lo más alto que informa Meta. Null si no lo dijo. */
+  uso: number | null;
+  /** Segundos que Meta pide no enviarle nada; null si la cuenta no está frenada. */
+  espera: number | null;
+  /** Segundos hasta que el uso de la cuenta vuelve a cero, si Meta lo dijo. */
+  reinicio: number | null;
+  acceso: AccesoMeta | null;
+}
+
+/** Desde este uso Kairo deja más aire entre solicitudes. */
+export const USO_ALTO = 75;
+/** Desde este uso Kairo va al mínimo: un tramo del video por vez y una pausa entre uno y otro. */
+export const USO_FRENAR = 90;
+
+const accesoDe = (nivel: unknown): AccesoMeta | null => {
+  const t = texto(nivel);
+  return t === "development_access" ? "limitado" : /standard|advanced/.test(t) ? "completo" : null;
+};
+const numeroDe = (valor: unknown): number | null => {
+  const n = typeof valor === "number" ? valor : typeof valor === "string" && valor.trim() ? Number(valor) : NaN;
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+
+/**
+ * El cupo de cada cuenta de la tienda según las cabeceras de una respuesta de Meta:
+ * `x-business-use-case-usage` (por cuenta; se mira el uso "ads_management", que
+ * es el del Publicador) y `x-ad-account-usage` (de la cuenta de la URL, si la
+ * URL es de una cuenta). Las cuentas que no son de la tienda se ignoran.
+ */
+export function cupoDeCabeceras(
+  cabeceras: { negocio?: string | null; cuenta?: string | null },
+  cuentas: string[],
+  cuentaDeLaUrl: string | null,
+): CupoCuenta[] {
+  const porCuenta = new Map<string, CupoCuenta>();
+  const de = (id: string) => {
+    let c = porCuenta.get(id);
+    if (!c) porCuenta.set(id, (c = { cuenta: id, uso: null, espera: null, reinicio: null, acceso: null }));
+    return c;
+  };
+  const mayor = (a: number | null, b: number) => (a == null ? b : Math.max(a, b));
+  for (const [clave, usos] of Object.entries(objeto(json(cabeceras.negocio)))) {
+    const id = clave.replace(/^act_/, "");
+    if (!cuentas.includes(id) || !Array.isArray(usos)) continue;
+    const filas = usos.map(objeto);
+    const deAnuncios = filas.filter((u) => texto(u.type) === "ads_management");
+    for (const u of deAnuncios.length ? deAnuncios : filas) {
+      const c = de(id);
+      for (const campo of ["call_count", "total_cputime", "total_time"]) {
+        const n = numeroDe(u[campo]);
+        if (n != null) c.uso = mayor(c.uso, n);
+      }
+      const minutos = numeroDe(u.estimated_time_to_regain_access);
+      if (minutos) c.espera = mayor(c.espera, minutos * 60);
+      c.acceso ??= accesoDe(u.ads_api_access_tier);
+    }
+  }
+  const deLaCuenta = objeto(json(cabeceras.cuenta));
+  if (cuentaDeLaUrl && cuentas.includes(cuentaDeLaUrl) && Object.keys(deLaCuenta).length) {
+    const c = de(cuentaDeLaUrl);
+    const pct = numeroDe(deLaCuenta.acc_id_util_pct);
+    if (pct != null) c.uso = mayor(c.uso, pct);
+    // Lo que falta para que el uso vuelva a cero: es espera solo si la cuenta ya llegó al tope.
+    const reinicio = numeroDe(deLaCuenta.reset_time_duration);
+    if (reinicio) {
+      c.reinicio = reinicio;
+      if ((pct ?? 0) >= 100) c.espera = mayor(c.espera, reinicio);
+    }
+    c.acceso ??= accesoDe(deLaCuenta.ads_api_access_tier);
+  }
+  const tope = (s: number | null) => (s ? Math.min(Math.ceil(s), 24 * 3600) : null);
+  return Array.from(porCuenta.values(), (c) => ({
+    ...c,
+    uso: c.uso == null ? null : Math.min(100, Math.round(c.uso)),
+    espera: tope(c.espera),
+    reinicio: tope(c.reinicio),
+  }));
+}
+
+/**
+ * Lo que la ruta devuelve en `cupo`: lo último que Meta dijo de cada cuenta y,
+ * si Meta frenó la cuenta de esta solicitud (aunque no mandara cabeceras), esa espera.
+ */
+export function cupoParaPantalla(leidos: Iterable<CupoCuenta>, freno: { cuenta: string; espera: number } | null): CupoCuenta[] {
+  const porCuenta = new Map(Array.from(leidos, (c) => [c.cuenta, c] as const));
+  if (freno && freno.espera > 0) {
+    const c = porCuenta.get(freno.cuenta) ?? { cuenta: freno.cuenta, uso: null, espera: null, reinicio: null, acceso: null };
+    porCuenta.set(freno.cuenta, { ...c, espera: Math.max(c.espera ?? 0, Math.ceil(freno.espera)) });
+  }
+  return Array.from(porCuenta.values());
+}
+
 /** Anuncios activos o en revisión de una página, contra el tope que le pone Meta. */
 export interface VolumenPagina {
   id: string;

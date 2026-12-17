@@ -32,7 +32,7 @@ import {
   SIN_PERMISO_EN_CREATIVO,
   volumenDeAnuncios,
 } from "../lib/marketing-publicador-server";
-import { ESPERA_SIN_DATO_SEG, type Publicacion } from "../lib/marketing-publicador";
+import { ESPERA_SIN_DATO_SEG, type CupoCuenta, type Publicacion } from "../lib/marketing-publicador";
 
 const TOKEN = "EAAB-token-secreto";
 const CUENTA = "977543905316404";
@@ -285,6 +285,30 @@ describe("publicar un video", () => {
     expect(segunda.cambios.estado).toBe("creado");
     expect(g2.llamadas.filter((l) => l.params.upload_phase === "start")).toHaveLength(0);
     expect(drive.descargarTramo.mock.calls.at(-1)!.slice(1, 3)).toEqual([10, 25]);
+  });
+
+  it("cerca del tope de Meta sube un tramo por llamada y devuelve el control, sin perder nada", async () => {
+    const usoAlto = { "x-ad-account-usage": JSON.stringify({ acc_id_util_pct: 93, reset_time_duration: 120, ads_api_access_tier: "development_access" }) };
+    const g = graph(
+      REGLAS_VIDEO([
+        [
+          /^POST \/act_\d+\/advideos$/,
+          (l) =>
+            l.params.upload_phase === "start"
+              ? { json: { video_id: "5550001", upload_session_id: "8880001", start_offset: "0", end_offset: "10" } }
+              : l.params.upload_phase === "transfer"
+                ? { json: l.params.start_offset === "0" ? { start_offset: "10", end_offset: "25" } : { start_offset: "25", end_offset: "25" }, cabeceras: usoAlto }
+                : { json: { success: true } },
+        ],
+      ]),
+    );
+    const uso = new Map<string, CupoCuenta>();
+    const { pasos, ultimo } = await hastaTerminar(pub(), { store: "mireva-cr", env: ENV, fetcher: g.fetcher, uso });
+    // Primera llamada: abre la sesión y manda un solo tramo; la segunda, el que falta.
+    expect(pasos[0]).toEqual({ cambios: { estado: "subiendo", video_id: "5550001", avance: { sesion: "8880001", desde: 10, hasta: 25 } }, seguir: true });
+    expect(ultimo.cambios).toMatchObject({ estado: "creado", ad_id: "7770001" });
+    expect(g.llamadas.filter((l) => l.params.upload_phase === "transfer")).toHaveLength(2);
+    expect(uso.get(CUENTA)).toMatchObject({ uso: 93, reinicio: 120, acceso: "limitado", espera: null });
   });
 
   it("mientras Meta procesa el video no crea nada y pide volver a consultar", async () => {
@@ -627,6 +651,36 @@ describe("conjunto nuevo, destino y activación", () => {
     expect(await leerDestino(CUENTA, "222", deps)).toMatchObject({ conjunto: { id: "222" }, campana: { id: "111", cbo: true }, anuncios: 48 });
   });
 
+  it("anota el cupo de Meta de la cuenta tras cada respuesta, también las que salen bien", async () => {
+    const g = graph([
+      [
+        /^GET \/act_\d+\/campaigns$/,
+        () => ({
+          json: { data: [{ id: "111", name: "CBO X", effective_status: "ACTIVE", daily_budget: "5000" }] },
+          cabeceras: {
+            "x-business-use-case-usage": JSON.stringify({
+              [CUENTA]: [{ type: "ads_management", call_count: 41, total_cputime: 12, total_time: 18, estimated_time_to_regain_access: 0, ads_api_access_tier: "development_access" }],
+              "999999999": [{ type: "ads_management", call_count: 99 }],
+            }),
+            "x-ad-account-usage": JSON.stringify({ acc_id_util_pct: 36.5, reset_time_duration: 75 }),
+          },
+        }),
+      ],
+    ]);
+    const uso = new Map<string, CupoCuenta>();
+    await campanasDestino(CUENTA, { store: "mireva-cr", env: ENV, fetcher: g.fetcher, uso });
+    // Solo las cuentas de la tienda; lo más alto de lo que informa Meta.
+    expect(Array.from(uso.values())).toEqual([{ cuenta: CUENTA, uso: 41, espera: null, reinicio: 75, acceso: "limitado" }]);
+  });
+
+  it("si Meta frena al activar, devuelve cuánto esperar para que la pantalla lo pida de nuevo sola", async () => {
+    const g = graph([[/^POST \/\d+$/, () => ({ status: 400, json: { error: { code: 17, error_subcode: 2446079, message: "User request limit reached" } } })]]);
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const r = await activarPublicacion(pub({ estado: "creado", ad_id: "7770001" }), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(r).toMatchObject({ ok: false, esperaSeg: ESPERA_SIN_DATO_SEG });
+    aviso.mockRestore();
+  });
+
   it("no trabaja en una cuenta que no es de la tienda", async () => {
     const g = graph([]);
     await expect(campanasDestino("123456", { store: "mireva-cr", env: ENV, fetcher: g.fetcher })).rejects.toBeInstanceOf(PublicadorError);
@@ -699,7 +753,8 @@ describe("conjunto nuevo, destino y activación", () => {
       [/^POST \/\d+$/, () => ({ json: { success: true } })],
     ]);
     const r = await activarPublicacion(pub({ estado: "creado", ad_id: "7770001", adset_nuevo: true }), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
-    expect(r).toEqual({ ok: false, texto: CADA_30_SEGUNDOS });
+    // Con la espera: la pantalla vuelve a pedir la activación sola, medio minuto después.
+    expect(r).toEqual({ ok: false, texto: CADA_30_SEGUNDOS, esperaSeg: 30 });
     expect(g.rutas()).not.toContain("POST /7770001");
   });
 

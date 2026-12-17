@@ -169,7 +169,7 @@ describe("elegir la plantilla", () => {
 
     const deCampana = await GET(get("&ver=anuncios&cuenta=977543905316404&campana=111&conjunto=222"));
     expect(await deCampana.json()).toEqual({ anuncios: [{ id: "1", conjuntoId: "223" }] });
-    expect(mocks.meta.anunciosDeCampana).toHaveBeenCalledWith("977543905316404", "111", { store: "mireva-cr" });
+    expect(mocks.meta.anunciosDeCampana).toHaveBeenCalledWith("977543905316404", "111", expect.objectContaining({ store: "mireva-cr" }));
     expect(mocks.meta.anunciosDeConjunto).not.toHaveBeenCalled();
 
     const deConjunto = await GET(get("&ver=anuncios&cuenta=977543905316404&conjunto=222"));
@@ -207,7 +207,7 @@ describe("armar un lote", () => {
   it("un conjunto nuevo se copia dentro de la CBO y los anuncios van a esa copia", async () => {
     const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "Creativos 1512" } })));
     expect(res.status).toBe(200);
-    expect(mocks.meta.copiarConjunto).toHaveBeenCalledWith({ origen: "222", campana: "111", nombre: "Creativos 1512" }, { store: "mireva-cr" });
+    expect(mocks.meta.copiarConjunto).toHaveBeenCalledWith({ origen: "222", campana: "111", nombre: "Creativos 1512" }, expect.objectContaining({ store: "mireva-cr" }));
     expect(mocks.db.insertarLote.mock.calls[0][0][0]).toMatchObject({ adset_id: "2220002", adset_name: "Creativos 1512", adset_nuevo: true, adset_origen: "222" });
   });
 
@@ -348,7 +348,7 @@ describe("avanzar, reintentar y activar", () => {
     mocks.meta.volumenDeAnuncios.mockResolvedValue([{ id: "876784432194385", nombre: "Mireva Honduras", activos: 212, limite: 250 }]);
     const json = await (await GET(get("&ver=volumen&cuenta=977543905316404"))).json();
     expect(json.paginas).toEqual([{ id: "876784432194385", nombre: "Mireva Honduras", activos: 212, limite: 250 }]);
-    expect(mocks.meta.volumenDeAnuncios).toHaveBeenCalledWith("977543905316404", { store: "mireva-cr" });
+    expect(mocks.meta.volumenDeAnuncios).toHaveBeenCalledWith("977543905316404", expect.objectContaining({ store: "mireva-cr" }));
 
     const { PublicadorError } = await vi.importActual<typeof import("../lib/marketing-publicador-server")>("../lib/marketing-publicador-server");
     mocks.meta.volumenDeAnuncios.mockRejectedValue(new PublicadorError("limite", "Meta está limitando… Vuelve a intentarlo en 3 minutos.", 429, 180));
@@ -382,6 +382,49 @@ describe("avanzar, reintentar y activar", () => {
       [7, "activo"],
       [8, "creado"],
     ]);
+  });
+
+  it("si Meta frena a mitad de la activación, corta ahí: ninguno queda con error y dice cuáles faltan y cuánto esperar", async () => {
+    mocks.db.leerPublicaciones.mockResolvedValue([
+      fila({ id: 7, estado: "creado", ad_id: "7770001" }),
+      fila({ id: 8, estado: "creado", ad_id: "7770002" }),
+      fila({ id: 9, estado: "activo", ad_id: "7770003" }),
+      fila({ id: 10, estado: "creado", ad_id: "7770004" }),
+    ]);
+    mocks.meta.activarPublicacion.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false, texto: "Meta está limitando…", esperaSeg: 30 });
+    const json = await (await POST(post({ accion: "activar", ids: [7, 8, 9, 10] }))).json();
+    expect(mocks.meta.activarPublicacion).toHaveBeenCalledTimes(2);
+    expect(json.espera).toBe(30);
+    expect(json.pendientes).toEqual([8, 10]);
+    expect(json.publicaciones.map((p: { id: number; activacion: string | null }) => [p.id, p.activacion])).toEqual([[7, null]]);
+    // La cuenta queda frenada en el cupo aunque Meta no mandara cabeceras.
+    expect(json.cupo).toEqual([{ cuenta: "977543905316404", uso: null, espera: 30, reinicio: null, acceso: null }]);
+  });
+
+  it("cada respuesta lleva el cupo de Meta que se leyó en ella; sin cupo leído, no lo lleva", async () => {
+    const cupo = { cuenta: "977543905316404", uso: 82, espera: null, reinicio: 240, acceso: "limitado" };
+    mocks.meta.campanasDestino.mockImplementation(async (_cuenta: string, deps: { uso?: Map<string, unknown> }) => {
+      deps.uso?.set(cupo.cuenta, cupo);
+      return [{ id: "111", nombre: "CBO X", cbo: true, estado: "ACTIVE" }];
+    });
+    expect((await (await GET(get("&ver=campanas&cuenta=977543905316404"))).json()).cupo).toEqual([cupo]);
+
+    mocks.db.tomarPublicacion.mockResolvedValue(fila({ estado: "subiendo" }));
+    mocks.meta.avanzarPublicacion.mockImplementation(async (_p: unknown, _o: unknown, _g: unknown, deps: { uso?: Map<string, unknown> }) => {
+      deps.uso?.set(cupo.cuenta, { ...cupo, uso: 100, espera: 180 });
+      return { cambios: {}, seguir: true, esperaSeg: 180 };
+    });
+    expect((await (await POST(post({ accion: "paso", id: 7 }))).json()).cupo).toEqual([{ ...cupo, uso: 100, espera: 180 }]);
+
+    mocks.meta.volumenDeAnuncios.mockResolvedValue([]);
+    expect(await (await GET(get("&ver=volumen&cuenta=977543905316404"))).json()).toEqual({ paginas: [] });
+  });
+
+  it("si Meta frena una lectura, el cupo marca esa cuenta con la espera", async () => {
+    const { PublicadorError } = await vi.importActual<typeof import("../lib/marketing-publicador-server")>("../lib/marketing-publicador-server");
+    mocks.meta.conjuntosDestino.mockRejectedValue(new PublicadorError("limite", "Meta está limitando…", 429, 300));
+    const json = await (await GET(get("&ver=conjuntos&cuenta=977543905316404&campana=111"))).json();
+    expect(json).toMatchObject({ fallo: "limite", espera: 300, cupo: [{ cuenta: "977543905316404", espera: 300 }] });
   });
 
   it("si Meta no deja activar, el anuncio sigue en pausa y se dice por qué", async () => {
