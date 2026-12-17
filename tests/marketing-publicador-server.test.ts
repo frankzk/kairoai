@@ -24,6 +24,7 @@ import {
   campanasDestino,
   conjuntosDestino,
   copiarConjunto,
+  crearConjuntoWhatsapp,
   estadosEnMeta,
   leerDestino,
   olvidarNombresLeidos,
@@ -631,6 +632,122 @@ describe("conjunto nuevo, destino y activación", () => {
     const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     expect(await copiarConjunto({ origen: "222", campana: "111", nombre: "x" }, { store: "mireva-cr", env: ENV, fetcher: g.fetcher })).toEqual({ id: "2220002", renombrado: false });
     aviso.mockRestore();
+  });
+
+  describe("conjunto nuevo de WhatsApp", () => {
+    const ORIGEN = {
+      id: "222",
+      optimization_goal: "CONVERSATIONS",
+      billing_event: "IMPRESSIONS",
+      destination_type: "WHATSAPP",
+      targeting: { geo_locations: { countries: ["HN"] }, age_min: 25, excluded_custom_audiences: [{ id: "555" }] },
+      promoted_object: { page_id: "897002020160278", custom_event_type: "PURCHASE", page_whatsapp_number_id: "1477645002095974", whatsapp_phone_number: "51918201844" },
+      attribution_spec: [{ event_type: "CLICK_THROUGH", window_days: 7 }],
+      daily_min_spend_target: "0",
+    };
+    const RECHAZO_ATRIBUCION = {
+      status: 400,
+      json: {
+        error: {
+          code: 100,
+          error_subcode: 2490408,
+          message: "Invalid parameter",
+          error_user_title: "El intervalo de atribución no es válido",
+          error_user_msg: "Usa uno de estos intervalos admitidos: 1 días.",
+        },
+      },
+    };
+    const deps = (fetcher: typeof fetch) => ({ store: "mireva-cr", env: ENV, fetcher });
+
+    it("lo crea desde cero EN PAUSA con la configuración del original y el número elegido", async () => {
+      const g = graph([
+        [/^GET \/222$/, () => ({ json: ORIGEN })],
+        [/^POST \/act_\d+\/adsets$/, () => ({ json: { id: "2220003" } })],
+        [/^GET \/2220003$/, () => ({ json: { id: "2220003", attribution_spec: [{ event_type: "CLICK_THROUGH", window_days: 7 }] } })],
+      ]);
+      const creado = await crearConjuntoWhatsapp({ cuenta: CUENTA, origen: "222", campana: "111", nombre: "WSP Satya 1712", numero: "50433773645" }, deps(g.fetcher));
+      expect(creado).toEqual({ id: "2220003", atribucionOrigen: "7 días por clic", atribucion: "7 días por clic", sinAtribucionDelOrigen: false });
+      expect(g.rutas()).toEqual(["GET /222", `POST /act_${CUENTA}/adsets`, "GET /2220003"]);
+      const p = g.llamadas[1].params;
+      expect(p).toMatchObject({
+        name: "WSP Satya 1712",
+        campaign_id: "111",
+        status: "PAUSED",
+        optimization_goal: "CONVERSATIONS",
+        billing_event: "IMPRESSIONS",
+        destination_type: "WHATSAPP",
+        attribution_spec: '[{"event_type":"CLICK_THROUGH","window_days":7}]',
+      });
+      expect(JSON.parse(p.targeting)).toEqual(ORIGEN.targeting);
+      // Otro número: el id del número de la página del original sobra.
+      expect(JSON.parse(p.promoted_object)).toEqual({ page_id: "897002020160278", custom_event_type: "PURCHASE", whatsapp_phone_number: "50433773645" });
+      // Lo que vale 0 no se manda; nada de presupuesto (la campaña es CBO).
+      expect(p).not.toHaveProperty("daily_min_spend_target");
+      expect(p).not.toHaveProperty("daily_budget");
+      expect(g.llamadas.every((l) => !l.url.includes(TOKEN))).toBe(true);
+    });
+
+    it("con el mismo número del original, deja el promoted_object como estaba", async () => {
+      const g = graph([
+        [/^GET \/222$/, () => ({ json: ORIGEN })],
+        [/^POST \/act_\d+\/adsets$/, () => ({ json: { id: "2220003" } })],
+        [/^GET \/2220003$/, () => ({ json: { id: "2220003" } })],
+      ]);
+      const creado = await crearConjuntoWhatsapp({ cuenta: CUENTA, origen: "222", campana: "111", nombre: "x", numero: "51918201844" }, deps(g.fetcher));
+      expect(JSON.parse(g.llamadas[1].params.promoted_object)).toEqual(ORIGEN.promoted_object);
+      expect(creado.atribucion).toBeNull();
+    });
+
+    it("si Meta rechaza la atribución del original, lo crea sin ella y dice cuál quedó", async () => {
+      const g = graph([
+        [/^GET \/222$/, () => ({ json: ORIGEN })],
+        [/^POST \/act_\d+\/adsets$/, (l) => (l.params.attribution_spec ? RECHAZO_ATRIBUCION : { json: { id: "2220004" } })],
+        [/^GET \/2220004$/, () => ({ json: { id: "2220004", attribution_spec: [{ event_type: "CLICK_THROUGH", window_days: 1 }] } })],
+      ]);
+      const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const creado = await crearConjuntoWhatsapp({ cuenta: CUENTA, origen: "222", campana: "111", nombre: "x", numero: "50433773645" }, deps(g.fetcher));
+      aviso.mockRestore();
+      expect(creado).toEqual({ id: "2220004", atribucionOrigen: "7 días por clic", atribucion: "1 día por clic", sinAtribucionDelOrigen: true });
+      const posts = g.llamadas.filter((l) => l.metodo === "POST");
+      expect(posts).toHaveLength(2);
+      expect(posts[1].params).not.toHaveProperty("attribution_spec");
+      expect(posts[1].params.status).toBe("PAUSED");
+    });
+
+    it("otro rechazo no se reintenta: se dice tal cual", async () => {
+      const g = graph([
+        [/^GET \/222$/, () => ({ json: ORIGEN })],
+        [
+          /^POST \/act_\d+\/adsets$/,
+          () => ({ status: 400, json: { error: { code: 100, message: "Invalid parameter", error_user_title: "Número no válido", error_user_msg: "Ese número no está conectado a la página." } } }),
+        ],
+      ]);
+      const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const fallo = await crearConjuntoWhatsapp({ cuenta: CUENTA, origen: "222", campana: "111", nombre: "x", numero: "50499999999" }, deps(g.fetcher)).catch((e) => e);
+      aviso.mockRestore();
+      expect(fallo).toBeInstanceOf(PublicadorError);
+      expect(fallo).toMatchObject({ fallo: "rechazado", texto: "Meta rechazó la solicitud. Número no válido: Ese número no está conectado a la página." });
+      expect(g.llamadas.filter((l) => l.metodo === "POST")).toHaveLength(1);
+    });
+
+    it("lee el número de WhatsApp de cada conjunto de la campaña", async () => {
+      const g = graph([
+        [
+          /^GET \/act_\d+\/adsets$/,
+          () => ({
+            json: {
+              data: [
+                { id: "222", name: "WSP", campaign_id: "111", effective_status: "ACTIVE", destination_type: "WHATSAPP", promoted_object: ORIGEN.promoted_object },
+                { id: "223", name: "Web", campaign_id: "111", effective_status: "ACTIVE", destination_type: "WEBSITE", promoted_object: { pixel_id: "1", custom_event_type: "PURCHASE" } },
+              ],
+            },
+          }),
+        ],
+      ]);
+      const conjuntos = await conjuntosDestino(CUENTA, "111", deps(g.fetcher));
+      expect(conjuntos.map((c) => [c.id, c.whatsapp])).toEqual([["223", null], ["222", "51918201844"]]);
+      expect(g.llamadas[0].params.fields).toContain("promoted_object");
+    });
   });
 
   it("no da por bueno un conjunto distinto del que se pidió", async () => {

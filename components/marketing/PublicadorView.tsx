@@ -6,7 +6,19 @@
 // (app/api/marketing/publicador/route.ts).
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { palabrasDeBusqueda } from "@/lib/drive";
-import { avisoDeVolumen, marcarPublicados, TEXTOS_MAX, USO_ALTO, USO_FRENAR, type AccesoMeta, type CupoCuenta, type VolumenPagina } from "@/lib/marketing-publicador";
+import {
+  avisoDeVolumen,
+  etiquetaWhatsapp,
+  marcarPublicados,
+  opcionesDeWhatsapp,
+  TEXTOS_MAX,
+  USO_ALTO,
+  USO_FRENAR,
+  whatsappPorOmision,
+  type AccesoMeta,
+  type CupoCuenta,
+  type VolumenPagina,
+} from "@/lib/marketing-publicador";
 import { marketingStoreInfo } from "@/lib/marketing-stores";
 import { useMarketingStore } from "./MarketingStoreContext";
 import s from "./publicador.module.css";
@@ -49,6 +61,8 @@ interface Conjunto {
   nombre: string;
   estado: string;
   destino: string;
+  /** El número de WhatsApp al que llegan los chats (solo dígitos), si Meta lo dice. */
+  whatsapp: string | null;
 }
 interface Plantilla {
   tipo: "video" | "imagen";
@@ -632,10 +646,27 @@ export function PublicadorView() {
         estado: delMismo.some((q) => q.estado === "activo") ? "ACTIVE" : "PAUSED",
         // La copia lleva al mismo destino que el conjunto original.
         destino: conjuntosLeidos.find((c) => c.id === p.conjunto.origen)?.destino ?? "",
+        // El número pudo cambiar al crearlo: hasta releer de Meta, no se sabe.
+        whatsapp: null,
       });
     }
     return nuevos.length ? [...conjuntosLeidos, ...nuevos].sort((a, b) => a.nombre.localeCompare(b.nombre, "es")) : conjuntosLeidos;
   }, [conjuntosLeidos, lote, recientes, cuenta, campana]);
+  /**
+   * WhatsApp: en un conjunto nuevo se elige a qué número llegan los chats (de
+   * entrada, el principal de la tienda en iComfly). Meta no deja cambiar el
+   * número de un conjunto que ya existe: ahí solo se muestra.
+   */
+  const conjuntoElegido = useMemo(() => (conjuntos ?? []).find((c) => c.id === conjunto) ?? null, [conjuntos, conjunto]);
+  const esWhatsapp = conjuntoElegido?.destino.toUpperCase() === "WHATSAPP";
+  const opcionesWhatsapp = useMemo(() => opcionesDeWhatsapp(store, (conjuntos ?? []).map((c) => c.whatsapp)), [store, conjuntos]);
+  const [whatsapp, setWhatsapp] = useState("");
+  const whatsappDelOrigen = conjuntoElegido?.whatsapp ?? null;
+  useEffect(() => setWhatsapp(whatsappPorOmision(store, whatsappDelOrigen) ?? ""), [store, conjunto, whatsappDelOrigen]);
+  const nombreDeWhatsapp = (numero: string | null) => {
+    if (!numero) return null;
+    return etiquetaWhatsapp(opcionesWhatsapp.find((n) => n.numero === numero) ?? { numero, nombre: "" });
+  };
   // Los anuncios de toda la campaña: el conjunto elegido puede estar vacío (uno
   // recién creado) y los textos se copian igual de un anuncio de otro conjunto.
   useEffect(() => {
@@ -885,7 +916,16 @@ export function PublicadorView() {
     const pedido = {
       accion: "lote",
       cuenta,
-      destino: modo === "conjunto" ? { tipo: "conjunto", adsetId: conjunto } : { tipo: "conjunto_nuevo", campaignId: campana, adsetOrigen: conjunto, nombre: nombreConjunto.trim() },
+      destino:
+        modo === "conjunto"
+          ? { tipo: "conjunto", adsetId: conjunto }
+          : {
+              tipo: "conjunto_nuevo",
+              campaignId: campana,
+              adsetOrigen: conjunto,
+              nombre: nombreConjunto.trim(),
+              ...(esWhatsapp && whatsapp ? { whatsapp } : {}),
+            },
       plantillaAd: plantillaId,
       archivos: seleccion.map((c) => ({ id: c.id, nombre: nombreDe(c).trim() })),
       textos: textosCambiados,
@@ -1313,9 +1353,36 @@ export function PublicadorView() {
                 <input className={s.campo} value={nombreConjunto} maxLength={200} onChange={(e) => setNombreConjunto(e.target.value)} />
               </label>
             )}
+            {modo === "conjunto_nuevo" && esWhatsapp && opcionesWhatsapp.length > 0 && (
+              <label className={`${s.etiqueta} ${s.etiquetaNumero}`}>
+                Número de WhatsApp
+                <select className={s.campo} value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)}>
+                  {!opcionesWhatsapp.some((n) => n.numero === whatsapp) && <option value="">El del conjunto que copias</option>}
+                  {opcionesWhatsapp.map((n) => (
+                    <option key={n.numero} value={n.numero}>
+                      {etiquetaWhatsapp(n)}
+                      {n.principal ? " (principal en iComfly)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
-          {modo === "conjunto_nuevo" && conjunto && (
-            <p className={s.nota}>El conjunto nuevo hereda la segmentación, las exclusiones, el píxel o el WhatsApp y la puja del conjunto elegido. Queda en pausa hasta que actives sus anuncios.</p>
+          {modo === "conjunto_nuevo" && conjunto && !esWhatsapp && (
+            <p className={s.nota}>El conjunto nuevo hereda la segmentación, las exclusiones, el píxel y la puja del conjunto elegido. Queda en pausa hasta que actives sus anuncios.</p>
+          )}
+          {modo === "conjunto_nuevo" && conjunto && esWhatsapp && (
+            <p className={s.nota}>
+              El conjunto nuevo hereda la segmentación, las exclusiones, la puja y, si Meta la acepta, la atribución del conjunto elegido; los chats llegan al número que elijas
+              {whatsappDelOrigen && whatsapp && whatsapp !== whatsappDelOrigen ? ` (el que copias usa ${nombreDeWhatsapp(whatsappDelOrigen)})` : ""}. Queda en pausa hasta
+              que actives sus anuncios.
+            </p>
+          )}
+          {modo === "conjunto" && esWhatsapp && whatsappDelOrigen && (
+            <p className={s.nota}>
+              Los chats de este conjunto llegan a {nombreDeWhatsapp(whatsappDelOrigen)}. Meta no deja cambiar el número de un conjunto que ya existe: para otro número, crea un
+              conjunto nuevo.
+            </p>
           )}
           {destinoEnEspera && enPausa && pausaHasta && (
             <p className={s.aviso} role="status">
@@ -1625,6 +1692,12 @@ export function PublicadorView() {
                     <dt>Conjunto</dt>
                     <dd>{modo === "conjunto_nuevo" ? `Nuevo: «${nombreConjunto.trim()}», copiado de «${(conjuntos ?? []).find((c) => c.id === conjunto)?.nombre}»` : (conjuntos ?? []).find((c) => c.id === conjunto)?.nombre}</dd>
                   </div>
+                  {esWhatsapp && (modo === "conjunto_nuevo" ? whatsapp || whatsappDelOrigen : whatsappDelOrigen) && (
+                    <div>
+                      <dt>WhatsApp</dt>
+                      <dd>{nombreDeWhatsapp(modo === "conjunto_nuevo" ? whatsapp || whatsappDelOrigen : whatsappDelOrigen)}</dd>
+                    </div>
+                  )}
                   {identidad && (
                     <div>
                       <dt>Página e Instagram</dt>
