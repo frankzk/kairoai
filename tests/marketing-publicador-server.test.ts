@@ -22,15 +22,17 @@ import {
   avanzarPublicacion,
   CADA_30_SEGUNDOS,
   campanasDestino,
+  conjuntosDestino,
   copiarConjunto,
   estadosEnMeta,
   leerDestino,
+  olvidarNombresLeidos,
   PRESUPUESTO_MS,
   PublicadorError,
   SIN_PERMISO_EN_CREATIVO,
   volumenDeAnuncios,
 } from "../lib/marketing-publicador-server";
-import { ESPERA_SIN_DATO_SEG, type Publicacion } from "../lib/marketing-publicador";
+import { ESPERA_SIN_DATO_SEG, type CupoCuenta, type Publicacion } from "../lib/marketing-publicador";
 
 const TOKEN = "EAAB-token-secreto";
 const CUENTA = "977543905316404";
@@ -154,6 +156,7 @@ const REGLAS_VIDEO = (extra: Array<[RegExp, (l: Llamada) => Respuesta]> = []): A
 
 beforeEach(() => {
   vi.clearAllMocks();
+  olvidarNombresLeidos();
   drive.leerCreativo.mockResolvedValue(ARCHIVO);
   drive.descargarTramo.mockImplementation(async (_id: string, desde: number, hasta: number) => Buffer.alloc(hasta - desde, 1));
   drive.miniaturaDe.mockResolvedValue(null);
@@ -284,6 +287,30 @@ describe("publicar un video", () => {
     expect(drive.descargarTramo.mock.calls.at(-1)!.slice(1, 3)).toEqual([10, 25]);
   });
 
+  it("cerca del tope de Meta sube un tramo por llamada y devuelve el control, sin perder nada", async () => {
+    const usoAlto = { "x-ad-account-usage": JSON.stringify({ acc_id_util_pct: 93, reset_time_duration: 120, ads_api_access_tier: "development_access" }) };
+    const g = graph(
+      REGLAS_VIDEO([
+        [
+          /^POST \/act_\d+\/advideos$/,
+          (l) =>
+            l.params.upload_phase === "start"
+              ? { json: { video_id: "5550001", upload_session_id: "8880001", start_offset: "0", end_offset: "10" } }
+              : l.params.upload_phase === "transfer"
+                ? { json: l.params.start_offset === "0" ? { start_offset: "10", end_offset: "25" } : { start_offset: "25", end_offset: "25" }, cabeceras: usoAlto }
+                : { json: { success: true } },
+        ],
+      ]),
+    );
+    const uso = new Map<string, CupoCuenta>();
+    const { pasos, ultimo } = await hastaTerminar(pub(), { store: "mireva-cr", env: ENV, fetcher: g.fetcher, uso });
+    // Primera llamada: abre la sesión y manda un solo tramo; la segunda, el que falta.
+    expect(pasos[0]).toEqual({ cambios: { estado: "subiendo", video_id: "5550001", avance: { sesion: "8880001", desde: 10, hasta: 25 } }, seguir: true });
+    expect(ultimo.cambios).toMatchObject({ estado: "creado", ad_id: "7770001" });
+    expect(g.llamadas.filter((l) => l.params.upload_phase === "transfer")).toHaveLength(2);
+    expect(uso.get(CUENTA)).toMatchObject({ uso: 93, reinicio: 120, acceso: "limitado", espera: null });
+  });
+
   it("mientras Meta procesa el video no crea nada y pide volver a consultar", async () => {
     const g = graph(REGLAS_VIDEO([[/^GET \/5550001$/, () => ({ json: { status: { video_status: "processing" } } })]]));
     const r = await avanzarPublicacion(
@@ -387,6 +414,11 @@ describe("publicar un video", () => {
     const fallo = await campanasDestino(CUENTA, { store: "mireva-cr", env: ENV, fetcher: lectura.fetcher }).catch((e) => e);
     expect(fallo).toBeInstanceOf(PublicadorError);
     expect(fallo).toMatchObject({ fallo: "limite", esperaSeg: 290, texto: "Meta está limitando las solicitudes de esta cuenta. Vuelve a intentarlo en 5 minutos." });
+
+    // Sin cabeceras, la lectura también dice cuánto esperar (para repetirse sola), pero el texto no inventa minutos.
+    const sinDato = graph([[/^GET \/act_\d+\/adsets$/, () => ({ status: 400, json: { error: { code: 17, error_subcode: 2446079, message: "User request limit reached" } } })]]);
+    const otro = await conjuntosDestino(CUENTA, "111", { store: "mireva-cr", env: ENV, fetcher: sinDato.fetcher }).catch((e) => e);
+    expect(otro).toMatchObject({ fallo: "limite", esperaSeg: ESPERA_SIN_DATO_SEG, texto: "Meta está limitando las solicitudes de esta cuenta. Espera unos minutos antes de seguir." });
     aviso.mockRestore();
   });
 
@@ -619,6 +651,36 @@ describe("conjunto nuevo, destino y activación", () => {
     expect(await leerDestino(CUENTA, "222", deps)).toMatchObject({ conjunto: { id: "222" }, campana: { id: "111", cbo: true }, anuncios: 48 });
   });
 
+  it("anota el cupo de Meta de la cuenta tras cada respuesta, también las que salen bien", async () => {
+    const g = graph([
+      [
+        /^GET \/act_\d+\/campaigns$/,
+        () => ({
+          json: { data: [{ id: "111", name: "CBO X", effective_status: "ACTIVE", daily_budget: "5000" }] },
+          cabeceras: {
+            "x-business-use-case-usage": JSON.stringify({
+              [CUENTA]: [{ type: "ads_management", call_count: 41, total_cputime: 12, total_time: 18, estimated_time_to_regain_access: 0, ads_api_access_tier: "development_access" }],
+              "999999999": [{ type: "ads_management", call_count: 99 }],
+            }),
+            "x-ad-account-usage": JSON.stringify({ acc_id_util_pct: 36.5, reset_time_duration: 75 }),
+          },
+        }),
+      ],
+    ]);
+    const uso = new Map<string, CupoCuenta>();
+    await campanasDestino(CUENTA, { store: "mireva-cr", env: ENV, fetcher: g.fetcher, uso });
+    // Solo las cuentas de la tienda; lo más alto de lo que informa Meta.
+    expect(Array.from(uso.values())).toEqual([{ cuenta: CUENTA, uso: 41, espera: null, reinicio: 75, acceso: "limitado" }]);
+  });
+
+  it("si Meta frena al activar, devuelve cuánto esperar para que la pantalla lo pida de nuevo sola", async () => {
+    const g = graph([[/^POST \/\d+$/, () => ({ status: 400, json: { error: { code: 17, error_subcode: 2446079, message: "User request limit reached" } } })]]);
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const r = await activarPublicacion(pub({ estado: "creado", ad_id: "7770001" }), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    expect(r).toMatchObject({ ok: false, esperaSeg: ESPERA_SIN_DATO_SEG });
+    aviso.mockRestore();
+  });
+
   it("no trabaja en una cuenta que no es de la tienda", async () => {
     const g = graph([]);
     await expect(campanasDestino("123456", { store: "mireva-cr", env: ENV, fetcher: g.fetcher })).rejects.toBeInstanceOf(PublicadorError);
@@ -691,7 +753,8 @@ describe("conjunto nuevo, destino y activación", () => {
       [/^POST \/\d+$/, () => ({ json: { success: true } })],
     ]);
     const r = await activarPublicacion(pub({ estado: "creado", ad_id: "7770001", adset_nuevo: true }), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
-    expect(r).toEqual({ ok: false, texto: CADA_30_SEGUNDOS });
+    // Con la espera: la pantalla vuelve a pedir la activación sola, medio minuto después.
+    expect(r).toEqual({ ok: false, texto: CADA_30_SEGUNDOS, esperaSeg: 30 });
     expect(g.rutas()).not.toContain("POST /7770001");
   });
 
@@ -813,6 +876,22 @@ describe("la página y el Instagram de la plantilla", () => {
     ]);
     // Todo salió de la lista de páginas del token: ninguna lectura más.
     expect(g.rutas().sort()).toEqual(["GET /act_977543905316404/ads", "GET /me/accounts"]);
+  });
+
+  it("un Instagram que Meta no deja leer se recuerda: al volver a la campaña no se gasta otra consulta en el mismo error", async () => {
+    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const g = graph([
+      anunciosDe(CON_IG),
+      [/^GET \/me\/accounts$/, () => ({ json: { data: [{ id: "876784432194385", name: "Mireva Honduras", tasks: ["ADVERTISE"] }] } })],
+      [/^GET \/17841400000000001$/, () => ({ status: 400, json: { error: { code: 100, error_subcode: 33, message: "Unsupported get request." } } })],
+    ]);
+    const deps = { store: "mireva-cr" as const, env: ENV, fetcher: g.fetcher };
+    const primera = await anunciosDeCampana(CUENTA, "111", deps);
+    const segunda = await anunciosDeCampana(CUENTA, "111", deps);
+    expect(primera[0].identidad?.instagram).toEqual({ id: "17841400000000001", usuario: null });
+    expect(segunda[0].identidad?.instagram).toEqual({ id: "17841400000000001", usuario: null });
+    expect(g.rutas().filter((r) => r === "GET /17841400000000001")).toHaveLength(1);
+    aviso.mockRestore();
   });
 
   it("sin la página entre las del token (o sin permiso de anuncios en ella): acceso no, con quién entra Kairo y qué le falta", async () => {

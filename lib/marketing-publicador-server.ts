@@ -17,6 +17,8 @@
 // esa consulta en estas cuentas, ver lib/marketing-publicidad-server.ts).
 // Con el límite de solicitudes, el tiempo de espera sale de las cabeceras de
 // uso de Meta (esperaDeMeta) y un anuncio a medias espera en vez de fallar.
+// Esas cabeceras llegan en CADA respuesta: se anotan en `deps.uso` (cupoDeCabeceras)
+// y la ruta las devuelve a la pantalla como el cupo de cada cuenta.
 //
 // Nunca se reenvía el mensaje técnico de Meta; de un rechazo se muestra solo
 // el título y la explicación que Meta escribe para la persona (falloDeMeta).
@@ -33,6 +35,7 @@ import {
 import {
   anuncioNuevo,
   creativoNuevo,
+  cupoDeCabeceras,
   ESPERA_SIN_DATO_SEG,
   esperaDeMeta,
   estadoEnMeta,
@@ -42,8 +45,10 @@ import {
   motivoDeRechazo,
   plantillaDeAnuncio,
   textoDeLimite,
+  USO_FRENAR,
   volumenDePaginas,
   type AvanceSubida,
+  type CupoCuenta,
   type FalloPublicador,
   type MedioNuevo,
   type PlantillaCreativo,
@@ -74,6 +79,8 @@ export interface PublicadorDeps {
   fetcher?: typeof fetch;
   now?: () => number;
   drive?: DriveDeps;
+  /** Si viene, aquí se anota el cupo de Meta de cada cuenta tras cada respuesta (lo último gana). */
+  uso?: Map<string, CupoCuenta>;
 }
 
 interface Graph {
@@ -84,6 +91,7 @@ interface Graph {
   ids: string[];
   /** Nombre (nunca valor) de la variable con el token de esta tienda: META_HN_ACCESS_TOKEN. */
   variable: string;
+  uso?: Map<string, CupoCuenta>;
 }
 
 export class PublicadorError extends Error {
@@ -108,7 +116,7 @@ function graphOf(deps: PublicadorDeps): Graph {
   } catch {
     throw new PublicadorError("config", metaPendingMessage(config), 409);
   }
-  return { version: config.version, token: config.token, headers: metaAuthHeaders(config), fetcher: deps.fetcher ?? fetch, ids, variable: `${config.prefix}_ACCESS_TOKEN` };
+  return { version: config.version, token: config.token, headers: metaAuthHeaders(config), fetcher: deps.fetcher ?? fetch, ids, variable: `${config.prefix}_ACCESS_TOKEN`, uso: deps.uso };
 }
 
 const raiz = (graph: Graph) => `https://graph.facebook.com/${graph.version}`;
@@ -143,7 +151,8 @@ function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json, c
   // Encender: Meta deja cambiar un mismo conjunto una vez cada 30 segundos
   // (16/12/2026: código 613, subcódigo 4841018); no son «unos minutos».
   const cada30 = code === 613 && paso.startsWith("activar") && /30 seconds/i.test(String(error.message ?? ""));
-  const esperaSeg = f.fallo !== "limite" ? null : cada30 ? 30 : (uso?.segundos ?? null);
+  // Sin dato de Meta se espera un rato fijo: la pantalla vuelve a intentar sola al terminar.
+  const esperaSeg = f.fallo !== "limite" ? null : cada30 ? 30 : (uso?.segundos ?? ESPERA_SIN_DATO_SEG);
   avisar(graph, paso, {
     http,
     code,
@@ -152,6 +161,8 @@ function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json, c
     trace: error.fbtrace_id ?? null,
     message: typeof error.message === "string" ? error.message : null,
     ...(uso ? { espera: uso.segundos, acceso: uso.acceso } : {}),
+    // El uso tal como lo manda Meta, para ver qué cupo se acabó.
+    ...(f.fallo === "limite" && cabeceras ? { uso: cabeceras.get("x-business-use-case-usage")?.slice(0, 400) ?? null, usoCuenta: cabeceras.get("x-ad-account-usage")?.slice(0, 200) ?? null } : {}),
   });
   // El creativo usa la página y la cuenta de Instagram del anuncio plantilla:
   // sin permiso ahí, lo que falta es el acceso del token de Kairo a una de las
@@ -162,7 +173,7 @@ function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json, c
       : cada30
         ? CADA_30_SEGUNDOS
         : f.fallo === "limite"
-          ? textoDeLimite(esperaSeg)
+          ? textoDeLimite(uso?.segundos ?? null)
           : f.texto;
   return new PublicadorError(f.fallo, texto, f.fallo === "limite" ? 429 : f.fallo === "rechazado" ? 422 : 502, esperaSeg);
 }
@@ -173,6 +184,17 @@ export const SIN_PERMISO_EN_CREATIVO =
   "Meta no deja que Kairo cree el anuncio con la página o la cuenta de Instagram del anuncio plantilla. " +
   "En la Configuración del negocio de Meta, da acceso a esa página y a esa cuenta de Instagram al usuario del sistema de Kairo, " +
   "y conecta la cuenta de Instagram a la cuenta publicitaria. Después pulsa «Reintentar»: el video ya subido no se vuelve a subir.";
+
+/** El uso que Meta cuenta en esta respuesta, anotado por cuenta. */
+function anotarUso(graph: Graph, url: string, cabeceras: Headers) {
+  if (!graph.uso) return;
+  const cuentaDeLaUrl = /\/act_(\d+)/.exec(url)?.[1] ?? null;
+  const cupos = cupoDeCabeceras({ negocio: cabeceras.get("x-business-use-case-usage"), cuenta: cabeceras.get("x-ad-account-usage") }, graph.ids, cuentaDeLaUrl);
+  for (const cupo of cupos) graph.uso.set(cupo.cuenta, { ...cupo, acceso: cupo.acceso ?? graph.uso.get(cupo.cuenta)?.acceso ?? null });
+}
+
+/** ¿Meta dice que la cuenta está a punto de frenarse? Entonces Kairo va al mínimo. */
+const cercaDelLimite = (graph: Graph, cuenta: string) => (graph.uso?.get(cuenta)?.uso ?? 0) >= USO_FRENAR;
 
 async function pedir(graph: Graph, paso: string, url: string, init: RequestInit & { timeout: number }): Promise<Json> {
   let respuesta: Response;
@@ -190,6 +212,7 @@ async function pedir(graph: Graph, paso: string, url: string, init: RequestInit 
     const f = falloDeMeta({ http: 0 });
     throw new PublicadorError(f.fallo, f.texto);
   }
+  anotarUso(graph, url, respuesta.headers);
   const cuerpo = obj(await respuesta.json().catch(() => null));
   if (!respuesta.ok || cuerpo.error) throw errorDeCuerpo(graph, paso, respuesta.status, cuerpo, respuesta.headers);
   return cuerpo;
@@ -437,15 +460,35 @@ async function diagnosticoDelToken(graph: Graph, delToken: Map<string, PaginaDel
   };
 }
 
+/**
+ * Lo ya leído de cada página o Instagram, por token, durante unas horas. Un
+ * Instagram de otro negocio no se deja leer nunca (código 100, subcódigo 33):
+ * sin recordarlo, cada vez que se elegía la campaña se gastaba una consulta
+ * en un error seguro.
+ */
+const NOMBRES_MS = 6 * 3600_000;
+const nombresLeidos = new Map<string, { valor: string | null; hasta: number }>();
+
+/** Para las pruebas: olvida lo leído. */
+export const olvidarNombresLeidos = () => nombresLeidos.clear();
+
 /** Un campo de un objeto de Meta, o null si no se puede leer (no corta nada). */
 async function campoDe(graph: Graph, id: string, campo: "name" | "username"): Promise<string | null> {
+  const clave = `${graph.variable}:${id}:${campo}`;
+  const leido = nombresLeidos.get(clave);
+  if (leido && leido.hasta > Date.now()) return leido.valor;
+  let valor: string | null;
   try {
     const url = new URL(`${raiz(graph)}/${id}`);
     url.searchParams.set("fields", campo);
-    return str((await leer(graph, "nombre de la identidad", url))[campo]) || null;
-  } catch {
-    return null;
+    valor = str((await leer(graph, "nombre de la identidad", url))[campo]) || null;
+  } catch (fallo) {
+    // Con el límite de Meta no se sabe si se deja leer: se intenta la próxima vez.
+    if (fallo instanceof PublicadorError && fallo.fallo === "limite") return null;
+    valor = null;
   }
+  nombresLeidos.set(clave, { valor, hasta: Date.now() + NOMBRES_MS });
+  return valor;
 }
 
 /** Página e Instagram de cada plantilla, con una sola lectura por página o cuenta distinta. */
@@ -856,6 +899,9 @@ export async function avanzarPublicacion(
           const siguiente = await mandarTramo(graph, pub.account_id, { sesion: avance.sesion as string, desde, hasta }, tramo);
           avance = { ...avance, ...siguiente };
           await guardar({ estado: "subiendo", video_id: videoId, avance });
+          // Cerca del tope de Meta: un tramo por llamada; la pantalla deja aire antes de la siguiente.
+          if (cercaDelLimite(graph, pub.account_id) && (avance.desde ?? 0) < (avance.hasta ?? 0))
+            return { cambios: { estado: "subiendo", video_id: videoId, avance }, seguir: true };
         }
         await escribir(graph, "video finish", `${cuentaDe(graph, pub.account_id)}/advideos`, {
           upload_phase: "finish",
@@ -962,7 +1008,7 @@ export async function activarPublicacion(
   pub: Publicacion,
   deps: PublicadorDeps,
   encendidos: Set<string> = new Set(),
-): Promise<{ ok: true } | { ok: false; texto: string }> {
+): Promise<{ ok: true } | { ok: false; texto: string; esperaSeg?: number }> {
   try {
     const graph = graphOf(deps);
     cuentaDe(graph, pub.account_id);
@@ -974,6 +1020,9 @@ export async function activarPublicacion(
     await escribir(graph, "activar anuncio", `${raiz(graph)}/${pub.ad_id}`, { status: "ACTIVE" });
     return { ok: true };
   } catch (fallo) {
+    // Con el límite de Meta no es un error del anuncio: la ruta corta ahí y la pantalla reintenta sola.
+    if (fallo instanceof PublicadorError && fallo.fallo === "limite")
+      return { ok: false, texto: fallo.texto, esperaSeg: fallo.esperaSeg ?? ESPERA_SIN_DATO_SEG };
     return { ok: false, texto: fallo instanceof PublicadorError ? fallo.texto : "No se pudo activar. Vuelve a intentarlo." };
   }
 }

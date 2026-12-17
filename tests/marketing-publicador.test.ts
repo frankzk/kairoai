@@ -12,6 +12,8 @@ import {
   avisoDeVolumen,
   cabenEnConjunto,
   creativoNuevo,
+  cupoDeCabeceras,
+  cupoParaPantalla,
   duracionEnTexto,
   esperaDeMeta,
   estadoEnMeta,
@@ -455,5 +457,62 @@ describe("anuncios activos por página", () => {
   it("con varias páginas en la cuenta, el conteo vale si los anuncios son de esa página", () => {
     const r = avisoDeVolumen([pagina, { id: "2", nombre: "Otra", activos: 10, limite: 250 }], 3);
     expect(r?.lineas[1]).toBe("«Otra» tiene 10 de 250 anuncios activos o en revisión; con estos 3, si son de esta página, quedarían 13.");
+  });
+});
+
+describe("el cupo de Meta de cada cuenta", () => {
+  const CUENTAS = ["977543905316404", "1251858422554180"];
+  const negocio = (filas: Record<string, unknown[]>) => JSON.stringify(filas);
+
+  it("toma lo más alto de lo que informa Meta para la gestión de anuncios, solo de las cuentas de la tienda", () => {
+    const cupo = cupoDeCabeceras(
+      {
+        negocio: negocio({
+          "977543905316404": [
+            { type: "ads_management", call_count: 12, total_cputime: 64.6, total_time: 30, estimated_time_to_regain_access: 0, ads_api_access_tier: "development_access" },
+            { type: "ads_insights", call_count: 99 },
+          ],
+          act_1251858422554180: [{ type: "ads_management", call_count: 3, ads_api_access_tier: "standard_access" }],
+          "555": [{ type: "ads_management", call_count: 100, estimated_time_to_regain_access: 9 }],
+        }),
+      },
+      CUENTAS,
+      null,
+    );
+    expect(cupo).toEqual([
+      { cuenta: "977543905316404", uso: 65, espera: null, reinicio: null, acceso: "limitado" },
+      { cuenta: "1251858422554180", uso: 3, espera: null, reinicio: null, acceso: "completo" },
+    ]);
+  });
+
+  it("frenada: la espera sale de Meta, en segundos, y nunca pasa del 100 %", () => {
+    expect(
+      cupoDeCabeceras({ negocio: negocio({ "977543905316404": [{ type: "ads_management", call_count: 104, estimated_time_to_regain_access: 4 }] }) }, CUENTAS, null),
+    ).toEqual([{ cuenta: "977543905316404", uso: 100, espera: 240, reinicio: null, acceso: null }]);
+  });
+
+  it("el uso de la cuenta de la URL: lo que falta para volver a cero es espera solo si ya llegó al tope", () => {
+    const cuenta = (pct: number) => JSON.stringify({ acc_id_util_pct: pct, reset_time_duration: 95, ads_api_access_tier: "development_access" });
+    expect(cupoDeCabeceras({ cuenta: cuenta(40) }, CUENTAS, "977543905316404")).toEqual([
+      { cuenta: "977543905316404", uso: 40, espera: null, reinicio: 95, acceso: "limitado" },
+    ]);
+    expect(cupoDeCabeceras({ cuenta: cuenta(100) }, CUENTAS, "977543905316404")[0]).toMatchObject({ uso: 100, espera: 95 });
+    // Sin cuenta en la URL, o de otra tienda, no se le atribuye a nadie.
+    expect(cupoDeCabeceras({ cuenta: cuenta(40) }, CUENTAS, null)).toEqual([]);
+    expect(cupoDeCabeceras({ cuenta: cuenta(40) }, CUENTAS, "555")).toEqual([]);
+  });
+
+  it("cabeceras ausentes o rotas no inventan nada", () => {
+    expect(cupoDeCabeceras({ negocio: null, cuenta: undefined }, CUENTAS, "977543905316404")).toEqual([]);
+    expect(cupoDeCabeceras({ negocio: "{no es json", cuenta: "[]" }, CUENTAS, "977543905316404")).toEqual([]);
+  });
+
+  it("si Meta frenó la cuenta en juego, el cupo lo dice aunque no hubiera cabeceras", () => {
+    const leido = { cuenta: "977543905316404", uso: 88, espera: null, reinicio: 60, acceso: "limitado" as const };
+    expect(cupoParaPantalla([leido], null)).toEqual([leido]);
+    expect(cupoParaPantalla([leido], { cuenta: "977543905316404", espera: 300 })).toEqual([{ ...leido, espera: 300 }]);
+    expect(cupoParaPantalla([], { cuenta: "1251858422554180", espera: 29.2 })).toEqual([
+      { cuenta: "1251858422554180", uso: null, espera: 30, reinicio: null, acceso: null },
+    ]);
   });
 });

@@ -6,7 +6,7 @@
 // (app/api/marketing/publicador/route.ts).
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { palabrasDeBusqueda } from "@/lib/drive";
-import { avisoDeVolumen, marcarPublicados, type VolumenPagina } from "@/lib/marketing-publicador";
+import { avisoDeVolumen, marcarPublicados, USO_ALTO, USO_FRENAR, type AccesoMeta, type CupoCuenta, type VolumenPagina } from "@/lib/marketing-publicador";
 import { marketingStoreInfo } from "@/lib/marketing-stores";
 import { useMarketingStore } from "./MarketingStoreContext";
 import s from "./publicador.module.css";
@@ -242,6 +242,22 @@ const restante = (ms: number) => {
 /** Cuántas pausas seguidas por el límite de Meta aguanta un anuncio antes de detenerse. */
 const PAUSAS_MAX = 6;
 
+/** El cupo de Meta de una cuenta tal como lo ve la pantalla: con horas de este reloj, no segundos. */
+interface CupoVisto {
+  uso: number | null;
+  /** Hasta cuándo Meta pidió no enviarle nada (null: no está frenada). */
+  hasta: number | null;
+  /** Cuándo vuelve a cero el uso de la cuenta, si Meta lo dijo. */
+  renueva: number | null;
+  acceso: AccesoMeta | null;
+  /** Cuándo llegó el dato. */
+  visto: number;
+}
+/** Aire extra entre dos pasos de un anuncio según el uso de su cuenta: lejos del tope de Meta, ninguno. */
+const aireSegunUso = (uso: number | null | undefined) => ((uso ?? 0) >= USO_FRENAR ? 20_000 : (uso ?? 0) >= USO_ALTO ? 6_000 : 0);
+/** Cuánto sirve lo leído de Meta para elegir destino (campañas, conjuntos, anuncios). */
+const LEIDO_MS = 5 * 60_000;
+
 const transcurrido = (desde: number, ahora: number) => {
   const seg = Math.max(0, Math.floor((ahora - desde) / 1000));
   return seg < 60 ? `${seg} s` : `${Math.floor(seg / 60)} min ${String(seg % 60).padStart(2, "0")} s`;
@@ -282,8 +298,37 @@ export function PublicadorView() {
   const fecha = useMemo(() => new Intl.DateTimeFormat("es-CR", { timeZone: zona, day: "2-digit", month: "2-digit", hour: "numeric", minute: "2-digit" }), [zona]);
   const dia = useMemo(() => new Intl.DateTimeFormat("es-CR", { timeZone: zona, day: "2-digit", month: "2-digit" }), [zona]);
 
+  /**
+   * El cupo de Meta de cada cuenta: llega en cada respuesta de la ruta (las
+   * cabeceras de uso de Meta) y dice si se puede seguir, si conviene ir despacio
+   * o cuánto falta para que Meta suelte la cuenta.
+   */
+  const [cupos, setCupos] = useState<Record<string, CupoVisto>>({});
+  const cuposRef = useRef<Record<string, CupoVisto>>({});
+  const recibirCupo = useCallback((lista: unknown) => {
+    if (!Array.isArray(lista) || !lista.length) return;
+    const ahora = Date.now();
+    const nuevos = { ...cuposRef.current };
+    for (const c of lista as CupoCuenta[]) {
+      if (!c || typeof c.cuenta !== "string") continue;
+      nuevos[c.cuenta] = {
+        uso: typeof c.uso === "number" ? c.uso : null,
+        hasta: typeof c.espera === "number" && c.espera > 0 ? ahora + c.espera * 1000 : null,
+        renueva: typeof c.reinicio === "number" && c.reinicio > 0 ? ahora + c.reinicio * 1000 : null,
+        acceso: c.acceso ?? nuevos[c.cuenta]?.acceso ?? null,
+        visto: ahora,
+      };
+    }
+    cuposRef.current = nuevos;
+    setCupos(nuevos);
+  }, []);
+  useEffect(() => {
+    cuposRef.current = {};
+    setCupos({});
+  }, [store]);
+
   const api = useCallback(
-    async <T,>(consulta: string, cuerpo?: Record<string, unknown>): Promise<{ ok: true; datos: T } | { ok: false; error: string; status: number }> => {
+    async <T,>(consulta: string, cuerpo?: Record<string, unknown>): Promise<{ ok: true; datos: T } | { ok: false; error: string; status: number; espera?: number }> => {
       try {
         const res = await fetch(`/api/marketing/publicador${consulta}${consulta.includes("?") ? "&" : "?"}store=${encodeURIComponent(store)}`, {
           method: cuerpo ? "POST" : "GET",
@@ -291,13 +336,21 @@ export function PublicadorView() {
           ...(cuerpo ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...cuerpo, store }) } : {}),
         });
         const json = await res.json().catch(() => ({}));
-        if (!res.ok) return { ok: false, error: typeof json.error === "string" ? json.error : "No se pudo completar.", status: res.status };
+        recibirCupo(json?.cupo);
+        if (!res.ok)
+          return {
+            ok: false,
+            error: typeof json.error === "string" ? json.error : "No se pudo completar.",
+            status: res.status,
+            // Con el límite de Meta, los segundos que hay que esperar.
+            ...(typeof json.espera === "number" && json.espera > 0 ? { espera: json.espera } : {}),
+          };
         return { ok: true, datos: json as T };
       } catch {
         return { ok: false, error: "Sin conexión con Kairo. Vuelve a intentarlo.", status: 0 };
       }
     },
-    [store],
+    [store, recibirCupo],
   );
 
   /* Estado general */
@@ -451,6 +504,41 @@ export function PublicadorView() {
   };
   const seleccion = useMemo(() => elegidos.map((id) => (creativos ?? []).find((c) => c.id === id)).filter((c): c is Creativo => Boolean(c)), [elegidos, creativos]);
 
+  /**
+   * Hasta cuándo pidió Meta no enviarle nada (límite de solicitudes de la cuenta).
+   * Vale para toda la pantalla: los dos turnos de la cola esperan y siguen
+   * solos, y las lecturas del destino esperan y se repiten solas al terminar.
+   */
+  const pausaRef = useRef(0);
+  const [pausaHasta, setPausaHasta] = useState<number | null>(null);
+  const pausarPor = useCallback((segundos: number) => {
+    const hasta = Date.now() + segundos * 1000;
+    if (hasta <= pausaRef.current) return;
+    pausaRef.current = hasta;
+    setPausaHasta(hasta);
+  }, []);
+
+  /**
+   * Campañas, conjuntos y anuncios ya leídos, por unos minutos: volver a una
+   * campaña ya vista no gasta cupo de Meta. Durante una pausa de Meta no se le
+   * pide nada: la lectura vuelve con lo que falta esperar.
+   */
+  const leidos = useRef(new Map<string, { datos: unknown; hasta: number }>());
+  const leerDestino = useCallback(
+    async <T,>(consulta: string): Promise<{ ok: true; datos: T } | { ok: false; error: string; status: number; espera?: number }> => {
+      const clave = `${store}${consulta}`;
+      const guardado = leidos.current.get(clave);
+      if (guardado && guardado.hasta > Date.now()) return { ok: true, datos: guardado.datos as T };
+      const falta = pausaRef.current - Date.now();
+      if (falta > 0) return { ok: false, error: "", status: 429, espera: Math.ceil(falta / 1000) };
+      const r = await api<T>(consulta);
+      if (r.ok) leidos.current.set(clave, { datos: r.datos, hasta: Date.now() + LEIDO_MS });
+      return r;
+    },
+    [api, store],
+  );
+  const olvidarLeido = (consulta: string) => leidos.current.delete(`${store}${consulta}`);
+
   /* Destino */
   const cuentas = useMemo(() => (estado?.meta.cuentas ?? []).filter((c) => c.activa), [estado]);
   const [cuenta, setCuenta] = useState("");
@@ -465,6 +553,16 @@ export function PublicadorView() {
   const [destinoError, setDestinoError] = useState("");
   /** Sube con «Reintentar» para volver a leer de Meta solo lo que no llegó. */
   const [intento, setIntento] = useState({ campanas: 0, conjuntos: 0, anuncios: 0 });
+  /** Una lectura del destino quedó esperando la pausa de Meta: se repite sola al terminar. */
+  const [destinoEnEspera, setDestinoEnEspera] = useState(false);
+  const falloDeDestino = useCallback(
+    (r: { error: string; espera?: number }) => {
+      if (!r.espera) return setDestinoError(r.error);
+      pausarPor(r.espera);
+      setDestinoEnEspera(true);
+    },
+    [pausarPor],
+  );
 
   useEffect(() => {
     if (cuentas.length && !cuentas.some((c) => c.id === cuenta)) setCuenta(cuentas[0].id);
@@ -475,15 +573,15 @@ export function PublicadorView() {
     setDestinoError("");
     if (!cuenta) return;
     let vivo = true;
-    api<{ campanas: Campana[] }>(`?ver=campanas&cuenta=${cuenta}`).then((r) => {
+    leerDestino<{ campanas: Campana[] }>(`?ver=campanas&cuenta=${cuenta}`).then((r) => {
       if (!vivo) return;
       if (r.ok) setCampanas(r.datos.campanas);
-      else setDestinoError(r.error);
+      else falloDeDestino(r);
     });
     return () => {
       vivo = false;
     };
-  }, [api, cuenta, intento.campanas]);
+  }, [leerDestino, falloDeDestino, cuenta, intento.campanas]);
   const campanasDelModo = useMemo(() => (campanas ?? []).filter((c) => modo === "conjunto" || c.cbo), [campanas, modo]);
   // Activas arriba y en pausa abajo, cada tramo con su título y de la A a la Z: sin el título, la lista
   // parecía empezar dos veces el abecedario y una campaña activa se buscaba entre las pausadas.
@@ -502,17 +600,17 @@ export function PublicadorView() {
     setConjunto("");
     if (!cuenta || !campana) return;
     let vivo = true;
-    api<{ conjuntos: Conjunto[] }>(`?ver=conjuntos&cuenta=${cuenta}&campana=${campana}`).then((r) => {
+    leerDestino<{ conjuntos: Conjunto[] }>(`?ver=conjuntos&cuenta=${cuenta}&campana=${campana}`).then((r) => {
       if (!vivo) return;
       if (r.ok) {
         setConjuntosLeidos(r.datos.conjuntos);
         if (r.datos.conjuntos.length === 1) setConjunto(r.datos.conjuntos[0].id);
-      } else setDestinoError(r.error);
+      } else falloDeDestino(r);
     });
     return () => {
       vivo = false;
     };
-  }, [api, cuenta, campana, intento.conjuntos]);
+  }, [leerDestino, falloDeDestino, cuenta, campana, intento.conjuntos]);
   /**
    * Lo leído de Meta más los conjuntos nuevos que Kairo creó en esta campaña
    * después de leerla: sin volver a consultar a Meta, el conjunto recién
@@ -542,24 +640,24 @@ export function PublicadorView() {
     setAnuncios(null);
     if (!cuenta || !campana) return;
     let vivo = true;
-    api<{ anuncios: Anuncio[] }>(`?ver=anuncios&cuenta=${cuenta}&campana=${campana}`).then((r) => {
+    leerDestino<{ anuncios: Anuncio[] }>(`?ver=anuncios&cuenta=${cuenta}&campana=${campana}`).then((r) => {
       if (!vivo) return;
       if (r.ok) setAnuncios(r.datos.anuncios);
-      else setDestinoError(r.error);
+      else falloDeDestino(r);
     });
     return () => {
       vivo = false;
     };
-  }, [api, cuenta, campana, intento.anuncios]);
+  }, [leerDestino, falloDeDestino, cuenta, campana, intento.anuncios]);
   /** Vuelve a pedir a Meta solo lo que faltó (las campañas, los conjuntos o los anuncios). */
-  const reintentarDestino = () => {
+  const reintentarDestino = useCallback(() => {
     setDestinoError("");
     setIntento((n) => ({
       campanas: n.campanas + (campanas ? 0 : 1),
       conjuntos: n.conjuntos + (campanas && campana && !conjuntosLeidos ? 1 : 0),
       anuncios: n.anuncios + (campanas && campana && !anuncios ? 1 : 0),
     }));
-  };
+  }, [campanas, campana, conjuntosLeidos, anuncios]);
   // De entrada, el primer anuncio que sirve del conjunto elegido (los activos primero).
   // Si el conjunto no tiene ninguno, no se elige solo uno de otro conjunto.
   const plantillaSugerida = useMemo(() => (anuncios ?? []).find((a) => a.plantilla && a.conjuntoId === conjunto)?.id ?? "", [anuncios, conjunto]);
@@ -605,7 +703,9 @@ export function PublicadorView() {
   const [revisando, setRevisando] = useState(false);
   const revisarDeNuevo = async () => {
     setRevisando(true);
-    const r = await api<{ anuncios: Anuncio[] }>(`?ver=anuncios&cuenta=${cuenta}&campana=${campana}`);
+    const consulta = `?ver=anuncios&cuenta=${cuenta}&campana=${campana}`;
+    olvidarLeido(consulta);
+    const r = await api<{ anuncios: Anuncio[] }>(consulta);
     setRevisando(false);
     if (!r.ok) return setDestinoError(r.error);
     const nuevas = new Map(r.datos.anuncios.map((a) => [a.id, a.identidad]));
@@ -655,12 +755,6 @@ export function PublicadorView() {
   const [esperando, setEsperando] = useState<number[]>([]);
   /** Mientras Kairo arma el lote (plantilla, archivos, conjunto nuevo): antes de que exista ningún anuncio. */
   const [armando, setArmando] = useState<{ desde: number; total: number; conjunto: string | null } | null>(null);
-  /**
-   * Hasta cuándo pidió Meta no enviarle nada (límite de solicitudes de la cuenta).
-   * Es de toda la cola: los dos turnos esperan y siguen solos al terminar.
-   */
-  const pausaRef = useRef(0);
-  const [pausaHasta, setPausaHasta] = useState<number | null>(null);
   const [ahora, setAhora] = useState(() => Date.now());
   useEffect(() => {
     if (!armando && !pausaHasta) return;
@@ -672,6 +766,11 @@ export function PublicadorView() {
     if (pausaHasta && ahora >= pausaHasta) setPausaHasta(null);
   }, [ahora, pausaHasta]);
   const enPausa = pausaHasta != null && pausaHasta > ahora;
+  useEffect(() => {
+    if (!destinoEnEspera || enPausa) return;
+    setDestinoEnEspera(false);
+    reintentarDestino();
+  }, [destinoEnEspera, enPausa, reintentarDestino]);
   const [loteAviso, setLoteAviso] = useState("");
   const ponerError = useCallback((id: number, error: string) => {
     setLote((actual) => actual.map((x) => (x.id === id ? { ...x, error } : x)));
@@ -690,40 +789,43 @@ export function PublicadorView() {
       setActivos((actual) => [...actual, id]);
       try {
         let pausas = 0;
+        let consultas = 0;
         for (let vuelta = 0; vuelta < 400; vuelta++) {
           // Si Meta pidió una pausa (a este o al otro turno), nadie le escribe hasta que pase.
           const falta = pausaRef.current - Date.now();
           if (falta > 0) await espera(falta);
           const r = await api<{ publicacion: Publicacion; seguir?: boolean; ocupado?: boolean; espera?: number }>("", { accion: "paso", id, simple });
-          if (!r.ok) {
-            // 429/502/504 o sin red: se corta aquí y el renglón ofrece «Continuar».
-            ponerError(id, `${r.error} Lo ya subido no se pierde: pulsa «Continuar».`);
-            return;
-          }
-          poner(r.datos.publicacion);
-          if (r.datos.espera) {
+          const pausaDeMeta = r.ok ? r.datos.espera : r.espera;
+          if (pausaDeMeta) {
             pausas += 1;
             if (pausas > PAUSAS_MAX) {
               ponerError(id, "Meta sigue limitando las solicitudes de esta cuenta. Pulsa «Continuar» más tarde: lo ya subido no se pierde.");
               return;
             }
-            const hasta = Date.now() + r.datos.espera * 1000;
-            if (hasta > pausaRef.current) {
-              pausaRef.current = hasta;
-              setPausaHasta(hasta);
-            }
+            if (r.ok) poner(r.datos.publicacion);
+            pausarPor(pausaDeMeta);
             continue;
           }
+          if (!r.ok) {
+            // 502/504 o sin red: se corta aquí y el renglón ofrece «Continuar».
+            ponerError(id, `${r.error} Lo ya subido no se pierde: pulsa «Continuar».`);
+            return;
+          }
+          poner(r.datos.publicacion);
           pausas = 0;
           if (!r.datos.seguir) return;
-          await espera(r.datos.ocupado ? 5000 : r.datos.publicacion.estado === "procesando" ? 4000 : 300);
+          // Mientras Meta procesa el video, cada vez se pregunta con más calma: cada consulta gasta cupo.
+          consultas = r.datos.publicacion.estado === "procesando" ? consultas + 1 : 0;
+          // Cerca del tope de Meta se deja más aire entre pasos, para no llegar a que frene la cuenta.
+          const aire = aireSegunUso(cuposRef.current[r.datos.publicacion.cuenta]?.uso);
+          await espera(Math.max(aire, r.datos.ocupado ? 5000 : consultas ? Math.min(4000 + (consultas - 1) * 2000, 15_000) : 300));
         }
       } finally {
         corriendo.current.delete(id);
         setActivos((actual) => actual.filter((x) => x !== id));
       }
     },
-    [api, poner, ponerError],
+    [api, poner, ponerError, pausarPor],
   );
   /** Varios anuncios, de a dos a la vez: sin ráfagas contra Meta. */
   const correrVarios = useCallback(
@@ -778,14 +880,21 @@ export function PublicadorView() {
     setEnviando(true);
     setEnvioError("");
     setArmando({ desde: Date.now(), total: seleccion.length, conjunto: modo === "conjunto_nuevo" ? nombreConjunto.trim() : null });
-    const r = await api<{ lote: string; publicaciones: Publicacion[]; aviso?: string | null }>("", {
+    const pedido = {
       accion: "lote",
       cuenta,
       destino: modo === "conjunto" ? { tipo: "conjunto", adsetId: conjunto } : { tipo: "conjunto_nuevo", campaignId: campana, adsetOrigen: conjunto, nombre: nombreConjunto.trim() },
       plantillaAd: plantillaId,
       archivos: seleccion.map((c) => ({ id: c.id, nombre: nombreDe(c).trim() })),
       textos: textosCambiados,
-    });
+    };
+    // Si Meta frena, el lote espera la pausa y se arma solo: con el límite, Meta todavía no creó nada.
+    let r = await api<{ lote: string; publicaciones: Publicacion[]; aviso?: string | null }>("", pedido);
+    for (let pausas = 0; !r.ok && r.espera && pausas < PAUSAS_MAX; pausas++) {
+      pausarPor(r.espera);
+      await espera(Math.max(0, pausaRef.current - Date.now()));
+      r = await api<{ lote: string; publicaciones: Publicacion[]; aviso?: string | null }>("", pedido);
+    }
     setEnviando(false);
     setArmando(null);
     if (!r.ok) {
@@ -816,16 +925,39 @@ export function PublicadorView() {
       setVolumen(Array.from(paginas.values()));
     });
   };
+  /** Anuncios que se están activando: si Meta frena a mitad, esperan la pausa y se activan solos. */
+  const [activando, setActivando] = useState<number[]>([]);
   const activar = async (ids: number[]) => {
     setConfirmar(null);
     setEnviando(true);
-    const r = await api<{ publicaciones: Publicacion[] }>("", { accion: "activar", ids });
-    setEnviando(false);
-    if (!r.ok) {
-      setEnvioError(r.error);
-      return;
+    setEnvioError("");
+    let quedan = ids;
+    setActivando(ids);
+    for (let pausas = 0; quedan.length; pausas++) {
+      const falta = pausaRef.current - Date.now();
+      if (falta > 0) await espera(falta);
+      const r = await api<{ publicaciones: Publicacion[]; espera?: number; pendientes?: number[] }>("", { accion: "activar", ids: quedan });
+      if (!r.ok) {
+        if (r.espera && pausas < PAUSAS_MAX) {
+          pausarPor(r.espera);
+          continue;
+        }
+        setEnvioError(r.error);
+        break;
+      }
+      r.datos.publicaciones.forEach((p) => poner(p.activacion ? { ...p, error: p.activacion } : p));
+      const siguen = r.datos.espera ? (r.datos.pendientes ?? []) : [];
+      if (!siguen.length) break;
+      if (pausas >= PAUSAS_MAX) {
+        siguen.forEach((id) => ponerError(id, "Meta sigue limitando las solicitudes de esta cuenta. Pulsa «Activar» más tarde."));
+        break;
+      }
+      pausarPor(r.datos.espera as number);
+      quedan = siguen;
+      setActivando(siguen);
     }
-    r.datos.publicaciones.forEach((p) => poner(p.activacion ? { ...p, error: p.activacion } : p));
+    setActivando([]);
+    setEnviando(false);
     cargarRecientes();
   };
   const reintentar = async (p: Publicacion, simple: boolean) => {
@@ -889,6 +1021,8 @@ export function PublicadorView() {
 
   /** Lo que dice la etiqueta de un anuncio sin terminar: si corre, su etapa; si no, si espera turno o se detuvo. */
   const etiquetaDe = (p: Publicacion): { texto: string; clave: string } => {
+    if (p.estado === "creado" && activando.includes(p.id))
+      return enPausa && pausaHasta ? { texto: `Se activa en ${restante(pausaHasta - ahora)}`, clave: "pendiente" } : { texto: "Activando…", clave: "subiendo" };
     if (enPausa && sinTerminar(p) && activos.includes(p.id)) return { texto: "Pausa de Meta", clave: "pendiente" };
     if (!sinTerminar(p) || activos.includes(p.id)) {
       const pct = p.estado === "subiendo" && p.avance != null ? ` ${Math.round(p.avance * 100)} %` : "";
@@ -962,8 +1096,8 @@ export function PublicadorView() {
             )}
           </>
         )}
-        {p.estado === "creado" && (
-          <button type="button" className={s.boton} onClick={() => abrirActivar([p.id])}>
+        {p.estado === "creado" && !activando.includes(p.id) && (
+          <button type="button" className={s.boton} disabled={enviando} onClick={() => abrirActivar([p.id])}>
             Activar
           </button>
         )}
@@ -980,6 +1114,8 @@ export function PublicadorView() {
           Un anuncio por cada video o imagen de tu carpeta de Drive. Todo se crea <strong>en pausa</strong>: lo revisas y lo activas tú. Hasta {tope} anuncios por lote.
         </p>
       </header>
+
+      {estado.meta.listo && <CupoDeMeta cuentas={cuentas} cupos={cupos} actual={cuenta} />}
 
       {!listo && (
         <ul className={s.pendientes}>
@@ -1159,7 +1295,7 @@ export function PublicadorView() {
               valor={campana}
               onChange={setCampana}
               disabled={!campanas}
-              placeholder={campanas ? (campanasDelModo.length ? "Elige o escribe para buscar" : "Sin campañas") : destinoError ? "No llegaron de Meta" : "Cargando…"}
+              placeholder={campanas ? (campanasDelModo.length ? "Elige o escribe para buscar" : "Sin campañas") : destinoError ? "No llegaron de Meta" : destinoEnEspera ? "Esperando a Meta" : "Cargando…"}
             />
             <Buscador
               etiqueta={modo === "conjunto_nuevo" ? "Copiar la configuración de" : "Conjunto de anuncios"}
@@ -1167,7 +1303,7 @@ export function PublicadorView() {
               valor={conjunto}
               onChange={setConjunto}
               disabled={!conjuntos}
-              placeholder={campana ? (conjuntos ? (conjuntos.length ? "Elige o escribe para buscar" : "La campaña no tiene conjuntos") : destinoError ? "No llegaron de Meta" : "Cargando…") : "Primero la campaña"}
+              placeholder={campana ? (conjuntos ? (conjuntos.length ? "Elige o escribe para buscar" : "La campaña no tiene conjuntos") : destinoError ? "No llegaron de Meta" : destinoEnEspera ? "Esperando a Meta" : "Cargando…") : "Primero la campaña"}
             />
             {modo === "conjunto_nuevo" && (
               <label className={s.etiqueta}>
@@ -1178,6 +1314,11 @@ export function PublicadorView() {
           </div>
           {modo === "conjunto_nuevo" && conjunto && (
             <p className={s.nota}>El conjunto nuevo hereda la segmentación, las exclusiones, el píxel o el WhatsApp y la puja del conjunto elegido. Queda en pausa hasta que actives sus anuncios.</p>
+          )}
+          {destinoEnEspera && enPausa && pausaHasta && (
+            <p className={s.aviso} role="status">
+              Meta pidió una pausa: la cuenta llegó a su límite de solicitudes. Kairo vuelve a leer solo en <span className={s.reloj}>{restante(pausaHasta - ahora)}</span>.
+            </p>
           )}
           {destinoError && (
             <div className={s.errorConBoton} role="alert">
@@ -1315,7 +1456,7 @@ export function PublicadorView() {
           </ul>
           <div className={s.cierre}>
             <button type="button" className={s.botonFuerte} disabled={Boolean(falta) || enviando || !listo || enMarcha} onClick={() => setConfirmar("crear")}>
-              {armando ? "Armando el lote…" : `Crear ${seleccion.length} ${seleccion.length === 1 ? "anuncio" : "anuncios"} en pausa`}
+              {armando ? (enPausa ? "Esperando a Meta…" : "Armando el lote…") : `Crear ${seleccion.length} ${seleccion.length === 1 ? "anuncio" : "anuncios"} en pausa`}
             </button>
             {falta && <span className={s.nota}>{falta}</span>}
             {!falta && enMarcha && !armando && <span className={s.nota}>Espera a que termine el lote en curso para crear otro.</span>}
@@ -1330,10 +1471,17 @@ export function PublicadorView() {
                   {transcurrido(armando.desde, ahora)}
                 </span>
               </p>
-              <p className={s.nota}>
-                Kairo revisa la plantilla y {armando.total === 1 ? "el archivo" : `los ${armando.total} archivos`} en Drive
-                {armando.conjunto ? <>, y crea el conjunto «{armando.conjunto}» en pausa en Meta</> : null}. Después verás aquí el avance de cada anuncio.
-              </p>
+              {enPausa && pausaHasta ? (
+                <p className={s.nota}>
+                  Meta pidió una pausa: la cuenta llegó a su límite de solicitudes. Todavía no se creó nada; Kairo arma el lote solo en{" "}
+                  <span className={s.reloj}>{restante(pausaHasta - ahora)}</span>.
+                </p>
+              ) : (
+                <p className={s.nota}>
+                  Kairo revisa la plantilla y {armando.total === 1 ? "el archivo" : `los ${armando.total} archivos`} en Drive
+                  {armando.conjunto ? <>, y crea el conjunto «{armando.conjunto}» en pausa en Meta</> : null}. Después verás aquí el avance de cada anuncio.
+                </p>
+              )}
             </div>
           )}
         </section>
@@ -1376,7 +1524,7 @@ export function PublicadorView() {
           <ul className={s.filas}>{lote.map((p) => fila(p, true))}</ul>
           <div className={s.cierre}>
             <button type="button" className={s.botonFuerte} disabled={!porActivar.length || enviando} onClick={() => abrirActivar(porActivar)}>
-              Activar los {porActivar.length} creados
+              {activando.length ? (enPausa ? "Esperando a Meta…" : "Activando…") : `Activar los ${porActivar.length} creados`}
             </button>
             <span className={s.nota}>{enMarcha ? "No cierres esta pestaña mientras se suben los videos. Si la cierras, puedes continuar desde «Publicados recientemente»." : "Meta revisa cada anuncio aunque esté en pausa."}</span>
           </div>
@@ -1519,6 +1667,89 @@ export function PublicadorView() {
             )}
           </div>
         </div>
+      )}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------ Cupo de Meta */
+
+/** «ahora», «hace 3 min», «hace 1 h»: qué tan fresco es lo que dijo Meta. */
+const haceCuanto = (desde: number, ahora: number) => {
+  const min = Math.floor((ahora - desde) / 60_000);
+  return min < 1 ? "ahora" : min < 60 ? `hace ${min} min` : `hace ${Math.floor(min / 60)} h`;
+};
+
+/** Qué se puede hacer en una cuenta según su cupo: seguir, ir despacio o esperar a Meta. */
+function estadoDelCupo(v: CupoVisto | undefined, ahora: number): { nivel: "sin" | "libre" | "alto" | "frenada"; cifra: string; texto: string; lleno: number } {
+  if (!v) return { nivel: "sin", cifra: "—", texto: "Sin dato todavía", lleno: 0 };
+  if (v.hasta && v.hasta > ahora)
+    return { nivel: "frenada", cifra: v.uso != null ? `${v.uso} %` : "Tope", texto: `En pausa de Meta · Kairo sigue solo en ${restante(v.hasta - ahora)}`, lleno: 100 };
+  // La pausa ya pasó: lo que Meta dijo entonces ya no vale hasta la próxima respuesta.
+  if (v.hasta) return { nivel: "libre", cifra: "—", texto: "La pausa terminó: puedes seguir", lleno: 0 };
+  if (v.uso == null) return { nivel: "sin", cifra: "—", texto: "Meta no dijo cuánto va", lleno: 0 };
+  const renueva = v.renueva && v.renueva > ahora ? ` · vuelve a cero en ${restante(v.renueva - ahora)}` : "";
+  if (v.uso >= USO_FRENAR) return { nivel: "alto", cifra: `${v.uso} %`, texto: `Al límite: Kairo va al mínimo para que Meta no la frene${renueva}`, lleno: v.uso };
+  if (v.uso >= USO_ALTO) return { nivel: "alto", cifra: `${v.uso} %`, texto: `Cerca del límite: Kairo va más despacio${renueva}`, lleno: v.uso };
+  return { nivel: "libre", cifra: `${v.uso} %`, texto: "Puedes seguir", lleno: v.uso };
+}
+
+/**
+ * Cuánto cupo de solicitudes le queda a cada cuenta en Meta, con lo que Meta
+ * contó en la última respuesta: si se puede seguir, si Kairo va despacio para
+ * no llegar al tope o cuánto falta para que Meta suelte la cuenta.
+ */
+function CupoDeMeta({ cuentas, cupos, actual }: { cuentas: Cuenta[]; cupos: Record<string, CupoVisto>; actual: string }) {
+  const titulo = useId();
+  const [ahora, setAhora] = useState(() => Date.now());
+  const conReloj = cuentas.some((c) => (cupos[c.id]?.hasta ?? 0) > ahora || (cupos[c.id]?.renueva ?? 0) > ahora);
+  useEffect(() => {
+    setAhora(Date.now());
+    const reloj = setInterval(() => setAhora(Date.now()), conReloj ? 1000 : 20_000);
+    return () => clearInterval(reloj);
+  }, [conReloj, cupos]);
+  if (!cuentas.length) return null;
+  const acceso = cuentas.map((c) => cupos[c.id]?.acceso).find((a): a is AccesoMeta => Boolean(a)) ?? null;
+  return (
+    <section className={s.cupo} aria-labelledby={titulo}>
+      <div className={s.cupoCabeza}>
+        <h3 id={titulo}>Cupo de Meta</h3>
+        {acceso && (
+          <span className={s.cupoAcceso} data-acceso={acceso}>
+            Acceso {acceso}
+          </span>
+        )}
+      </div>
+      <ul className={s.cupoLista}>
+        {cuentas.map((c) => {
+          const v = cupos[c.id];
+          const e = estadoDelCupo(v, ahora);
+          return (
+            <li key={c.id} className={s.cupoFila} data-nivel={e.nivel} aria-current={c.id === actual ? "true" : undefined}>
+              <span className={s.cupoNombre}>{c.nombre}</span>
+              <span
+                className={s.cupoBarra}
+                role="meter"
+                aria-label={`Cupo usado en ${c.nombre}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={e.lleno}
+                aria-valuetext={e.cifra === "—" ? "sin dato" : e.cifra}
+              >
+                <span style={{ transform: `scaleX(${e.lleno / 100})` }} />
+              </span>
+              <span className={s.cupoCifra}>{e.cifra}</span>
+              <span className={s.cupoTexto}>{e.texto}</span>
+              <span className={s.cupoVisto}>{v ? haceCuanto(v.visto, ahora) : ""}</span>
+            </li>
+          );
+        })}
+      </ul>
+      {acceso === "limitado" && (
+        <p className={s.nota}>
+          Con el acceso limitado, Meta frena cada cuenta tras pocas solicitudes seguidas. No hace falta hacer nada: Kairo espera y sigue solo. El acceso completo llega
+          cuando Meta aprueba la app de Kairo.
+        </p>
       )}
     </section>
   );
