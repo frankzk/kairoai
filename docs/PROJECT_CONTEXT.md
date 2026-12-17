@@ -2110,3 +2110,7 @@ El número de la columna **Pedidos** de Productividad se puede apretar, igual qu
 - Misma ruta que la lista de Leads, con `?solo=pedidos` (`GET /api/leads/productivity/leads`); mismos permisos: supervisión ve a cualquiera, la asesora solo lo suyo.
 - Solo lee las gestiones de pedido (`lead_calls.kind = 'sale'`) con su nota, de donde sale el número (`numeroDePedido`, nota «Pedido <número> creado desde el tablero de Leads»; en el último mes todas tienen esa forma).
 - La lista cuenta pedidos, no clientes: un cliente con dos pedidos suma dos, y la ventana dice «2 pedidos en 1 cliente». Si el número cambió desde que se cargó la tabla, lo avisa.
+
+## Upsell: pedidos web sin variante (17/12/2026)
+
+«No se pudo verificar el precio de catálogo de un producto del pedido» salía al añadir un upsell a IC-W1871 (Honduras). La línea original llegó de la web SIN variante (`variant_id` null, la variante solo en el nombre: «… - Negro / L»), pero el producto en el catálogo tiene variantes, y Kairo buscaba el precio de una opción «sin variante» que no existe. Ahora `opcionDeLaLinea` (`lib/order-upsell-catalog.ts`) toma, para una línea sin variante de un producto con variantes: la variante con ese nombre; si no, el precio cuando todas las variantes valen lo mismo; si no, el precio base del producto. Una línea CON variante que ya no está en el catálogo sigue dando el error (no se adivina). En los últimos 14 días hubo 5 líneas así (4 HN, 1 CR).

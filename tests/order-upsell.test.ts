@@ -79,6 +79,19 @@ describe("preparar un upsell", () => {
     expect(subtotal).toBe(39800);
     expect(() => catalogSubtotalForUpsell([original], [{ id: 100, store_id: 71, name: "Original", variants: [{ id: "blue", price: 19900 }] }])).toThrow(/catálogo/);
   });
+  it("un pedido web sin variante, de un producto con variantes, toma el precio de su variante por el nombre (IC-W1871)", () => {
+    const shorts = { id: 3456, store_id: 71, name: "Fat‑Burn Shorts - Faja", price: 1110, quantity_offers: [{ quantity: 3, fixed_price: 2220 }],
+      variants: [{ id: "n-l", name: "Negro / L", price: 1110 }, { id: "b-l", name: "Beige / L", price: 1250 }] };
+    const web = { ...extra, productId: 3456, productName: "Fat‑Burn Shorts - Faja - Negro / L", variantId: null, quantity: 3, price: 1110 };
+    expect(catalogSubtotalForUpsell([web], [shorts])).toBe(3330);
+    expect(catalogTotalsForUpsell([web], [shorts])).toEqual([3330, 2220]);
+    // Sin nombre que coincida: todas las variantes al mismo precio, o el precio base.
+    const otroNombre = { ...web, productName: "Shorts" };
+    expect(catalogSubtotalForUpsell([otroNombre], [{ ...shorts, variants: [{ id: "a", price: 1110 }, { id: "b", price: 1110 }] }])).toBe(3330);
+    expect(catalogSubtotalForUpsell([otroNombre], [shorts])).toBe(3330);
+    // Una variante concreta que ya no existe no se adivina.
+    expect(() => catalogSubtotalForUpsell([{ ...web, variantId: "verde" }], [shorts])).toThrow(/catálogo/);
+  });
   it("reconoce la oferta de tres unidades sin cambiar el precio negociado", () => {
     const lines = [{ ...extra, productId: 6231, quantity: 3, price: 13333 }, { ...extra, productId: 3595, quantity: 1, price: 10900 }];
     const products = [{ id: 6231, store_id: 71, name: "NAD", price: 19900, quantity_offers: [{ quantity: 3, fixed_price: 39800 }] },

@@ -24,11 +24,38 @@ export function selectedUpsellLine(product: IcomflyCatalogProduct & Record<strin
     variantName: input.variant_id ? option.name.slice(product.name.length + 3) : null, price: input.price, quantity: input.quantity };
 }
 
+const normalizar = (t: string) => t.normalize("NFKC").toLowerCase().replace(/[\u2010-\u2015]/g, "-").replace(/\s+/g, " ").trim();
+
+/**
+ * La opción de catálogo (y su precio) de una línea del pedido. Normalmente la
+ * misma variante. Un pedido web puede llegar SIN variante aunque el producto
+ * las tenga: iComfly deja la variante solo en el nombre («… - Negro / L»,
+ * 17/12/2026, IC-W1871 de Honduras). Entonces se toma, en este orden: la
+ * variante con ese nombre, el precio si todas las variantes valen lo mismo, o
+ * el precio base del producto. Una línea CON variante que ya no está en el
+ * catálogo no se adivina: null.
+ */
+export function opcionDeLaLinea(product: IcomflyCatalogProduct & Record<string, unknown>, line: ManualOrderLine): UpsellProductOption | null {
+  if (Number(product.id) !== line.productId) return null;
+  const opciones = upsellProductOptions(product);
+  const exacta = opciones.find(o => o.variant_id === line.variantId);
+  if (exacta || line.variantId != null || !opciones.length) return exacta ?? null;
+  const base = normalizar(String(product.name ?? ""));
+  const nombre = normalizar(String(line.productName ?? ""));
+  const sufijo = nombre.startsWith(base) ? nombre.slice(base.length).replace(/^\s*[-·:]\s*/, "") : nombre.split(" - ").pop() ?? "";
+  if (sufijo) {
+    const porNombre = opciones.find(o => normalizar(o.name.slice(String(product.name ?? "").length + 3)) === sufijo);
+    if (porNombre) return porNombre;
+  }
+  if (new Set(opciones.map(o => o.price)).size === 1 && opciones[0].price > 0) return opciones[0];
+  const precioBase = Number(product.price);
+  return Number.isFinite(precioBase) && precioBase > 0 ? { product_id: Number(product.id), variant_id: null, name: String(product.name), price: precioBase } : null;
+}
+
 export function catalogSubtotalForUpsell(lines: ManualOrderLine[], products: Array<IcomflyCatalogProduct & Record<string, unknown>>): number {
   if (lines.length !== products.length) throw new Error("Falta verificar el catálogo del pedido.");
   return lines.reduce((sum, line, i) => {
-    const product = products[i];
-    const option = Number(product.id) === line.productId ? upsellProductOptions(product).find(p => p.variant_id === line.variantId) : null;
+    const option = opcionDeLaLinea(products[i], line);
     if (!option || !Number.isFinite(option.price) || option.price < 0) throw new Error("No se pudo verificar el precio de catálogo de un producto del pedido.");
     return sum + Math.round(option.price * 100) * line.quantity;
   }, 0) / 100;
@@ -39,7 +66,7 @@ export function catalogTotalsForUpsell(lines: ManualOrderLine[], products: Array
   const gross = catalogSubtotalForUpsell(lines, products);
   const offered = lines.reduce((sum, line, i) => {
     const product = products[i];
-    const unit = upsellProductOptions(product).find(p => p.variant_id === line.variantId)!.price;
+    const unit = opcionDeLaLinea(product, line)!.price;
     const base = Math.round(unit * 100) * line.quantity;
     let offers = product.quantity_offers;
     if (typeof offers === "string") offers = JSON.parse(offers);
