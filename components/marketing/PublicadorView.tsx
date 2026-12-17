@@ -6,7 +6,7 @@
 // (app/api/marketing/publicador/route.ts).
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { palabrasDeBusqueda } from "@/lib/drive";
-import { avisoDeVolumen, marcarPublicados, USO_ALTO, USO_FRENAR, type AccesoMeta, type CupoCuenta, type VolumenPagina } from "@/lib/marketing-publicador";
+import { avisoDeVolumen, marcarPublicados, TEXTOS_MAX, USO_ALTO, USO_FRENAR, type AccesoMeta, type CupoCuenta, type VolumenPagina } from "@/lib/marketing-publicador";
 import { marketingStoreInfo } from "@/lib/marketing-stores";
 import { useMarketingStore } from "./MarketingStoreContext";
 import s from "./publicador.module.css";
@@ -58,6 +58,8 @@ interface Plantilla {
   cuerpos: string[];
   titulos: string[];
   descripciones: string[];
+  /** Opciones que la plantilla trae de más (Meta admite `TEXTOS_MAX` de cada tipo) y no se copian. */
+  textosDeMas?: { cuerpos: number; titulos: number; descripciones: number } | null;
   miniatura: string | null;
 }
 /** La página y el Instagram con los que sale el anuncio (los de la plantilla). */
@@ -1402,6 +1404,7 @@ export function PublicadorView() {
                   </dd>
                 </div>
               </dl>
+              {plantilla.textosDeMas && <p className={s.nota}>{textosRecortados(plantilla.textosDeMas)}</p>}
               {identidad?.acceso === "no" && (
                 <div className={s.aviso} role="alert">
                   <p>Kairo no tiene acceso a la página «{identidad.pagina.nombre ?? identidad.pagina.id}» en Meta: los anuncios se quedarían en error al crearse.</p>
@@ -1987,12 +1990,22 @@ function Buscador({
   );
 }
 
+/** Por qué se ven menos textos que en la plantilla. */
+function textosRecortados(deMas: NonNullable<Plantilla["textosDeMas"]>): string {
+  const partes = [
+    deMas.cuerpos ? `${TEXTOS_MAX + deMas.cuerpos} textos principales` : "",
+    deMas.titulos ? `${TEXTOS_MAX + deMas.titulos} títulos` : "",
+    deMas.descripciones ? `${TEXTOS_MAX + deMas.descripciones} descripciones` : "",
+  ].filter(Boolean);
+  return `La plantilla trae ${enLista(partes)}. Meta acepta hasta ${TEXTOS_MAX} de cada tipo, así que Kairo usa los ${TEXTOS_MAX} primeros.`;
+}
+
 function ListaTextos({ titulo, valores, onChange, largo = false }: { titulo: string; valores: string[]; onChange: (v: string[]) => void; largo?: boolean }) {
   const cambiar = (i: number, valor: string) => onChange(valores.map((v, j) => (j === i ? valor : v)));
   return (
     <fieldset className={s.lista}>
       <legend>
-        {titulo} ({valores.filter((v) => v.trim()).length})
+        {titulo} ({valores.filter((v) => v.trim()).length} de {TEXTOS_MAX})
       </legend>
       {valores.map((valor, i) => (
         <div key={i} className={s.listaFila}>
@@ -2006,7 +2019,7 @@ function ListaTextos({ titulo, valores, onChange, largo = false }: { titulo: str
           </button>
         </div>
       ))}
-      {valores.length < 10 && (
+      {valores.length < TEXTOS_MAX && (
         <button type="button" className={s.botonPlano} onClick={() => onChange([...valores, ""])}>
           Agregar opción
         </button>
