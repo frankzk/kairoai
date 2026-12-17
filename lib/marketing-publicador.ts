@@ -116,8 +116,12 @@ export type PublicacionNueva = Pick<
 export type DestinoPedido =
   /** Anuncios nuevos en un conjunto que ya existe. */
   | { tipo: "conjunto"; adsetId: string }
-  /** Un conjunto nuevo dentro de una campaña CBO que ya existe, copiado de `adsetOrigen`. */
-  | { tipo: "conjunto_nuevo"; campaignId: string; adsetOrigen: string; nombre: string };
+  /**
+   * Un conjunto nuevo dentro de una campaña CBO que ya existe, copiado de
+   * `adsetOrigen`. Si el original es de mensajes a WhatsApp, `whatsapp` es el
+   * número al que llegan los chats (solo dígitos); sin él, el del original.
+   */
+  | { tipo: "conjunto_nuevo"; campaignId: string; adsetOrigen: string; nombre: string; whatsapp?: string };
 
 export interface PedidoLote {
   cuenta: string;
@@ -212,6 +216,11 @@ export function validarPedido(cuerpo: Record<string, unknown>): { pedido: Pedido
     if (!adsetOrigen) return { error: "Elige el conjunto del que se copia la configuración." };
     if (!nombre) return { error: "Escribe el nombre del conjunto nuevo." };
     destino = { tipo: "conjunto_nuevo", campaignId, adsetOrigen, nombre };
+    if (d.whatsapp !== undefined && d.whatsapp !== null && d.whatsapp !== "") {
+      const whatsapp = numeroWhatsapp(d.whatsapp);
+      if (!whatsapp) return { error: "El número de WhatsApp no es válido." };
+      destino.whatsapp = whatsapp;
+    }
   } else return { error: "Destino no reconocido." };
 
   if (!Array.isArray(cuerpo.archivos) || cuerpo.archivos.length === 0) return { error: "Elige al menos un archivo." };
@@ -235,6 +244,102 @@ export function validarPedido(cuerpo: Record<string, unknown>): { pedido: Pedido
   const textos = validarTextos(cuerpo.textos);
   if ("error" in textos) return textos;
   return { pedido: { cuenta, destino, plantillaAd, archivos, textos: textos.textos } };
+}
+
+/* ------------------------------------------------ WhatsApp del conjunto */
+
+/** Un número de WhatsApp al que pueden llegar los chats de un conjunto de mensajes. */
+export interface NumeroWhatsapp {
+  /** Solo dígitos, con el código del país: 51918201844. */
+  numero: string;
+  /** Como se llama en iComfly; vacío si Kairo no lo conoce. */
+  nombre: string;
+  /** El número principal de la tienda en iComfly. */
+  principal?: boolean;
+}
+
+/**
+ * Los números de WhatsApp de cada tienda que la página de Meta deja elegir en
+ * un anuncio y que reciben los chats en iComfly. Kairo no lee iComfly en vivo:
+ * es una copia hecha a mano el 17/12/2026 (números de iComfly y selector del
+ * Administrador de anuncios). Si cambia el número principal en iComfly, se
+ * cambia aquí.
+ *
+ * Mireva Honduras: fuera quedan +504 8962-9422 (Meta lo bloqueó),
+ * +51 912 777 754 (no está en iComfly) y «Mireva Apera» y «Mireva Historias»
+ * (están en iComfly pero no conectados a la página en Meta).
+ */
+export const NUMEROS_WHATSAPP: Partial<Record<string, NumeroWhatsapp[]>> = {
+  "mireva-hn": [
+    { numero: "51918201844", nombre: "Mireva", principal: true },
+    { numero: "50433773645", nombre: "Mireva Satya" },
+  ],
+};
+
+/** El número en dígitos (con el código del país), o null si no parece un número de WhatsApp. */
+export function numeroWhatsapp(valor: unknown): string | null {
+  if (typeof valor !== "string" && typeof valor !== "number") return null;
+  const digitos = String(valor).replace(/[\s()+.-]/g, "");
+  return /^[1-9]\d{7,14}$/.test(digitos) ? digitos : null;
+}
+
+/**
+ * +51 918 201 844, +504 3377-3645, +1 555-754-9381; si no conoce el país,
+ * +dígitos. Con espacios y guiones que no parten la línea: el número no se
+ * corta en dos renglones.
+ */
+export function formatoWhatsapp(numero: string): string {
+  const e = "\u00a0";
+  const g = "\u2011";
+  const centroamerica = /^(50[2-7])(\d{4})(\d{4})$/.exec(numero);
+  if (centroamerica) return `+${centroamerica[1]}${e}${centroamerica[2]}${g}${centroamerica[3]}`;
+  const peru = /^(51)(\d{3})(\d{3})(\d{3})$/.exec(numero);
+  if (peru) return `+${peru[1]}${e}${peru[2]}${e}${peru[3]}${e}${peru[4]}`;
+  const norteamerica = /^(1)(\d{3})(\d{3})(\d{4})$/.exec(numero);
+  if (norteamerica) return `+1${e}${norteamerica[2]}${g}${norteamerica[3]}${g}${norteamerica[4]}`;
+  return `+${numero}`;
+}
+
+/** «Mireva Satya · +504 3377-3645», o solo el número si Kairo no sabe cómo se llama. */
+export const etiquetaWhatsapp = (n: Pick<NumeroWhatsapp, "numero" | "nombre">): string =>
+  n.nombre ? `${n.nombre} · ${formatoWhatsapp(n.numero)}` : formatoWhatsapp(n.numero);
+
+/**
+ * Los números que se ofrecen para un conjunto nuevo: los conocidos de la
+ * tienda y, después, los que ya usan los conjuntos de la campaña.
+ */
+export function opcionesDeWhatsapp(store: string, enUso: Array<string | null | undefined>): NumeroWhatsapp[] {
+  const lista = [...(NUMEROS_WHATSAPP[store] ?? [])];
+  for (const valor of enUso) {
+    const numero = numeroWhatsapp(valor);
+    if (numero && !lista.some((n) => n.numero === numero)) lista.push({ numero, nombre: "" });
+  }
+  return lista;
+}
+
+/** El número que se propone: el principal de la tienda en iComfly; si Kairo no lo conoce, el del conjunto copiado. */
+export const whatsappPorOmision = (store: string, delOrigen: string | null | undefined): string | null =>
+  NUMEROS_WHATSAPP[store]?.find((n) => n.principal)?.numero ?? numeroWhatsapp(delOrigen);
+
+const EVENTOS_ATRIBUCION: Record<string, string> = {
+  CLICK_THROUGH: "por clic",
+  VIEW_THROUGH: "por visualización",
+  ENGAGED_VIDEO_VIEW: "por visualización de video con interacción",
+};
+
+/** «7 días por clic y 1 día por visualización», de la `attribution_spec` de Meta (null si no hay). */
+export function textoDeAtribucion(spec: unknown): string | null {
+  const partes = (Array.isArray(spec) ? spec : [])
+    .map((v) => objeto(v))
+    .map((v) => {
+      const dias = Number(v.window_days);
+      if (!Number.isInteger(dias) || dias <= 0) return null;
+      const evento = typeof v.event_type === "string" ? (EVENTOS_ATRIBUCION[v.event_type] ?? v.event_type.toLowerCase()) : "";
+      return `${dias} ${dias === 1 ? "día" : "días"}${evento ? ` ${evento}` : ""}`;
+    })
+    .filter((p): p is string => Boolean(p));
+  if (!partes.length) return null;
+  return partes.length === 1 ? partes[0] : `${partes.slice(0, -1).join(", ")} y ${partes[partes.length - 1]}`;
 }
 
 /** ¿Caben `nuevos` anuncios en un conjunto que ya tiene `actuales`? */

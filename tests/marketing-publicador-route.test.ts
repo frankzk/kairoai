@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
     leerPlantilla: vi.fn(),
     leerDestino: vi.fn(),
     copiarConjunto: vi.fn(),
+    crearConjuntoWhatsapp: vi.fn(),
     avanzarPublicacion: vi.fn(),
     activarPublicacion: vi.fn(),
     estadosEnMeta: vi.fn(),
@@ -217,6 +218,51 @@ describe("armar un lote", () => {
     expect(res.status).toBe(200);
     expect((await res.json()).aviso).toMatch(/quedó como «Conj»/);
     expect(mocks.db.insertarLote.mock.calls[0][0][0]).toMatchObject({ adset_id: "2220002", adset_name: "Conj", adset_nuevo: true });
+  });
+
+  describe("conjunto nuevo de WhatsApp", () => {
+    beforeEach(() => {
+      mocks.meta.leerDestino.mockResolvedValue({
+        conjunto: { id: "222", nombre: "WSP Conj", campaignId: "111", destino: "WHATSAPP", whatsapp: "51918201844" },
+        campana: { id: "111", nombre: "CBO X", cbo: true, estado: "ACTIVE" },
+        anuncios: 10,
+      });
+      mocks.meta.crearConjuntoWhatsapp.mockResolvedValue({ id: "2220003", atribucionOrigen: "7 días por clic", atribucion: "7 días por clic", sinAtribucionDelOrigen: false });
+    });
+
+    it("se crea desde cero con el número elegido, no con /copies", async () => {
+      const res = await POST(
+        post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "WSP Satya", whatsapp: "+504 3377-3645" } })),
+      );
+      expect(res.status).toBe(200);
+      expect((await res.json()).aviso).toBeNull();
+      expect(mocks.meta.copiarConjunto).not.toHaveBeenCalled();
+      expect(mocks.meta.crearConjuntoWhatsapp).toHaveBeenCalledWith(
+        { cuenta: "977543905316404", origen: "222", campana: "111", nombre: "WSP Satya", numero: "50433773645" },
+        expect.objectContaining({ store: "mireva-cr" }),
+      );
+      expect(mocks.db.insertarLote.mock.calls[0][0][0]).toMatchObject({ adset_id: "2220003", adset_name: "WSP Satya", adset_nuevo: true, adset_origen: "222" });
+    });
+
+    it("sin número elegido usa el del conjunto copiado", async () => {
+      await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "WSP" } })));
+      expect(mocks.meta.crearConjuntoWhatsapp.mock.calls[0][0]).toMatchObject({ numero: "51918201844" });
+    });
+
+    it("si Meta no aceptó la atribución del original, avisa cuál quedó", async () => {
+      mocks.meta.crearConjuntoWhatsapp.mockResolvedValue({ id: "2220004", atribucionOrigen: "7 días por clic", atribucion: "1 día por clic", sinAtribucionDelOrigen: true });
+      const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "WSP" } })));
+      expect((await res.json()).aviso).toBe(
+        "Meta no aceptó la atribución del conjunto copiado (7 días por clic) en este conjunto de WhatsApp: quedó con la que Meta pone por omisión (1 día por clic). Revísala en Ads Manager antes de activarlo.",
+      );
+    });
+
+    it("un número que no lo es se rechaza antes de tocar Meta", async () => {
+      const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "WSP", whatsapp: "abc" } })));
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toBe("El número de WhatsApp no es válido.");
+      expect(mocks.meta.crearConjuntoWhatsapp).not.toHaveBeenCalled();
+    });
   });
 
   it("no arma dos veces el mismo archivo en la misma campaña mientras el primero sigue sin terminar", async () => {

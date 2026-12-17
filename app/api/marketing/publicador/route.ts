@@ -65,6 +65,7 @@ import {
   campanasDestino,
   conjuntosDestino,
   copiarConjunto,
+  crearConjuntoWhatsapp,
   cuentasDelPublicador,
   estadosEnMeta,
   leerDestino,
@@ -297,10 +298,25 @@ export async function POST(req: NextRequest) {
           if (!destino.cbo)
             return reply({ error: "Esa campaña no tiene el presupuesto en la campaña (CBO): un conjunto nuevo ahí necesitaría su propio presupuesto." }, 409);
           campana = destino;
-          const copia = await copiarConjunto({ origen, campana: destino.id, nombre: pedido.destino.nombre }, deps);
-          adsetId = copia.id;
-          if (copia.renombrado) adsetNombre = pedido.destino.nombre;
-          else aviso = `El conjunto nuevo se creó, pero Meta no dejó ponerle el nombre: quedó como «${adsetNombre}», igual que el original. Renómbralo en Ads Manager.`;
+          if (leido.conjunto.destino === "WHATSAPP") {
+            // De WhatsApp: se crea desde cero con el número elegido (sin él, el del original).
+            const numero = pedido.destino.whatsapp ?? leido.conjunto.whatsapp;
+            const creado = await crearConjuntoWhatsapp(
+              { cuenta: pedido.cuenta, origen, campana: destino.id, nombre: pedido.destino.nombre, numero },
+              deps,
+            );
+            adsetId = creado.id;
+            adsetNombre = pedido.destino.nombre;
+            if (creado.sinAtribucionDelOrigen)
+              aviso =
+                `Meta no aceptó la atribución del conjunto copiado${creado.atribucionOrigen ? ` (${creado.atribucionOrigen})` : ""} en este conjunto de WhatsApp: ` +
+                `quedó con la que Meta pone por omisión${creado.atribucion ? ` (${creado.atribucion})` : ""}. Revísala en Ads Manager antes de activarlo.`;
+          } else {
+            const copia = await copiarConjunto({ origen, campana: destino.id, nombre: pedido.destino.nombre }, deps);
+            adsetId = copia.id;
+            if (copia.renombrado) adsetNombre = pedido.destino.nombre;
+            else aviso = `El conjunto nuevo se creó, pero Meta no dejó ponerle el nombre: quedó como «${adsetNombre}», igual que el original. Renómbralo en Ads Manager.`;
+          }
         }
 
         const lote = randomUUID();

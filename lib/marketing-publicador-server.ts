@@ -43,7 +43,9 @@ import {
   formasDeMejoras,
   limpiarNombre,
   motivoDeRechazo,
+  numeroWhatsapp,
   plantillaDeAnuncio,
+  textoDeAtribucion,
   textoDeLimite,
   USO_FRENAR,
   volumenDePaginas,
@@ -101,6 +103,8 @@ export class PublicadorError extends Error {
     readonly status = 502,
     /** Con el límite de solicitudes: cuántos segundos pidió Meta esperar (null si no lo dijo). */
     readonly esperaSeg: number | null = null,
+    /** El mensaje técnico de Meta (en inglés), para reconocer un rechazo; no es para la pantalla. */
+    readonly mensajeMeta: string | null = null,
   ) {
     super(texto);
     this.name = "PublicadorError";
@@ -175,7 +179,13 @@ function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json, c
         : f.fallo === "limite"
           ? textoDeLimite(uso?.segundos ?? null)
           : f.texto;
-  return new PublicadorError(f.fallo, texto, f.fallo === "limite" ? 429 : f.fallo === "rechazado" ? 422 : 502, esperaSeg);
+  return new PublicadorError(
+    f.fallo,
+    texto,
+    f.fallo === "limite" ? 429 : f.fallo === "rechazado" ? 422 : 502,
+    esperaSeg,
+    typeof error.message === "string" ? error.message : null,
+  );
 }
 
 export const CADA_30_SEGUNDOS = "Meta deja cambiar el mismo conjunto una vez cada 30 segundos. Espera medio minuto y pulsa «Activar» otra vez.";
@@ -320,9 +330,11 @@ export interface ConjuntoDestino {
   estado: string;
   meta: string;
   destino: string;
+  /** El número de WhatsApp al que llegan los chats (solo dígitos), si el conjunto lo dice. */
+  whatsapp: string | null;
 }
 
-const CAMPOS_CONJUNTO = "id,name,campaign_id,effective_status,optimization_goal,destination_type";
+const CAMPOS_CONJUNTO = "id,name,campaign_id,effective_status,optimization_goal,destination_type,promoted_object";
 
 function conjuntoDe(f: Json): ConjuntoDestino {
   return {
@@ -332,6 +344,7 @@ function conjuntoDe(f: Json): ConjuntoDestino {
     estado: str(f.effective_status),
     meta: str(f.optimization_goal),
     destino: str(f.destination_type),
+    whatsapp: numeroWhatsapp(obj(f.promoted_object).whatsapp_phone_number),
   };
 }
 
@@ -693,6 +706,93 @@ export async function copiarConjunto(
     renombrado = false;
   }
   return { id, renombrado };
+}
+
+/** Lo que se copia del conjunto original al crear uno de WhatsApp desde cero. */
+const CAMPOS_COPIA_WHATSAPP =
+  "optimization_goal,billing_event,destination_type,targeting,promoted_object,attribution_spec,bid_amount,bid_constraints,daily_min_spend_target,daily_spend_cap,is_dynamic_creative";
+
+/** ¿Meta rechazó la ventana de atribución (y nada más)? */
+const rechazoDeAtribucion = (fallo: unknown) =>
+  fallo instanceof PublicadorError && fallo.fallo === "rechazado" && /atribuci[oó]n|attribution/i.test(`${fallo.texto} ${fallo.mensajeMeta ?? ""}`);
+
+export interface ConjuntoWhatsappCreado {
+  id: string;
+  /** La atribución del conjunto original, en palabras (null si no tenía). */
+  atribucionOrigen: string | null;
+  /** La que quedó en el conjunto nuevo según Meta (null si no se pudo leer). */
+  atribucion: string | null;
+  /** Meta no aceptó la del original y el conjunto quedó con la que Meta pone por omisión. */
+  sinAtribucionDelOrigen: boolean;
+}
+
+/**
+ * Un conjunto de mensajes a WhatsApp, creado desde cero con la configuración
+ * del original (segmentación, exclusiones, meta, puja) dentro de una campaña
+ * CBO que ya existe, EN PAUSA y sin anuncios, y con el número elegido.
+ *
+ * No se usa `/copies`: Meta no deja cambiar el número de un conjunto que ya
+ * existe, y el 17/12/2026 rechazó la copia de un conjunto de WhatsApp de
+ * Mireva Honduras por la ventana de atribución («usa uno de estos intervalos
+ * admitidos: 1 días») aunque el original y otro creado a mano en el
+ * Administrador de anuncios tienen 7 días por clic. Se pide primero la misma
+ * atribución del original; si Meta la rechaza, se crea sin ella (Meta pone la
+ * suya) y se dice cuál quedó. Un rechazo no crea nada, así que el segundo
+ * intento no duplica.
+ */
+export async function crearConjuntoWhatsapp(
+  entrada: { cuenta: string; origen: string; campana: string; nombre: string; numero: string | null },
+  deps: PublicadorDeps,
+): Promise<ConjuntoWhatsappCreado> {
+  const graph = graphOf(deps);
+  const url = new URL(`${raiz(graph)}/${entrada.origen}`);
+  url.searchParams.set("fields", CAMPOS_COPIA_WHATSAPP);
+  const o = await leer(graph, "leer conjunto original", url);
+  const promovido: Json = { ...obj(o.promoted_object) };
+  if (entrada.numero && numeroWhatsapp(promovido.whatsapp_phone_number) !== entrada.numero) {
+    // El id del número de la página es el del número del original: con otro número sobra.
+    delete promovido.page_whatsapp_number_id;
+    promovido.whatsapp_phone_number = entrada.numero;
+  }
+  const params: Record<string, string> = {
+    name: entrada.nombre,
+    campaign_id: entrada.campana,
+    status: "PAUSED",
+    optimization_goal: str(o.optimization_goal),
+    billing_event: str(o.billing_event),
+    destination_type: str(o.destination_type),
+    targeting: JSON.stringify(obj(o.targeting)),
+    promoted_object: JSON.stringify(promovido),
+  };
+  for (const campo of ["bid_amount", "daily_min_spend_target", "daily_spend_cap"] as const)
+    if (Number(o[campo]) > 0) params[campo] = str(o[campo]);
+  if (Object.keys(obj(o.bid_constraints)).length) params.bid_constraints = JSON.stringify(o.bid_constraints);
+  if (o.is_dynamic_creative === true) params.is_dynamic_creative = "true";
+
+  const destino = `${cuentaDe(graph, entrada.cuenta)}/adsets`;
+  const atribucion = arr(o.attribution_spec);
+  let id: string;
+  let sinAtribucionDelOrigen = false;
+  if (atribucion.length) {
+    try {
+      id = await crear(graph, "crear conjunto", destino, { ...params, attribution_spec: JSON.stringify(atribucion) });
+    } catch (fallo) {
+      if (!rechazoDeAtribucion(fallo)) throw fallo;
+      id = await crear(graph, "crear conjunto sin atribución", destino, params);
+      sinAtribucionDelOrigen = true;
+    }
+  } else id = await crear(graph, "crear conjunto", destino, params);
+
+  // El conjunto YA existe: si no se puede leer la atribución que quedó, se sigue sin el dato.
+  let quedo: string | null = null;
+  try {
+    const lectura = new URL(`${raiz(graph)}/${id}`);
+    lectura.searchParams.set("fields", "attribution_spec");
+    quedo = textoDeAtribucion((await leer(graph, "atribución del conjunto nuevo", lectura)).attribution_spec);
+  } catch {
+    quedo = null;
+  }
+  return { id, atribucionOrigen: textoDeAtribucion(atribucion), atribucion: quedo, sinAtribucionDelOrigen };
 }
 
 async function crear(graph: Graph, paso: string, url: string, params: Record<string, string>): Promise<string> {

@@ -17,18 +17,24 @@ import {
   duracionEnTexto,
   esperaDeMeta,
   estadoEnMeta,
+  etiquetaWhatsapp,
   falloDeMeta,
   formasDeMejoras,
+  formatoWhatsapp,
   LOTE_MAX,
   marcarPublicados,
   motivoDeRechazo,
   nombreDeAnuncio,
+  numeroWhatsapp,
+  opcionesDeWhatsapp,
   plantillaDeAnuncio,
   TEXTOS_MAX,
+  textoDeAtribucion,
   textoDeLimite,
   validarPedido,
   validarTextos,
   volumenDePaginas,
+  whatsappPorOmision,
   type PlantillaCreativo,
 } from "../lib/marketing-publicador";
 
@@ -180,6 +186,68 @@ const plantilla = (ad: unknown): PlantillaCreativo => {
   if ("error" in r) throw new Error(r.error);
   return r.plantilla;
 };
+
+describe("el número de WhatsApp de un conjunto", () => {
+  it("acepta el número con o sin formato y rechaza lo que no es un número", () => {
+    expect(numeroWhatsapp("+504 3377-3645")).toBe("50433773645");
+    expect(numeroWhatsapp("51918201844")).toBe("51918201844");
+    expect(numeroWhatsapp(15557549381)).toBe("15557549381");
+    expect(numeroWhatsapp("1234567")).toBeNull();
+    expect(numeroWhatsapp("0504337736")).toBeNull();
+    expect(numeroWhatsapp("abc")).toBeNull();
+    expect(numeroWhatsapp(null)).toBeNull();
+  });
+
+  it("lo escribe como se lee en cada país, sin que se parta en dos renglones", () => {
+    // Espacio y guion que no parten la línea, vistos como los comunes.
+    const visto = (texto: string) => texto.replace(/\u00a0/g, " ").replace(/\u2011/g, "-");
+    expect(visto(formatoWhatsapp("51918201844"))).toBe("+51 918 201 844");
+    expect(visto(formatoWhatsapp("50433773645"))).toBe("+504 3377-3645");
+    expect(visto(formatoWhatsapp("15557549381"))).toBe("+1 555-754-9381");
+    expect(formatoWhatsapp("50433773645")).not.toMatch(/[ -]/);
+    expect(formatoWhatsapp("573001234567")).toBe("+573001234567");
+    expect(visto(etiquetaWhatsapp({ numero: "50433773645", nombre: "Mireva Satya" }))).toBe("Mireva Satya · +504 3377-3645");
+  });
+
+  it("ofrece los de la tienda y después los que ya usa la campaña, sin repetir", () => {
+    const lista = opcionesDeWhatsapp("mireva-hn", ["51918201844", null, "51912777754", "51912777754"]);
+    expect(lista.map((n) => [n.numero, n.nombre])).toEqual([
+      ["51918201844", "Mireva"],
+      ["50433773645", "Mireva Satya"],
+      ["51912777754", ""],
+    ]);
+    expect(opcionesDeWhatsapp("mireva-cr", ["50686381361"])).toEqual([{ numero: "50686381361", nombre: "" }]);
+  });
+
+  it("de entrada propone el principal de iComfly; si la tienda no tiene lista, el del conjunto copiado", () => {
+    expect(whatsappPorOmision("mireva-hn", "50433773645")).toBe("51918201844");
+    expect(whatsappPorOmision("mireva-cr", "50686381361")).toBe("50686381361");
+    expect(whatsappPorOmision("mireva-cr", null)).toBeNull();
+  });
+
+  it("dice la atribución en palabras", () => {
+    expect(textoDeAtribucion([{ event_type: "CLICK_THROUGH", window_days: 7 }])).toBe("7 días por clic");
+    expect(
+      textoDeAtribucion([
+        { event_type: "CLICK_THROUGH", window_days: 7 },
+        { event_type: "VIEW_THROUGH", window_days: 1 },
+      ]),
+    ).toBe("7 días por clic y 1 día por visualización");
+    expect(textoDeAtribucion([])).toBeNull();
+    expect(textoDeAtribucion(undefined)).toBeNull();
+  });
+
+  it("el pedido de un conjunto nuevo lleva el número limpio, si viene", () => {
+    const base = { cuenta: "977543905316404", plantillaAd: "333", archivos: [{ id: "1AbCdEfGhIjKlMnOpQrStUvWxYz012345", nombre: "A" }] };
+    const r = validarPedido({ ...base, destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "N", whatsapp: "+504 3377-3645" } });
+    expect("pedido" in r && r.pedido.destino).toEqual({ tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "N", whatsapp: "50433773645" });
+    const sin = validarPedido({ ...base, destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "N" } });
+    expect("pedido" in sin && sin.pedido.destino).not.toHaveProperty("whatsapp");
+    expect(validarPedido({ ...base, destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "N", whatsapp: "12" } })).toEqual({
+      error: "El número de WhatsApp no es válido.",
+    });
+  });
+});
 
 describe("el anuncio plantilla", () => {
   it("lee página, Instagram, botón, destino y todas las opciones de texto", () => {

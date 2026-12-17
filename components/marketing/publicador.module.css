@@ -220,6 +220,11 @@ textarea.campo {
   font-weight: 600;
   color: var(--mk-muted);
 }
+/* El número de WhatsApp en su propia fila: en una columna estrecha se cortaban los dígitos. */
+.etiquetaNumero {
+  grid-column: 1 / -1;
+  max-width: 460px;
+}
 /* Lista que se puede escribir para buscar (campañas, conjuntos). */
 .buscador {
   position: relative;
