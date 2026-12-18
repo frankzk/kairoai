@@ -71,6 +71,7 @@ import {
   leerDestino,
   leerPlantilla,
   permisoDeEscritura,
+  tokensIncompletos,
   PublicadorError,
   volumenDeAnuncios,
   type EstadoEnMeta,
@@ -176,12 +177,29 @@ export async function GET(req: NextRequest) {
   try {
     if (ver === "estado") {
       const drive = driveConfigurado();
-      let meta: { listo: boolean; motivo: string | null; permiso: string; cuentas: Awaited<ReturnType<typeof cuentasDelPublicador>> };
+      let meta: {
+        listo: boolean;
+        motivo: string | null;
+        permiso: string;
+        /** Variables (nunca valores) de los tokens sin permiso para crear anuncios. */
+        sinPermiso: string[];
+        /** Variables que le faltan a un segundo token a medias. */
+        incompleto: string[];
+        cuentas: Awaited<ReturnType<typeof cuentasDelPublicador>>;
+      };
+      const incompleto = tokensIncompletos(deps);
       try {
-        const [cuentas, permiso] = await Promise.all([cuentasDelPublicador(deps), permisoDeEscritura(deps)]);
-        meta = { listo: true, motivo: null, permiso, cuentas };
+        const [cuentas, escritura] = await Promise.all([cuentasDelPublicador(deps), permisoDeEscritura(deps)]);
+        meta = { listo: true, motivo: null, permiso: escritura.permiso, sinPermiso: escritura.sinPermiso, incompleto, cuentas };
       } catch (error) {
-        meta = { listo: false, motivo: error instanceof PublicadorError ? error.texto : "No se pudo consultar Meta.", permiso: "desconocido", cuentas: [] };
+        meta = {
+          listo: false,
+          motivo: error instanceof PublicadorError ? error.texto : "No se pudo consultar Meta.",
+          permiso: "desconocido",
+          sinPermiso: [],
+          incompleto,
+          cuentas: [],
+        };
       }
       return reply({
         drive,
@@ -312,7 +330,7 @@ export async function POST(req: NextRequest) {
                 `Meta no aceptó la atribución del conjunto copiado${creado.atribucionOrigen ? ` (${creado.atribucionOrigen})` : ""} en este conjunto de WhatsApp: ` +
                 `quedó con la que Meta pone por omisión${creado.atribucion ? ` (${creado.atribucion})` : ""}. Revísala en Ads Manager antes de activarlo.`;
           } else {
-            const copia = await copiarConjunto({ origen, campana: destino.id, nombre: pedido.destino.nombre }, deps);
+            const copia = await copiarConjunto({ cuenta: pedido.cuenta, origen, campana: destino.id, nombre: pedido.destino.nombre }, deps);
             adsetId = copia.id;
             if (copia.renombrado) adsetNombre = pedido.destino.nombre;
             else aviso = `El conjunto nuevo se creó, pero Meta no dejó ponerle el nombre: quedó como «${adsetNombre}», igual que el original. Renómbralo en Ads Manager.`;

@@ -27,9 +27,9 @@
 import { descargarTramo, DriveError, leerCreativo, miniaturaDe, textoDeFalloDrive, type DriveDeps } from "./drive-server";
 import {
   metaAuthHeaders,
-  metaConfigAccountIds,
   metaConfigFor,
   metaPendingMessage,
+  metaTokenGroups,
   metaVersionValid,
 } from "./marketing-meta-config";
 import {
@@ -90,8 +90,9 @@ interface Graph {
   token: string;
   headers: Record<string, string>;
   fetcher: typeof fetch;
+  /** Las cuentas de este token (su portafolio comercial). */
   ids: string[];
-  /** Nombre (nunca valor) de la variable con el token de esta tienda: META_HN_ACCESS_TOKEN. */
+  /** Nombre (nunca valor) de la variable con el token: META_HN_ACCESS_TOKEN, META_CR_2_ACCESS_TOKEN. */
   variable: string;
   uso?: Map<string, CupoCuenta>;
 }
@@ -111,16 +112,45 @@ export class PublicadorError extends Error {
   }
 }
 
-function graphOf(deps: PublicadorDeps): Graph {
+/**
+ * Un Graph por cada token de la tienda. Mireva Costa Rica tiene cuentas en dos
+ * portafolios comerciales (18/12/2026): el token de un usuario del sistema
+ * solo ve las de su portafolio, así que cada cuenta va con el suyo.
+ */
+function graphsOf(deps: PublicadorDeps): Graph[] {
   const config = metaConfigFor(deps.store, deps.env ?? process.env);
   if (!config.configured || !metaVersionValid(config)) throw new PublicadorError("config", metaPendingMessage(config), 409);
-  let ids: string[];
+  let grupos: ReturnType<typeof metaTokenGroups>;
   try {
-    ids = metaConfigAccountIds(config);
+    grupos = metaTokenGroups(config);
   } catch {
-    throw new PublicadorError("config", metaPendingMessage(config), 409);
+    const listas = config.grupos.slice(1).map((g) => g.variable.replace(/_ACCESS_TOKEN$/, "_AD_ACCOUNT_IDS"));
+    throw new PublicadorError(
+      "config",
+      listas.length
+        ? `${metaPendingMessage(config)} Revisa también ${listas.join(", ")}: ids numéricos separados por comas, hasta 10.`
+        : metaPendingMessage(config),
+      409,
+    );
   }
-  return { version: config.version, token: config.token, headers: metaAuthHeaders(config), fetcher: deps.fetcher ?? fetch, ids, variable: `${config.prefix}_ACCESS_TOKEN`, uso: deps.uso };
+  const fetcher = deps.fetcher ?? fetch;
+  return grupos
+    .filter((g) => g.ids.length)
+    .map((g) => ({ version: config.version, token: g.token, headers: metaAuthHeaders(g), fetcher, ids: g.ids, variable: g.variable, uso: deps.uso }));
+}
+
+/** El Graph con el token del portafolio de la cuenta (sin cuenta: el primero). */
+function graphOf(deps: PublicadorDeps, cuenta?: string | null): Graph {
+  const graphs = graphsOf(deps);
+  if (!cuenta) return graphs[0];
+  const graph = graphs.find((g) => g.ids.includes(cuenta));
+  if (!graph) throw new PublicadorError("datos", "Esa cuenta publicitaria no es de esta tienda.", 400);
+  return graph;
+}
+
+/** Variables de un segundo token a medias (nombres, nunca valores). */
+export function tokensIncompletos(deps: Pick<PublicadorDeps, "store" | "env">): string[] {
+  return metaConfigFor(deps.store, deps.env ?? process.env).gruposIncompletos;
 }
 
 const raiz = (graph: Graph) => `https://graph.facebook.com/${graph.version}`;
@@ -264,9 +294,8 @@ export interface CuentaPublicador {
 
 /** Las cuentas de la tienda y si están activas (una caída no tumba a las demás). */
 export async function cuentasDelPublicador(deps: PublicadorDeps): Promise<CuentaPublicador[]> {
-  const graph = graphOf(deps);
   return Promise.all(
-    graph.ids.map(async (id) => {
+    graphsOf(deps).flatMap((graph) => graph.ids.map((id) => ({ graph, id }))).map(async ({ graph, id }) => {
       try {
         const url = new URL(`${raiz(graph)}/act_${id}`);
         url.searchParams.set("fields", "id,name,account_status,currency");
@@ -279,17 +308,33 @@ export async function cuentasDelPublicador(deps: PublicadorDeps): Promise<Cuenta
   );
 }
 
-/** ¿El token puede crear anuncios? "desconocido" si Meta no lo dice (no bloquea). */
-export async function permisoDeEscritura(deps: PublicadorDeps): Promise<"si" | "no" | "desconocido"> {
-  const graph = graphOf(deps);
-  try {
-    const cuerpo = await leer(graph, "permisos", new URL(`${raiz(graph)}/me/permissions`));
-    const filas = arr(cuerpo.data).map(obj);
-    if (!filas.length) return "desconocido";
-    return filas.some((f) => str(f.permission) === "ads_management" && str(f.status) === "granted") ? "si" : "no";
-  } catch {
-    return "desconocido";
-  }
+export interface PermisoDeEscritura {
+  /** "si" si todos los tokens pueden; "no" si alguno no; "desconocido" si Meta no lo dice. */
+  permiso: "si" | "no" | "desconocido";
+  /** Variables (nunca valores) de los tokens sin `ads_management`. */
+  sinPermiso: string[];
+}
+
+/** ¿Cada token puede crear anuncios? "desconocido" si Meta no lo dice (no bloquea). */
+export async function permisoDeEscritura(deps: PublicadorDeps): Promise<PermisoDeEscritura> {
+  const porToken = await Promise.all(
+    graphsOf(deps).map(async (graph): Promise<"si" | "no" | "desconocido"> => {
+      try {
+        const cuerpo = await leer(graph, "permisos", new URL(`${raiz(graph)}/me/permissions`));
+        const filas = arr(cuerpo.data).map(obj);
+        if (!filas.length) return "desconocido";
+        return filas.some((f) => str(f.permission) === "ads_management" && str(f.status) === "granted") ? "si" : "no";
+      } catch {
+        return "desconocido";
+      }
+    }),
+  );
+  const graphs = graphsOf(deps);
+  const sinPermiso = graphs.filter((_, i) => porToken[i] === "no").map((g) => g.variable);
+  return {
+    permiso: sinPermiso.length ? "no" : porToken.every((p) => p === "si") ? "si" : "desconocido",
+    sinPermiso,
+  };
 }
 
 export interface CampanaDestino {
@@ -304,7 +349,7 @@ export interface CampanaDestino {
 
 /** Campañas activas o en pausa de la cuenta, las CBO primero. */
 export async function campanasDestino(cuenta: string, deps: PublicadorDeps): Promise<CampanaDestino[]> {
-  const graph = graphOf(deps);
+  const graph = graphOf(deps, cuenta);
   const url = new URL(`${cuentaDe(graph, cuenta)}/campaigns`);
   url.searchParams.set("fields", "id,name,effective_status,objective,daily_budget,lifetime_budget,bid_strategy");
   url.searchParams.set("effective_status", JSON.stringify(["ACTIVE", "PAUSED"]));
@@ -358,7 +403,7 @@ async function conjuntosPor(graph: Graph, cuenta: string, campo: "campaign.id" |
 
 /** Los conjuntos de una campaña (sin los borrados ni archivados). */
 export async function conjuntosDestino(cuenta: string, campana: string, deps: PublicadorDeps): Promise<ConjuntoDestino[]> {
-  const graph = graphOf(deps);
+  const graph = graphOf(deps, cuenta);
   return (await conjuntosPor(graph, cuenta, "campaign.id", [campana])).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
 }
 
@@ -548,7 +593,7 @@ async function anunciosComoPlantilla(
   id: string,
   deps: PublicadorDeps,
 ): Promise<AnuncioPlantilla[]> {
-  const graph = graphOf(deps);
+  const graph = graphOf(deps, cuenta);
   const [filas, delToken] = await Promise.all([anunciosPor(graph, cuenta, campo, [id]), paginasDelToken(graph)]);
   const anuncios = filas
     .filter((f) => ID.test(str(f.id)))
@@ -579,7 +624,7 @@ async function anunciosComoPlantilla(
 
 /** La plantilla de UN anuncio, releída en el servidor. */
 export async function leerPlantilla(cuenta: string, anuncio: string, deps: PublicadorDeps): Promise<PlantillaCreativo> {
-  const graph = graphOf(deps);
+  const graph = graphOf(deps, cuenta);
   const fila = (await anunciosPor(graph, cuenta, "id", [anuncio])).find((f) => str(f.id) === anuncio);
   if (!fila) throw new PublicadorError("datos", "El anuncio plantilla ya no existe en esa cuenta.", 409);
   const leida = plantillaDeAnuncio(fila);
@@ -596,7 +641,7 @@ export interface DestinoLeido {
 
 /** El conjunto de destino con su campaña y cuántos anuncios tiene. */
 export async function leerDestino(cuenta: string, conjunto: string, deps: PublicadorDeps): Promise<DestinoLeido> {
-  const graph = graphOf(deps);
+  const graph = graphOf(deps, cuenta);
   const encontrado = (await conjuntosPor(graph, cuenta, "id", [conjunto])).find((c) => c.id === conjunto);
   if (!encontrado) throw new PublicadorError("datos", "El conjunto de anuncios ya no existe en esa cuenta.", 409);
   const campana = (await campanasDestino(cuenta, deps)).find((c) => c.id === encontrado.campaignId);
@@ -628,7 +673,7 @@ export async function estadosEnMeta(cuenta: string, anuncios: string[], deps: Pu
   const salida = new Map<string, EstadoEnMeta>();
   const ids = Array.from(new Set(anuncios.filter((id) => ID.test(id))));
   if (!ids.length) return salida;
-  const graph = graphOf(deps);
+  const graph = graphOf(deps, cuenta);
   const leerCon = (campos: string) => {
     const url = new URL(`${cuentaDe(graph, cuenta)}/ads`);
     url.searchParams.set("fields", campos);
@@ -661,7 +706,7 @@ export async function estadosEnMeta(cuenta: string, anuncios: string[], deps: Pu
  * que Meta da por omisión.
  */
 export async function volumenDeAnuncios(cuenta: string, deps: PublicadorDeps): Promise<VolumenPagina[]> {
-  const graph = graphOf(deps);
+  const graph = graphOf(deps, cuenta);
   const leerCon = (campos: string | null) => {
     const url = new URL(`${cuentaDe(graph, cuenta)}/ads_volume`);
     url.searchParams.set("show_breakdown_by_actor", "true");
@@ -685,10 +730,10 @@ export async function volumenDeAnuncios(cuenta: string, deps: PublicadorDeps): P
  * original, y usa el presupuesto de la campaña. Queda EN PAUSA y sin anuncios.
  */
 export async function copiarConjunto(
-  entrada: { origen: string; campana: string; nombre: string },
+  entrada: { cuenta: string; origen: string; campana: string; nombre: string },
   deps: PublicadorDeps,
 ): Promise<{ id: string; renombrado: boolean }> {
-  const graph = graphOf(deps);
+  const graph = graphOf(deps, entrada.cuenta);
   const copia = await escribir(graph, "copiar conjunto", `${raiz(graph)}/${entrada.origen}/copies`, {
     campaign_id: entrada.campana,
     deep_copy: "false",
@@ -744,7 +789,7 @@ export async function crearConjuntoWhatsapp(
   entrada: { cuenta: string; origen: string; campana: string; nombre: string; numero: string | null },
   deps: PublicadorDeps,
 ): Promise<ConjuntoWhatsappCreado> {
-  const graph = graphOf(deps);
+  const graph = graphOf(deps, entrada.cuenta);
   const url = new URL(`${raiz(graph)}/${entrada.origen}`);
   url.searchParams.set("fields", CAMPOS_COPIA_WHATSAPP);
   const o = await leer(graph, "leer conjunto original", url);
@@ -955,7 +1000,7 @@ export async function avanzarPublicacion(
   const ahora = deps.now ?? Date.now;
   const limite = ahora() + PRESUPUESTO_MS;
   try {
-    const graph = graphOf(deps);
+    const graph = graphOf(deps, pub.account_id);
     let videoId = pub.video_id;
     let imageHash = pub.image_hash;
     let creativeId = pub.creative_id;
@@ -1110,7 +1155,7 @@ export async function activarPublicacion(
   encendidos: Set<string> = new Set(),
 ): Promise<{ ok: true } | { ok: false; texto: string; esperaSeg?: number }> {
   try {
-    const graph = graphOf(deps);
+    const graph = graphOf(deps, pub.account_id);
     cuentaDe(graph, pub.account_id);
     if (!pub.ad_id) return { ok: false, texto: "Este anuncio todavía no se creó en Meta." };
     if (pub.adset_nuevo && !encendidos.has(pub.adset_id)) {

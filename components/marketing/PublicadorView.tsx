@@ -46,7 +46,16 @@ interface Cuenta {
 }
 interface Estado {
   drive: { listo: boolean; correo: string | null; motivo: string | null };
-  meta: { listo: boolean; motivo: string | null; permiso: string; cuentas: Cuenta[] };
+  meta: {
+    listo: boolean;
+    motivo: string | null;
+    permiso: string;
+    /** Variables de los tokens sin permiso para crear anuncios (nombres, nunca valores). */
+    sinPermiso?: string[];
+    /** Variables que le faltan a un segundo token a medias. */
+    incompleto?: string[];
+    cuentas: Cuenta[];
+  };
   tabla: boolean;
   limites: { lote: number; porConjunto: number };
 }
@@ -1166,7 +1175,18 @@ export function PublicadorView() {
           {!estado.tabla && <li>Pendiente: aplicar la migración del Publicador (tabla marketing_publicaciones).</li>}
         </ul>
       )}
-      {estado.meta.listo && estado.meta.permiso === "no" && <p className={s.aviso}>El token de Meta de esta tienda no tiene permiso para crear anuncios (ads_management).</p>}
+      {estado.meta.listo && estado.meta.permiso === "no" && (
+        <p className={s.aviso}>
+          {estado.meta.sinPermiso?.length
+            ? `El token de Meta ${estado.meta.sinPermiso.join(" y ")} no tiene permiso para crear anuncios (ads_management): sus cuentas no podrán publicar.`
+            : "El token de Meta de esta tienda no tiene permiso para crear anuncios (ads_management)."}
+        </p>
+      )}
+      {Boolean(estado.meta.incompleto?.length) && (
+        <p className={s.aviso}>
+          El segundo token de Meta está a medias: falta {estado.meta.incompleto?.join(", ")} en Vercel. Hasta completarlo, Kairo no usa las cuentas de ese portafolio.
+        </p>
+      )}
 
       {/* 1. Carpeta */}
       <section className={s.paso}>

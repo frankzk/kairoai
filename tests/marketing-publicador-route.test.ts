@@ -140,6 +140,15 @@ describe("quién entra al Publicador", () => {
     expect(mocks.db.insertarLote).not.toHaveBeenCalled();
   });
 
+  it("el estado dice qué token de Meta no puede crear anuncios, por su nombre y sin su valor", async () => {
+    mocks.drive.driveConfigurado.mockReturnValue({ listo: true, motivo: null });
+    mocks.meta.permisoDeEscritura.mockResolvedValue({ permiso: "no", sinPermiso: ["META_CR_2_ACCESS_TOKEN"] });
+    const res = await GET(get());
+    expect(res.status).toBe(200);
+    const cuerpo = await res.json();
+    expect(cuerpo.meta).toMatchObject({ listo: true, permiso: "no", sinPermiso: ["META_CR_2_ACCESS_TOKEN"], incompleto: [] });
+  });
+
   it("no acepta un cuerpo que nombra otra tienda", async () => {
     const res = await POST(post({ ...lote(), store: "mireva-hn" }));
     expect(res.status).toBe(400);
@@ -208,7 +217,7 @@ describe("armar un lote", () => {
   it("un conjunto nuevo se copia dentro de la CBO y los anuncios van a esa copia", async () => {
     const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "Creativos 1512" } })));
     expect(res.status).toBe(200);
-    expect(mocks.meta.copiarConjunto).toHaveBeenCalledWith({ origen: "222", campana: "111", nombre: "Creativos 1512" }, expect.objectContaining({ store: "mireva-cr" }));
+    expect(mocks.meta.copiarConjunto).toHaveBeenCalledWith({ cuenta: "977543905316404", origen: "222", campana: "111", nombre: "Creativos 1512" }, expect.objectContaining({ store: "mireva-cr" }));
     expect(mocks.db.insertarLote.mock.calls[0][0][0]).toMatchObject({ adset_id: "2220002", adset_name: "Creativos 1512", adset_nuevo: true, adset_origen: "222" });
   });
 

@@ -47,7 +47,7 @@ Los conectores de lectura están implementados en `lib/marketing-sources.ts` y s
 
 | Fuente | Variables del servidor |
 | --- | --- |
-| Meta | `META_CR_AD_ACCOUNT_IDS` (IDs separados por comas), `META_CR_ACCESS_TOKEN`, `META_CR_GRAPH_VERSION` (versión Graph explícita). `META_CR_APP_ID` conserva el ID de la app para su configuración. Se admite `META_CR_AD_ACCOUNT_ID` como respaldo para una sola cuenta. |
+| Meta | `META_CR_AD_ACCOUNT_IDS` (IDs separados por comas), `META_CR_ACCESS_TOKEN`, `META_CR_GRAPH_VERSION` (versión Graph explícita). `META_CR_APP_ID` conserva el ID de la app para su configuración. Se admite `META_CR_AD_ACCOUNT_ID` como respaldo para una sola cuenta. Segundo portafolio comercial (solo el Publicador, 18/12/2026): `META_CR_2_ACCESS_TOKEN` y `META_CR_2_AD_ACCOUNT_IDS`; cada cuenta usa el token de su portafolio. |
 | TikTok | `TIKTOK_CR_ADVERTISER_ID`, `TIKTOK_CR_ACCESS_TOKEN`. Se usa la API v1.3 documentada por el SDK oficial. |
 | ShipHero | Conexión desde Marketing › Fuentes con el usuario de ShipHero (o un refresh token de desarrollador). Requiere `SHIPHERO_TOKEN_KEY` (32 bytes, cifra el acceso guardado). Respaldo: la configuración estática `SHIPHERO_CR_ACCESS_TOKEN`, `SHIPHERO_CR_ACCOUNT_ID`, `SHIPHERO_CR_WAREHOUSE_ID` sigue funcionando cuando no hay conexión guardada. Cuenta y almacén se verifican en cada fila. |
 
