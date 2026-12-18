@@ -22,6 +22,9 @@ import {
   avanzarPublicacion,
   CADA_30_SEGUNDOS,
   campanasDestino,
+  cuentasDelPublicador,
+  permisoDeEscritura,
+  tokensIncompletos,
   conjuntosDestino,
   copiarConjunto,
   crearConjuntoWhatsapp,
@@ -618,7 +621,7 @@ describe("conjunto nuevo, destino y activación", () => {
       [/^POST \/222\/copies$/, () => ({ json: { copied_adset_id: "2220002" } })],
       [/^POST \/2220002$/, () => ({ json: { success: true } })],
     ]);
-    const copia = await copiarConjunto({ origen: "222", campana: "111", nombre: "Creativos 1512" }, { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+    const copia = await copiarConjunto({ cuenta: CUENTA, origen: "222", campana: "111", nombre: "Creativos 1512" }, { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
     expect(copia).toEqual({ id: "2220002", renombrado: true });
     expect(g.llamadas[0].params).toEqual({ campaign_id: "111", deep_copy: "false", status_option: "PAUSED", rename_options: '{"rename_strategy":"NO_RENAME"}' });
     expect(g.llamadas[1].params).toEqual({ name: "Creativos 1512" });
@@ -630,7 +633,7 @@ describe("conjunto nuevo, destino y activación", () => {
       [/^POST \/2220002$/, () => ({ status: 500, json: { error: { code: 2, is_transient: true } } })],
     ]);
     const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    expect(await copiarConjunto({ origen: "222", campana: "111", nombre: "x" }, { store: "mireva-cr", env: ENV, fetcher: g.fetcher })).toEqual({ id: "2220002", renombrado: false });
+    expect(await copiarConjunto({ cuenta: CUENTA, origen: "222", campana: "111", nombre: "x" }, { store: "mireva-cr", env: ENV, fetcher: g.fetcher })).toEqual({ id: "2220002", renombrado: false });
     aviso.mockRestore();
   });
 
@@ -1090,5 +1093,85 @@ describe("la página y el Instagram de la plantilla", () => {
     expect(anuncios.find((a) => a.id === "335")).toMatchObject({ plantilla: null, identidad: null });
     expect(JSON.stringify(aviso.mock.calls)).not.toContain(TOKEN);
     aviso.mockRestore();
+  });
+});
+
+// Mireva Costa Rica tiene cuentas en dos portafolios comerciales (18/12/2026):
+// el token de un usuario del sistema solo ve las de su portafolio, así que
+// cada cuenta tiene que ir con el suyo y nunca con el del otro.
+describe("dos portafolios: un token por portafolio", () => {
+  const TOKEN_2 = "EAAB-token-del-segundo-portafolio";
+  const CUENTA_2 = "3056999617988381";
+  const ENV_2 = { ...ENV, META_CR_2_ACCESS_TOKEN: TOKEN_2, META_CR_2_AD_ACCOUNT_IDS: `act_${CUENTA_2}` };
+  const tokenDe = (l: Llamada) => l.cabeceras.Authorization;
+
+  it("cada cuenta va con el token de su portafolio", async () => {
+    const g = graph([[/^GET \/act_\d+\/campaigns$/, () => ({ json: { data: [] } })]]);
+    const deps = { store: "mireva-cr", env: ENV_2, fetcher: g.fetcher };
+    await campanasDestino(CUENTA, deps);
+    await campanasDestino(CUENTA_2, deps);
+    expect(g.llamadas.map((l) => [l.ruta, tokenDe(l)])).toEqual([
+      [`GET /act_${CUENTA}/campaigns`, `Bearer ${TOKEN}`],
+      [`GET /act_${CUENTA_2}/campaigns`, `Bearer ${TOKEN_2}`],
+    ]);
+  });
+
+  it("lista las cuentas de los dos portafolios, cada una leída con su token", async () => {
+    const g = graph([[/^GET \/act_\d+$/, (l) => ({ json: { name: l.ruta.endsWith(CUENTA_2) ? "Naturchain CR1" : "CR4", account_status: 1, currency: "USD" } })]]);
+    const cuentas = await cuentasDelPublicador({ store: "mireva-cr", env: ENV_2, fetcher: g.fetcher });
+    expect(cuentas.map((c) => [c.id, c.nombre, c.activa])).toEqual([
+      [CUENTA, "CR4", true],
+      [CUENTA_2, "Naturchain CR1", true],
+    ]);
+    expect(g.llamadas.map(tokenDe)).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN_2}`]);
+  });
+
+  it("activar y publicar usan el token de la cuenta del anuncio", async () => {
+    const g = graph([[/^POST \/\d+$/, () => ({ json: { success: true } })]]);
+    await activarPublicacion(pub({ estado: "creado", account_id: CUENTA_2, ad_id: "7770001" }), { store: "mireva-cr", env: ENV_2, fetcher: g.fetcher });
+    expect(g.llamadas.map((l) => [l.ruta, tokenDe(l)])).toEqual([["POST /7770001", `Bearer ${TOKEN_2}`]]);
+  });
+
+  it("dice qué token no tiene permiso para crear anuncios, por su nombre", async () => {
+    const g = graph([
+      [
+        /^GET \/me\/permissions$/,
+        (l) => ({ json: { data: [{ permission: "ads_management", status: tokenDe(l) === `Bearer ${TOKEN_2}` ? "declined" : "granted" }] } }),
+      ],
+    ]);
+    const r = await permisoDeEscritura({ store: "mireva-cr", env: ENV_2, fetcher: g.fetcher });
+    expect(r).toEqual({ permiso: "no", sinPermiso: ["META_CR_2_ACCESS_TOKEN"] });
+    expect(JSON.stringify(r)).not.toContain(TOKEN_2);
+  });
+
+  it("con un solo token sigue como siempre", async () => {
+    const g = graph([[/^GET \/me\/permissions$/, () => ({ json: { data: [{ permission: "ads_management", status: "granted" }] } })]]);
+    expect(await permisoDeEscritura({ store: "mireva-cr", env: ENV, fetcher: g.fetcher })).toEqual({ permiso: "si", sinPermiso: [] });
+    await expect(campanasDestino(CUENTA_2, { store: "mireva-cr", env: ENV, fetcher: g.fetcher })).rejects.toMatchObject({ texto: expect.stringContaining("no es de esta tienda") });
+  });
+
+  it("un segundo token a medias no se usa y se dice qué falta", async () => {
+    const env = { ...ENV, META_CR_2_ACCESS_TOKEN: TOKEN_2 };
+    expect(tokensIncompletos({ store: "mireva-cr", env })).toEqual(["META_CR_2_AD_ACCOUNT_IDS"]);
+    expect(tokensIncompletos({ store: "mireva-cr", env: { ...ENV, META_CR_2_AD_ACCOUNT_IDS: CUENTA_2 } })).toEqual(["META_CR_2_ACCESS_TOKEN"]);
+    expect(tokensIncompletos({ store: "mireva-cr", env: ENV })).toEqual([]);
+    const g = graph([]);
+    await expect(campanasDestino(CUENTA_2, { store: "mireva-cr", env, fetcher: g.fetcher })).rejects.toBeInstanceOf(PublicadorError);
+    expect(g.llamadas).toHaveLength(0);
+  });
+
+  it("una cuenta repetida en los dos juegos se queda con el primero", async () => {
+    const g = graph([[/^GET \/act_\d+\/campaigns$/, () => ({ json: { data: [] } })]]);
+    const env = { ...ENV_2, META_CR_2_AD_ACCOUNT_IDS: `${CUENTA},${CUENTA_2}` };
+    await campanasDestino(CUENTA, { store: "mireva-cr", env, fetcher: g.fetcher });
+    expect(tokenDe(g.llamadas[0])).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("Honduras no lee el segundo token de Costa Rica", async () => {
+    const env = { ...ENV_2, META_HN_ACCESS_TOKEN: "EAAB-hn", META_HN_AD_ACCOUNT_IDS: "111222333", META_HN_GRAPH_VERSION: "v27.0" };
+    const g = graph([[/^GET \/act_\d+\/campaigns$/, () => ({ json: { data: [] } })]]);
+    await expect(campanasDestino(CUENTA_2, { store: "mireva-hn", env, fetcher: g.fetcher })).rejects.toBeInstanceOf(PublicadorError);
+    expect(tokensIncompletos({ store: "mireva-hn", env })).toEqual([]);
+    expect(g.llamadas).toHaveLength(0);
   });
 });

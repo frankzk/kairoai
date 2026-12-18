@@ -12,7 +12,15 @@
 // Una tienda nunca lee las variables de otra: sin las suyas queda "pendiente
 // de configurar".
 //
-// Pruebas: tests/marketing-meta-config.test.ts.
+// Segundo portafolio (18/12/2026): un token de un usuario del sistema solo ve
+// las cuentas de su portafolio comercial. Una tienda con cuentas en dos
+// portafolios (Mireva Costa Rica) agrega un segundo juego:
+//   META_CR_2_ACCESS_TOKEN, META_CR_2_AD_ACCOUNT_IDS
+// Cada cuenta usa el token de su juego (`grupos`). El juego 2 solo cuenta con
+// las dos variables; con una sola queda en `gruposIncompletos` y no se usa.
+// Por ahora solo el Publicador lo usa: los reportes siguen con el juego 1.
+//
+// Pruebas: tests/marketing-publicador-server.test.ts («dos portafolios»).
 import { getFinanceStore, type FinanceStoreCode } from "./store-config";
 import { isMarketingStore } from "./marketing-stores";
 
@@ -32,6 +40,21 @@ export interface MetaStoreConfig {
   /** Lista tal como viene de la variable; se valida con metaConfigAccountIds. */
   accountList: string;
   appId: string;
+  /**
+   * Los juegos de token y cuentas: el 1.º es el de siempre (token y lista de
+   * arriba); el 2.º, si está completo, el del segundo portafolio. Solo servidor.
+   */
+  grupos: MetaTokenGroup[];
+  /** Nombres (nunca valores) de las variables que le faltan a un juego a medias. */
+  gruposIncompletos: string[];
+}
+
+export interface MetaTokenGroup {
+  /** Solo servidor. Nunca se devuelve ni se registra. */
+  token: string;
+  accountList: string;
+  /** Nombre (nunca valor) de la variable con el token: META_CR_ACCESS_TOKEN. */
+  variable: string;
 }
 
 const read = (env: Env, key: string) => env[key]?.trim() ?? "";
@@ -52,6 +75,12 @@ export function metaConfigFor(
     !token && `${prefix}_ACCESS_TOKEN`,
     !accountList.trim() && `${prefix}_AD_ACCOUNT_IDS`,
   ].filter((key): key is string => Boolean(key));
+  const token2 = read(env, `${prefix}_2_ACCESS_TOKEN`);
+  const accountList2 = read(env, `${prefix}_2_AD_ACCOUNT_IDS`);
+  const grupos: MetaTokenGroup[] = [{ token, accountList, variable: `${prefix}_ACCESS_TOKEN` }];
+  if (token2 && accountList2) grupos.push({ token: token2, accountList: accountList2, variable: `${prefix}_2_ACCESS_TOKEN` });
+  const gruposIncompletos =
+    token2 && !accountList2 ? [`${prefix}_2_AD_ACCOUNT_IDS`] : !token2 && accountList2 ? [`${prefix}_2_ACCESS_TOKEN`] : [];
   return {
     store: code,
     prefix,
@@ -61,6 +90,8 @@ export function metaConfigFor(
     token,
     accountList,
     appId: read(env, `${prefix}_APP_ID`),
+    grupos,
+    gruposIncompletos,
   };
 }
 
@@ -79,6 +110,19 @@ export function metaConfigAccountIds(config: Pick<MetaStoreConfig, "accountList"
   if (!ids.length || ids.length > 10 || ids.some((id) => !/^\d+$/.test(id)))
     throw new Error("Invalid Meta account list");
   return ids;
+}
+
+/**
+ * Cada juego con sus cuentas ya validadas. Una cuenta que está en los dos
+ * juegos se queda en el primero. Lanza si la lista de algún juego no es válida.
+ */
+export function metaTokenGroups(config: Pick<MetaStoreConfig, "grupos">): { token: string; variable: string; ids: string[] }[] {
+  const vistas = new Set<string>();
+  return config.grupos.map((grupo) => {
+    const ids = metaConfigAccountIds(grupo).filter((id) => !vistas.has(id));
+    ids.forEach((id) => vistas.add(id));
+    return { token: grupo.token, variable: grupo.variable, ids };
+  });
 }
 
 /** Cabecera de Meta de la tienda. El token va aquí, nunca en la URL. */
