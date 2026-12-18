@@ -18,6 +18,8 @@ import { localDateKey } from "@/lib/leads-metrics";
 import { anulacionExcluida } from "@/lib/anulacion-motivos";
 
 export interface AtribucionPedido {
+  /** El pedido en iComfly: para abrir la lista detrás de cada número. */
+  icomfly_order_id?: string | null;
   guide_final_at: string | null;
   confirmed_at: string | null;
   /** Quien genero la guia (raw_attribution.genero_guia.name). */
@@ -98,8 +100,8 @@ export function resumenDespacho(filas: AtribucionPedido[], desdeIso: string, has
   const hasta = new Date(hastaIso).getTime();
   const personas = new Map<string, PersonaDespacho>();
   const persona = (crudo: string | null): PersonaDespacho => {
-    const nombre = String(crudo ?? "").trim().replace(/\s+/g, " ") || SIN_NOMBRE;
-    const clave = nombre.toLowerCase();
+    const nombre = nombreDePersona(crudo);
+    const clave = claveDePersona(crudo);
     let p = personas.get(clave);
     if (!p) {
       p = {
@@ -130,7 +132,7 @@ export function resumenDespacho(filas: AtribucionPedido[], desdeIso: string, has
     if (enRango(fila.guide_final_at, desde, hasta)) {
       const p = persona(fila.guia_por);
       p.despachados += 1;
-      if (String(fila.estado_actual ?? "").trim().toLowerCase() === "entregado") {
+      if (esEntregado(fila.estado_actual)) {
         p.entregados += 1;
         entregados += 1;
       } else if (esNoEntregadoCerrado(fila.estado_actual)) {
@@ -207,4 +209,80 @@ export function esNoEntregadoCerrado(estado: string | null | undefined): boolean
 
 export function tasaEntregaCerrados(entregados: number, noEntregados: number): string {
   return tasaEntregaDespacho(entregados, entregados + noEntregados);
+}
+
+/** El nombre como se muestra en la tabla. */
+export function nombreDePersona(crudo: string | null | undefined): string {
+  return String(crudo ?? "").trim().replace(/\s+/g, " ") || SIN_NOMBRE;
+}
+
+/** Una persona de la tabla: el mismo nombre sin importar mayúsculas ni espacios. */
+export function claveDePersona(crudo: string | null | undefined): string {
+  return nombreDePersona(crudo).toLowerCase();
+}
+
+function esEntregado(estado: string | null | undefined): boolean {
+  return String(estado ?? "").trim().toLowerCase() === "entregado";
+}
+
+/** Las columnas de Productividad de despacho que se pueden abrir (18/12/2026). */
+export const CELDAS_DESPACHO = ["despachados", "entregados", "no_entregados", "confirmados", "anulados", "excluidos", "upsells"] as const;
+export type CeldaDespacho = (typeof CELDAS_DESPACHO)[number];
+
+export function esCeldaDespacho(valor: unknown): valor is CeldaDespacho {
+  return typeof valor === "string" && (CELDAS_DESPACHO as readonly string[]).includes(valor);
+}
+
+/**
+ * Los pedidos detrás de un número de la tabla: la MISMA regla que
+ * `resumenDespacho`, para que la lista tenga tantos pedidos como el número.
+ * Cada uno con la fecha que lo puso en esa columna (guía, confirmación o
+ * anulación). Los upsells van aparte (`upsellsDeLaPersona`).
+ */
+export function pedidosDeLaCelda(
+  filas: AtribucionPedido[],
+  desdeIso: string,
+  hastaIso: string,
+  persona: string,
+  celda: Exclude<CeldaDespacho, "upsells">
+): Array<{ icomfly_order_id: string; fecha: string | null; fila: AtribucionPedido }> {
+  const desde = new Date(desdeIso).getTime();
+  const hasta = new Date(hastaIso).getTime();
+  const clave = claveDePersona(persona);
+  const salida: Array<{ icomfly_order_id: string; fecha: string | null; fila: AtribucionPedido }> = [];
+  for (const fila of filas) {
+    const id = String(fila.icomfly_order_id ?? "");
+    if (!id) continue;
+    let fecha: string | null = null;
+    if (celda === "despachados" || celda === "entregados" || celda === "no_entregados") {
+      if (!enRango(fila.guide_final_at, desde, hasta) || claveDePersona(fila.guia_por) !== clave) continue;
+      if (celda === "entregados" && !esEntregado(fila.estado_actual)) continue;
+      if (celda === "no_entregados" && !esNoEntregadoCerrado(fila.estado_actual)) continue;
+      fecha = fila.guide_final_at;
+    } else if (celda === "confirmados") {
+      if (!enRango(fila.confirmed_at, desde, hasta) || claveDePersona(fila.confirmo_por) !== clave) continue;
+      fecha = fila.confirmed_at;
+    } else {
+      if (!enRango(fila.cancelled_at ?? null, desde, hasta) || claveDePersona(fila.anulo_por) !== clave) continue;
+      if ((celda === "excluidos") !== anulacionExcluida(fila.motivo_anulacion)) continue;
+      fecha = fila.cancelled_at ?? null;
+    }
+    salida.push({ icomfly_order_id: id, fecha, fila });
+  }
+  return salida.sort((a, b) => (Date.parse(b.fecha ?? "") || 0) - (Date.parse(a.fecha ?? "") || 0));
+}
+
+/** Los upsells que cuenta la columna Upsells para una persona (sin repetir recibos). */
+export function upsellsDeLaPersona<T extends UpsellCompletado>(ventas: T[], desdeIso: string, hastaIso: string, persona: string): T[] {
+  const desde = new Date(desdeIso).getTime();
+  const hasta = new Date(hastaIso).getTime();
+  const clave = claveDePersona(persona);
+  const vistos = new Set<string>();
+  return ventas
+    .filter((v) => {
+      if (!v.id || vistos.has(v.id) || !enRango(v.completed_at, desde, hasta)) return false;
+      vistos.add(v.id);
+      return claveDePersona(v.advisor_name) === clave;
+    })
+    .sort((a, b) => (Date.parse(b.completed_at ?? "") || 0) - (Date.parse(a.completed_at ?? "") || 0));
 }

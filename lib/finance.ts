@@ -1568,7 +1568,7 @@ export async function listAtribucionDespacho(
         .range(from, from + pageSize - 1);
       if (error) throw new Error(`listAtribucionDespacho: ${error.message}`);
       const page = (data ?? []) as unknown as Array<AtribucionPedido & { icomfly_order_id: string }>;
-      for (const fila of page) porPedido.set(String(fila.icomfly_order_id), fila);
+      for (const fila of page) porPedido.set(String(fila.icomfly_order_id), { ...fila, icomfly_order_id: String(fila.icomfly_order_id) });
       if (page.length < pageSize) break;
     }
   }
