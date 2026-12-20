@@ -7,6 +7,9 @@
 
 export const MENSAJE_PLANILLA_SOLO_EN_PLANILLA =
   "La planilla se registra en la pestaña Planilla: cada abono se carga solo en Gastos y en el Cierre mensual.";
+/** 20/12/2026: los pagos de planilla cargados a mano antes de la pestaña Planilla quedan fijos. */
+export const MENSAJE_PAGO_ANTERIOR =
+  "Este pago de planilla se cargó a mano antes de la pestaña Planilla y queda solo de lectura. Si hay que corregirlo, regístralo como abono en la quincena que corresponde.";
 export const MENSAJE_GASTO_DE_ABONO =
   "Este gasto viene de un abono de planilla. Para corregirlo, anula el abono en la pestaña Planilla y regístralo de nuevo.";
 

@@ -32,7 +32,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Database,
-  Lock,
   Download,
   FileSpreadsheet,
   History,
@@ -310,13 +309,6 @@ type ExpensePayload = {
   notes: string;
 };
 const EXPENSE_ORIGINAL_CURRENCIES = ["CRC", "USD", "PEN"] as const;
-const PAYROLL_PAYMENT_TYPES = [
-  "Sueldo mensual",
-  "Sueldo quincena",
-  "Horas extras",
-  "CTS",
-  "Gratificacion",
-] as const;
 const MISC_EXPENSE_CATEGORIES = [
   "shopify",
   "make.com",
@@ -516,8 +508,11 @@ const SETTLEMENT_SHOPIFY_FILTERS: Array<{ value: SettlementShopifyFilter; label:
   { value: "unmatched", label: "Sin match" },
 ];
 
-const EXPENSE_VIEW_CONFIG: Array<{
-  type: ExpenseType;
+/** Los tipos que se registran en Gastos. La planilla, solo en su pestaña (20/12/2026). */
+type GastoEnGastos = Exclude<ExpenseType, "payroll">;
+
+const GASTOS_EN_GASTOS: Array<{
+  type: GastoEnGastos;
   label: string;
   tableTitle: string;
   buttonLabel: string;
@@ -537,17 +532,6 @@ const EXPENSE_VIEW_CONFIG: Array<{
     platformPlaceholder: "Plataforma / canal",
     categoryPlaceholder: "Campana / categoria",
     descriptionPlaceholder: "Descripcion",
-  },
-  {
-    type: "payroll",
-    label: "Planilla",
-    tableTitle: "Planilla",
-    buttonLabel: "Registrar Planilla",
-    modalTitle: "Registrar Planilla",
-    emptyLabel: "No hay planilla registrada. Los abonos que registres en la pestaña Planilla aparecen aquí solos.",
-    platformPlaceholder: "Persona",
-    categoryPlaceholder: "Tipo de pago: fijo, comision, bono",
-    descriptionPlaceholder: "Funcion / detalle",
   },
   {
     type: "misc",
@@ -593,6 +577,15 @@ export default function FinancePage() {
 
 function LegacyFinancePage() {
   const [tab, setTab] = useState<Tab>("orders");
+  // Catálogo de personal (alta, baja, extensión): se abre desde la pestaña Planilla.
+  const [personal, setPersonal] = useState<PayrollStaff[] | null>(null);
+  const [revisionPlanilla, setRevisionPlanilla] = useState(0);
+  const abrirPersonal = useCallback(() => {
+    fetch("/api/finance/payroll-staff", { cache: "no-store" })
+      .then((res) => res.json())
+      .then((json) => setPersonal(Array.isArray(json.staff) ? (json.staff as PayrollStaff[]) : []))
+      .catch(() => setPersonal([]));
+  }, []);
   // Las pestañas de plata (Productos, Liquidaciones, Gastos, Cierre) son del
   // permiso "finanzas". Logistica ve el resto. El servidor lo impone igual; aca
   // es para no mostrarle pestañas que le responderian "no tienes acceso".
@@ -1743,7 +1736,25 @@ function LegacyFinancePage() {
                 onBoxfulImported={refresh}
               />
             )}
-            {tab === "planilla" && verFinanzas && <PlanillaTab key={selectedStore.code} storeCode={selectedStore.code} />}
+            {tab === "planilla" && verFinanzas && (
+              <PlanillaTab
+                key={selectedStore.code}
+                storeCode={selectedStore.code}
+                pagosAnteriores={expenses.filter((e) => e.type === "payroll" && !e.from_payroll)}
+                onAbrirPersonal={abrirPersonal}
+                revision={revisionPlanilla}
+              />
+            )}
+            {personal && (
+              <PayrollStaffModal
+                staff={personal}
+                onChange={setPersonal}
+                onClose={() => {
+                  setPersonal(null);
+                  setRevisionPlanilla((n) => n + 1);
+                }}
+              />
+            )}
             {tab === "expenses" && (
               <ExpensesTab
                 storeCode={selectedStore.code}
@@ -1752,7 +1763,6 @@ function LegacyFinancePage() {
                 setForm={setExpenseForm}
                 onSave={saveExpense}
                 onDelete={deleteExpense}
-                onIrAPlanilla={() => setTab("planilla")}
               />
             )}
             {tab === "monthly" && (
@@ -6460,39 +6470,22 @@ function ExpensesTab({
   onSave,
   onDelete,
   storeCode,
-  onIrAPlanilla,
 }: {
   /** Tienda elegida: sus gastos recurrentes (components/GastosRecurrentes.tsx). */
   storeCode: string;
-  /** La planilla se registra solo en la pestaña Planilla (lib/planilla-cierre.ts). */
-  onIrAPlanilla: () => void;
   expenses: BusinessExpense[];
   form: typeof emptyExpense;
   setForm: (form: typeof emptyExpense) => void;
   onSave: (event: FormEvent<HTMLFormElement>) => Promise<boolean>;
   onDelete: (id: number) => void;
 }) {
-  const [activeType, setActiveType] = useState<ExpenseType>("ads");
+  // La planilla vive solo en su pestaña (20/12/2026): aquí, Ads y Varios.
+  const [activeType, setActiveType] = useState<GastoEnGastos>("ads");
   const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
   const [editingExpenseId, setEditingExpenseId] = useState<number | null>(null);
-  const [staff, setStaff] = useState<PayrollStaff[]>([]);
-  const [isStaffModalOpen, setIsStaffModalOpen] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/finance/payroll-staff", { cache: "no-store" })
-      .then((res) => res.json())
-      .then((json) => {
-        if (!cancelled && Array.isArray(json.staff)) setStaff(json.staff as PayrollStaff[]);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const activeView =
-    EXPENSE_VIEW_CONFIG.find((view) => view.type === activeType) ?? EXPENSE_VIEW_CONFIG[0];
+    GASTOS_EN_GASTOS.find((view) => view.type === activeType) ?? GASTOS_EN_GASTOS[0];
   const [filterMonth, setFilterMonth] = useState("all");
   const [filterPlatform, setFilterPlatform] = useState("all");
   const [filterCategory, setFilterCategory] = useState("all");
@@ -6548,11 +6541,6 @@ function ExpensesTab({
     setFilterPlatform("all");
     setFilterCategory("all");
   }
-  const payrollPeople = uniqueKeys(
-    expenses
-      .filter((expense) => expense.type === "payroll" && expense.platform)
-      .map((expense) => expense.platform)
-  ).sort((a, b) => a.localeCompare(b));
   const formAmount = Number(form.amount);
   const formExchangeRate = Number(form.exchange_rate);
   const originalCurrency = getExpenseOriginalCurrency(form);
@@ -6608,14 +6596,14 @@ function ExpensesTab({
   );
   const total = sum(visibleExpenses.map((expense) => Number(expense.amount || 0)));
 
-  function selectExpenseType(type: ExpenseType) {
+  function selectExpenseType(type: GastoEnGastos) {
     setActiveType(type);
     setEditingExpenseId(null);
     setForm(prepareExpenseFormForType(form, type));
     clearExpenseFilters();
   }
 
-  function openExpenseModal(type: ExpenseType) {
+  function openExpenseModal(type: GastoEnGastos) {
     setActiveType(type);
     setEditingExpenseId(null);
     setForm(prepareExpenseFormForType(form, type));
@@ -6623,6 +6611,7 @@ function ExpensesTab({
   }
 
   function openEditExpenseModal(expense: BusinessExpense) {
+    if (expense.type === "payroll") return;
     setActiveType(expense.type);
     setEditingExpenseId(expense.id);
     setForm(buildExpenseFormFromRecord(expense));
@@ -6654,27 +6643,15 @@ function ExpensesTab({
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
-            {activeType === "payroll" && (
-              <Button type="button" variant="outline" onClick={() => setIsStaffModalOpen(true)}>
-                Personal
-              </Button>
-            )}
-            {activeType === "payroll" ? (
-              <Button type="button" onClick={onIrAPlanilla} className="gap-2">
-                <Wallet className="h-4 w-4" />
-                Registrar en Planilla
-              </Button>
-            ) : (
-              <Button type="button" onClick={() => openExpenseModal(activeType)} className="gap-2">
-                <Plus className="h-4 w-4" />
-                {activeView.buttonLabel}
-              </Button>
-            )}
+            <Button type="button" onClick={() => openExpenseModal(activeType)} className="gap-2">
+              <Plus className="h-4 w-4" />
+              {activeView.buttonLabel}
+            </Button>
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap gap-2 border-b border-border">
-            {EXPENSE_VIEW_CONFIG.map((view) => (
+            {GASTOS_EN_GASTOS.map((view) => (
               <button
                 key={view.type}
                 type="button"
@@ -6690,18 +6667,6 @@ function ExpensesTab({
             ))}
           </div>
           {activeType === "misc" && <GastosRecurrentes key={storeCode} storeCode={storeCode} />}
-          {activeType === "payroll" && (
-            <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2.5 text-[13px] text-muted-foreground">
-              <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-              <p>
-                La planilla se registra solo en la pestaña{" "}
-                <button type="button" onClick={onIrAPlanilla} className="font-medium text-primary hover:underline">
-                  Planilla
-                </button>
-                . Cada abono aparece aquí solo y entra al Cierre mensual. Un gasto que viene de un abono se corrige anulando el abono allá.
-              </p>
-            </div>
-          )}
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-medium text-muted-foreground">Filtros</span>
             <select
@@ -6724,7 +6689,7 @@ function ExpensesTab({
               aria-label="Filtrar por persona o plataforma"
             >
               <option value="all">
-                {activeType === "payroll" ? "Persona: todas" : "Plataforma: todas"}
+                Plataforma: todas
               </option>
               {platformFilterOptions.map((platform) => (
                 <option key={platform} value={platform}>
@@ -6738,7 +6703,7 @@ function ExpensesTab({
               className="h-8 border border-input bg-background px-2 text-sm outline-none"
               aria-label="Filtrar por tipo o categoria"
             >
-              <option value="all">{activeType === "payroll" ? "Tipo: todos" : "Categoria: todas"}</option>
+              <option value="all">Categoria: todas</option>
               {categoryFilterOptions.map((category) => (
                 <option key={category} value={category}>
                   {category}
@@ -6776,17 +6741,17 @@ function ExpensesTab({
                       { key: "month", label: "Mes", numeric: false },
                       {
                         key: "platform",
-                        label: activeType === "payroll" ? "Persona" : "Plataforma / proveedor",
+                        label: "Plataforma / proveedor",
                         numeric: false,
                       },
                       {
                         key: "category",
-                        label: activeType === "payroll" ? "Tipo" : "Categoria",
+                        label: "Categoria",
                         numeric: false,
                       },
                       {
                         key: "description",
-                        label: activeType === "payroll" ? "Funcion / detalle" : "Descripcion",
+                        label: "Descripcion",
                         numeric: false,
                       },
                       { key: "amount", label: "Monto", numeric: true },
@@ -6831,17 +6796,6 @@ function ExpensesTab({
                       )}
                     </td>
                     <td className="px-3 py-2 text-right">
-                      {expense.from_payroll ? (
-                        <button
-                          type="button"
-                          onClick={onIrAPlanilla}
-                          className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-primary"
-                          title="Viene de un abono de planilla: se corrige anulando el abono en la pestaña Planilla"
-                        >
-                          <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                          Abono
-                        </button>
-                      ) : (
                       <div className="flex items-center justify-end gap-2">
                         <button
                           type="button"
@@ -6862,7 +6816,6 @@ function ExpensesTab({
                         <Trash2 className="h-4 w-4" />
                       </button>
                       </div>
-                      )}
                     </td>
                   </tr>
                 ))}
@@ -6930,70 +6883,17 @@ function ExpensesTab({
                 </LabeledField>
               </div>
 
-              <LabeledField label={activeType === "payroll" ? "Persona" : "Plataforma / proveedor"}>
-                {activeType === "payroll" && staff.length > 0 ? (
-                  <select
-                    value={form.platform}
-                    required
-                    onChange={(e) => {
-                      const member = staff.find((person) => person.name === e.target.value);
-                      setForm({
-                        ...form,
-                        platform: e.target.value,
-                        description: form.description || member?.role || "",
-                        type: activeType,
-                      });
-                    }}
-                    className="h-10 w-full border border-input bg-background px-3 text-sm outline-none"
-                  >
-                    <option value="">Selecciona persona...</option>
-                    {staff.map((person) => (
-                      <option key={person.id} value={person.name}>
-                        {person.name}
-                        {person.role ? ` - ${person.role}` : ""}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <Input
-                    placeholder={activeView.platformPlaceholder}
-                    value={form.platform}
-                    list={activeType === "payroll" ? "payroll-people" : undefined}
-                    onChange={(e) => setForm({ ...form, platform: e.target.value, type: activeType })}
-                    required={activeType === "payroll"}
-                  />
-                )}
-                {activeType === "payroll" && staff.length === 0 && (
-                  <p className="mt-1 text-[11px] text-muted-foreground">
-                    Registra tu personal con el boton &quot;Personal&quot; para elegirlo de una lista.
-                  </p>
-                )}
-                {activeType === "payroll" && (
-                  <datalist id="payroll-people">
-                    {payrollPeople.map((person) => (
-                      <option key={person} value={person} />
-                    ))}
-                  </datalist>
-                )}
+              <LabeledField label="Plataforma / proveedor">
+                <Input
+                  placeholder={activeView.platformPlaceholder}
+                  value={form.platform}
+                  onChange={(e) => setForm({ ...form, platform: e.target.value, type: activeType })}
+                />
               </LabeledField>
 
               <div className="grid gap-3 sm:grid-cols-2">
-                <LabeledField label={activeType === "payroll" ? "Tipo de pago" : "Categoria"}>
-                  {activeType === "payroll" ? (
-                    <select
-                      value={form.category}
-                      required
-                      onChange={(e) => setForm({ ...form, category: e.target.value, type: activeType })}
-                      className="h-10 w-full border border-input bg-background px-3 text-sm outline-none"
-                    >
-                      <option value="">Selecciona tipo...</option>
-                      {PAYROLL_PAYMENT_TYPES.map((paymentType) => (
-                        <option key={paymentType} value={paymentType}>
-                          {paymentType}
-                        </option>
-                      ))}
-                    </select>
-                  ) : activeType === "misc" ? (
+                <LabeledField label="Categoria">
+                  {activeType === "misc" ? (
                     <select
                       value={form.category}
                       required
@@ -7015,7 +6915,7 @@ function ExpensesTab({
                     />
                   )}
                 </LabeledField>
-                <LabeledField label={activeType === "payroll" ? "Funcion / detalle" : "Descripcion"}>
+                <LabeledField label="Descripcion">
                   <Input
                     placeholder={activeView.descriptionPlaceholder}
                     value={form.description}
@@ -7024,46 +6924,7 @@ function ExpensesTab({
                 </LabeledField>
               </div>
 
-              {activeType === "payroll" ? (
-                <>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <LabeledField label="Monto pagado en soles">
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        inputMode="decimal"
-                        placeholder="S/ 0.00"
-                        value={form.amount}
-                        onChange={(e) => setForm({ ...form, amount: e.target.value, type: activeType })}
-                        required
-                      />
-                    </LabeledField>
-                    <LabeledField label="Tipo de cambio a colones">
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        inputMode="decimal"
-                        placeholder="CRC por 1 PEN"
-                        value={form.exchange_rate}
-                        onChange={(e) => setForm({ ...form, exchange_rate: e.target.value, type: activeType })}
-                        required
-                      />
-                      {fxHint && (
-                        <p className="mt-1 text-[11px] text-muted-foreground">
-                          {fxHint} · autocompletado, editable
-                        </p>
-                      )}
-                    </LabeledField>
-                  </div>
-                  <div className="border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                    {convertedExpenseAmount
-                      ? `Se guardara en cierre mensual como ${currency(convertedExpenseAmount)}.`
-                      : "Ingresa monto y tipo de cambio para calcular el gasto en CRC."}
-                  </div>
-                </>
-              ) : activeType === "misc" ? (
+              {activeType === "misc" ? (
                 <>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <LabeledField label="Moneda pagada">
@@ -7152,15 +7013,9 @@ function ExpensesTab({
           </div>
         </ModalOverlay>
       )}
-      {isStaffModalOpen && (
-        <PayrollStaffModal
-          staff={staff}
-          onChange={setStaff}
-          onClose={() => setIsStaffModalOpen(false)}
-        />
-      )}
     </div>
   );
+}
 
 function PayrollStaffModal({
   staff,
@@ -7342,7 +7197,6 @@ function PayrollStaffModal({
       </div>
     </ModalOverlay>
   );
-}
 }
 
 /**

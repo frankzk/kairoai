@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  avisoSinAbonos,
   formatoMonto,
+  pagosAnterioresPorMes,
   montoEnColones,
   moverQuincena,
   notaGasto,
@@ -81,5 +83,54 @@ describe("totales por persona", () => {
     expect(montoEnColones("CRC", 50000, null)).toBe(50000);
     expect(notaGasto("PEN", 1200, 141.25, "Abono 1")).toBe("Monto original: PEN 1200.00\nTipo de cambio PEN->CRC: 141.25\nNota: Abono 1");
     expect(notaGasto("CRC", 50000, null, "x")).toBe("x");
+  });
+});
+
+// 20/12/2026: la planilla vive solo en su pestaña. La 2.ª quincena de
+// noviembre se cerró sin abonos y el Cierre mensual quedó sin planilla.
+describe("aviso de quincena sin abonos", () => {
+  const linea = (total: number, abonado: number) => ({ totales: { total, abonado } });
+
+  it("avisa una quincena cerrada con montos y sin abonos", () => {
+    expect(avisoSinAbonos({ status: "cerrada" }, [linea(1000, 0), linea(500, 0)])).toMatch(/se cerró sin abonos/);
+  });
+
+  it("avisa también si se cerró sin montos ni abonos", () => {
+    expect(avisoSinAbonos({ status: "cerrada" }, [linea(0, 0)])).toMatch(/sin montos ni abonos/);
+  });
+
+  it("no avisa una quincena abierta, una con abonos ni una vacía", () => {
+    expect(avisoSinAbonos({ status: "abierta" }, [linea(1000, 0)])).toBeNull();
+    expect(avisoSinAbonos({ status: "cerrada" }, [linea(1000, 1000)])).toBeNull();
+    expect(avisoSinAbonos({ status: "cerrada" }, [])).toBeNull();
+    expect(avisoSinAbonos(null, [linea(1000, 0)])).toBeNull();
+  });
+});
+
+describe("pagos anteriores (cargados a mano en Gastos)", () => {
+  const pago = (id: number, expense_date: string, amount: number | string, platform = "Persona A") => ({
+    id,
+    expense_date,
+    month: expense_date.slice(0, 7),
+    platform,
+    category: "Sueldo quincena",
+    description: "",
+    amount,
+  });
+
+  it("agrupa por mes, el más reciente primero, con su total", () => {
+    const meses = pagosAnterioresPorMes([
+      pago(1, "2026-07-15", 100),
+      pago(2, "2026-08-15", "250.5"),
+      pago(3, "2026-08-30", 49.5, "Persona B"),
+    ]);
+    expect(meses.map((m) => [m.mes, m.total, m.pagos.map((p) => p.id)])).toEqual([
+      ["2026-08", 300, [3, 2]],
+      ["2026-07", 100, [1]],
+    ]);
+  });
+
+  it("sin pagos, sin meses", () => {
+    expect(pagosAnterioresPorMes([])).toEqual([]);
   });
 });

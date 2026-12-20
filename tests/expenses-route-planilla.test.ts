@@ -70,12 +70,23 @@ describe("Gastos → Planilla solo de lectura", () => {
     expect(finance.deleteExpense).not.toHaveBeenCalled();
   });
 
-  it("deja corregir una planilla antigua cargada a mano, pero no convertir otro gasto en planilla", async () => {
-    finance.getExpenseType.mockResolvedValueOnce("payroll");
-    expect((await PATCH(req("PATCH", { store: "mireva-cr", id: 8, type: "payroll", amount: 2 }))).status).toBe(200);
-    finance.getExpenseType.mockResolvedValueOnce("misc");
+  it("los pagos de planilla cargados a mano antes de la pestaña quedan fijos (20/12/2026)", async () => {
+    finance.getExpenseType.mockResolvedValue("payroll");
+    const patch = await PATCH(req("PATCH", { store: "mireva-cr", id: 8, amount: 2 }));
+    expect(patch.status).toBe(409);
+    expect((await patch.json()).error).toMatch(/solo de lectura/);
+    const del = await DELETE(req("DELETE", undefined, "store=mireva-cr&id=8"));
+    expect(del.status).toBe(409);
+    expect(finance.updateExpense).not.toHaveBeenCalled();
+    expect(finance.deleteExpense).not.toHaveBeenCalled();
+  });
+
+  it("ningún otro gasto pasa a ser de planilla, y ads y varios se siguen editando y borrando", async () => {
+    finance.getExpenseType.mockResolvedValue("misc");
     expect((await PATCH(req("PATCH", { store: "mireva-cr", id: 9, type: "payroll", amount: 2 }))).status).toBe(409);
+    expect((await PATCH(req("PATCH", { store: "mireva-cr", id: 9, amount: 2 }))).status).toBe(200);
+    expect((await DELETE(req("DELETE", undefined, "store=mireva-cr&id=9"))).status).toBe(200);
     expect(finance.updateExpense).toHaveBeenCalledTimes(1);
-    expect((await DELETE(req("DELETE", undefined, "store=mireva-cr&id=8"))).status).toBe(200);
+    expect(finance.deleteExpense).toHaveBeenCalledTimes(1);
   });
 });
