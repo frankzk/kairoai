@@ -7,6 +7,7 @@ import {
 } from "@/lib/finance";
 import { identidadActual } from "@/lib/identidad";
 import { planillaPara } from "@/lib/planilla-publica";
+import { getStoreId, parseFinanceStoreCode } from "@/lib/stores";
 
 export const runtime = "nodejs";
 
@@ -31,7 +32,9 @@ export async function POST(req: NextRequest) {
     if (!name) {
       return NextResponse.json({ error: "El nombre es requerido" }, { status: 400 });
     }
-    const member = await createPayrollStaff({ name, role });
+    // La tienda de su planilla (20/12/2026); sin tienda, la base pone Costa Rica.
+    const tienda = parseFinanceStoreCode(body.store);
+    const member = await createPayrollStaff({ name, role, ...(tienda ? { store_id: getStoreId(tienda) } : {}) });
     return NextResponse.json({ member });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Error al registrar personal";

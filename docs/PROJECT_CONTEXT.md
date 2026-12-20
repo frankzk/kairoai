@@ -2156,3 +2156,18 @@ Botón **Aplicar salarios** en una quincena abierta (acción `aplicar_salarios` 
 - Queda **un evento** `salarios_aplicados` en la bitácora, con el detalle de cada cambio, y la pantalla muestra el resumen (`resumenAplicarSalarios`).
 
 Pruebas: `tests/planilla-aplicar-salarios.test.ts`.
+
+## Planilla: la tienda de cada persona (20/12/2026)
+
+El personal era una sola lista para todas las tiendas. Una asesora que cobra en Mireva Honduras salía en la planilla de Costa Rica, y «Aplicar salarios» la volvía a agregar.
+
+- **Migración** `20261220120000_payroll_staff_tienda.sql` (aplicada el 20/12 con aprobación del dueño): agrega `payroll_staff.store_id`, que no puede quedar vacío. Por omisión es Costa Rica, y las 34 personas existentes quedaron ahí.
+- **Quincenas de cada tienda.** Al crearse, con «Aplicar salarios» (`esDeLaTienda` en `planAplicarSalarios`) y con «Agregar persona», solo toman a la gente de esa tienda. Quien es de otra tienda se quita de la quincena si no tiene abonos.
+- **«Personal y salarios»:**
+  - cada persona tiene un selector de tienda (acción `tienda` de `/api/finance/planilla`, `cambiarTienda`);
+  - la gente de otras tiendas aparece aparte, en una lista plegable.
+- **Personal nuevo:** se crea en la tienda de la pestaña (`store` en el POST de `/api/finance/payroll-staff`).
+- **El resto de Kairo no cambia:** Leads, llamadas y el resto siguen viendo a todo el personal.
+- **Avisos:** al cambiar de quincena se borra el aviso. Antes, «Abono registrado a…» de diciembre seguía visible en noviembre.
+
+Pruebas: «cada planilla solo toma a la gente de su tienda» en `tests/planilla-aplicar-salarios.test.ts`.

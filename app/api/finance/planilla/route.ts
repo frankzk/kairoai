@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { identidadActual } from "@/lib/identidad";
-import { getRequiredStoreFromBody, getRequiredStoreFromSearchParams } from "@/lib/stores";
+import { getRequiredStoreFromBody, getRequiredStoreFromSearchParams, getStoreId, parseFinanceStoreCode } from "@/lib/stores";
 import { esMoneda, esQuincena, quincenaDeFecha } from "@/lib/planilla";
 import {
   agregarAjuste,
@@ -8,6 +8,7 @@ import {
   anularAbono,
   aplicarSalarios,
   cambiarBase,
+  cambiarTienda,
   cerrarQuincena,
   crearQuincena,
   darDeBaja,
@@ -96,6 +97,13 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: "Indica la persona y su fecha de salida." }, { status: 400 });
         const r = await darDeBaja(store.id, staffId, fecha, actor);
         return NextResponse.json({ ok: true, ...r });
+      }
+      case "tienda": {
+        const staffId = id(body.staff_id);
+        const destino = parseFinanceStoreCode(body.tienda);
+        if (!staffId || !destino) return NextResponse.json({ error: "Indica la persona y la tienda." }, { status: 400 });
+        await cambiarTienda(staffId, getStoreId(destino));
+        break;
       }
       case "reactivar": {
         if (!id(body.staff_id)) return NextResponse.json({ error: "Faltan datos." }, { status: 400 });

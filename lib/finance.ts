@@ -1375,10 +1375,15 @@ export async function listPayrollStaff(): Promise<PayrollStaff[]> {
   return (data ?? []) as PayrollStaff[];
 }
 
-export async function createPayrollStaff(input: { name: string; role: string }): Promise<PayrollStaff> {
+export async function createPayrollStaff(input: { name: string; role: string; store_id?: number }): Promise<PayrollStaff> {
   const { data, error } = await getDB()
     .from("payroll_staff")
-    .insert({ name: input.name, role: input.role, updated_at: new Date().toISOString() })
+    .insert({
+      name: input.name,
+      role: input.role,
+      ...(input.store_id ? { store_id: input.store_id } : {}),
+      updated_at: new Date().toISOString(),
+    })
     .select()
     .single();
   if (error) throw new Error(`createPayrollStaff: ${error.message}`);

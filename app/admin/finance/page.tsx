@@ -1747,6 +1747,7 @@ function LegacyFinancePage() {
             )}
             {personal && (
               <PayrollStaffModal
+                storeCode={selectedStore.code}
                 staff={personal}
                 onChange={setPersonal}
                 onClose={() => {
@@ -7018,10 +7019,13 @@ function ExpensesTab({
 }
 
 function PayrollStaffModal({
+  storeCode,
   staff,
   onChange,
   onClose,
 }: {
+  /** La persona nueva queda en la planilla de esta tienda (20/12/2026). */
+  storeCode: string;
   staff: PayrollStaff[];
   onChange: (staff: PayrollStaff[]) => void;
   onClose: () => void;
@@ -7071,7 +7075,7 @@ function PayrollStaffModal({
       const res = await fetch("/api/finance/payroll-staff", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim(), role: role.trim() }),
+        body: JSON.stringify({ name: name.trim(), role: role.trim(), store: storeCode }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "No se pudo registrar la persona");
