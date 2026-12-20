@@ -6,12 +6,13 @@
 // dos cosas, pero lo pagado no se rehace: quien ya tiene abonos no se toca.
 import { NextRequest } from "next/server";
 import { describe, expect, it, vi } from "vitest";
-import { planAplicarSalarios, quincenaDe, resumenAplicarSalarios, type LineaParaAplicar, type PersonaParaAplicar } from "@/lib/planilla";
+import { esDeLaTienda, planAplicarSalarios, quincenaDe, resumenAplicarSalarios, type LineaParaAplicar, type PersonaParaAplicar } from "@/lib/planilla";
 
-const db = vi.hoisted(() => ({ aplicarSalarios: vi.fn() }));
+const db = vi.hoisted(() => ({ aplicarSalarios: vi.fn(), cambiarTienda: vi.fn() }));
 vi.mock("@/lib/planilla-db", async (original) => ({ ...(await original<typeof import("../lib/planilla-db")>()), ...db }));
 vi.mock("@/lib/identidad", () => ({ identidadActual: () => ({ nombre: "Persona Z" }) }));
-vi.mock("@/lib/stores", () => ({
+vi.mock("@/lib/stores", async (original) => ({
+  ...(await original<typeof import("../lib/stores")>()),
   getRequiredStoreFromBody: () => ({ id: 1, code: "mireva-cr" }),
   getRequiredStoreFromSearchParams: () => ({ id: 1, code: "mireva-cr" }),
 }));
@@ -93,6 +94,38 @@ describe("qué cambia al aplicar los salarios", () => {
   });
 });
 
+// 20/12/2026: una asesora que cobra en Mireva Honduras salía en la planilla de
+// Costa Rica, y «Aplicar salarios» la volvía a agregar.
+describe("cada planilla solo toma a la gente de su tienda", () => {
+  const CR = 1;
+  const HN = 2;
+
+  it("sin tienda en la persona o sin tienda pedida, cuenta (como antes)", () => {
+    expect(esDeLaTienda({ store_id: null }, CR)).toBe(true);
+    expect(esDeLaTienda({ store_id: HN }, null)).toBe(true);
+    expect(esDeLaTienda({ store_id: HN }, CR)).toBe(false);
+    expect(esDeLaTienda({ store_id: CR }, CR)).toBe(true);
+  });
+
+  it("quita de la quincena a quien es de otra tienda y no la vuelve a agregar", () => {
+    const plan = planAplicarSalarios([linea(10, 1), linea(11, 2)], [persona(1, 675, { store_id: HN }), persona(2, 675, { store_id: CR })], INICIO, CR);
+    expect(plan.quitar).toEqual([{ lineId: 10, persona: "Persona 1" }]);
+    expect(plan.agregar).toEqual([]);
+    expect(plan.actualizar.map((a) => a.lineId)).toEqual([11]);
+  });
+
+  it("agrega solo a la gente de esta tienda", () => {
+    const plan = planAplicarSalarios([], [persona(1, 675, { store_id: HN }), persona(2, 675, { store_id: CR })], INICIO, CR);
+    expect(plan.agregar.map((a) => a.staffId)).toEqual([2]);
+  });
+
+  it("si la de otra tienda ya tiene abonos aquí, no se toca y se dice por qué", () => {
+    const plan = planAplicarSalarios([linea(10, 1, { abonos: 1 })], [persona(1, 675, { store_id: HN })], INICIO, CR);
+    expect(plan.quitar).toEqual([]);
+    expect(plan.saltadas).toEqual([{ persona: "Persona 1", motivo: "es de otra tienda, pero tiene abonos en esta quincena" }]);
+  });
+});
+
 describe("lo que se le dice a la persona", () => {
   it("resume lo hecho y lo que no se tocó", () => {
     const plan = planAplicarSalarios(
@@ -101,7 +134,7 @@ describe("lo que se le dice a la persona", () => {
       INICIO
     );
     expect(resumenAplicarSalarios(plan)).toBe(
-      "Se actualizó la base de 1 persona, se quitó a 1 persona que ya no trabaja y se agregó a 1 persona. Sin tocar: Persona 3 (ya tiene abonos: su base se cambia a mano)."
+      "Se actualizó la base de 1 persona, se quitó a 1 persona (ya no trabaja o es de otra tienda) y se agregó a 1 persona. Sin tocar: Persona 3 (ya tiene abonos: su base se cambia a mano)."
     );
   });
 
@@ -120,6 +153,15 @@ describe("la acción en la API", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, resumen: "Se actualizó la base de 8 personas." });
     expect(db.aplicarSalarios).toHaveBeenCalledWith(1, 7, "Persona Z");
+  });
+
+  it("cambia a una persona de tienda, solo a una tienda conocida", async () => {
+    db.cambiarTienda.mockResolvedValue(undefined);
+    expect((await POST(post({ accion: "tienda", staff_id: 5, tienda: "mireva-hn" }))).status).toBe(200);
+    expect(db.cambiarTienda).toHaveBeenCalledWith(5, 2);
+    db.cambiarTienda.mockClear();
+    expect((await POST(post({ accion: "tienda", staff_id: 5, tienda: "otra" }))).status).toBe(400);
+    expect(db.cambiarTienda).not.toHaveBeenCalled();
   });
 
   it("sin quincena no hace nada", async () => {

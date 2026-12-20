@@ -25,6 +25,7 @@ import { Input } from "@/components/ui/input";
 import {
   AJUSTES,
   avisoSinAbonos,
+  esDeLaTienda,
   ESTADO_PAGO_LABEL,
   etiquetaAjuste,
   formatoMonto,
@@ -43,6 +44,7 @@ import {
   type EstadoPago,
 } from "@/lib/planilla";
 import type { Evento, Linea, Periodo, PersonaPlanilla } from "@/lib/planilla-db";
+import { FINANCE_STORES } from "@/lib/store-config";
 import { mesesDelCierre, textoMotivo, type CierrePlanilla } from "@/lib/planilla-cierre";
 import { cn } from "@/lib/utils";
 
@@ -184,6 +186,11 @@ export function PlanillaTab({
     void cargar();
   }, [cargar]);
 
+  // Un aviso es de la quincena donde se hizo el cambio: al moverse, se borra.
+  useEffect(() => {
+    setAviso("");
+  }, [quincena]);
+
   // Al cerrar el catálogo de personal, las personas pudieron cambiar.
   const revisionVista = useRef(revision);
   useEffect(() => {
@@ -236,7 +243,9 @@ export function PlanillaTab({
   const lineas = useMemo(() => datos?.lineas ?? [], [datos]);
   const resumen = useMemo(() => totalesQuincena(lineas), [lineas]);
   const linea = lineas.find((l) => l.id === abierta) ?? null;
-  const activos = (datos?.personas ?? []).filter((p) => p.active);
+  // Tienda de la planilla (20/12/2026): cada quincena solo toma a su gente.
+  const storeId = FINANCE_STORES.find((x) => x.code === storeCode)?.id ?? null;
+  const activos = (datos?.personas ?? []).filter((p) => p.active && esDeLaTienda(p, storeId));
   const editable = periodo?.status === "abierta";
 
   function exportar() {
@@ -489,7 +498,7 @@ export function PlanillaTab({
             </div>
             {editable && (
               <AgregarPersona
-                personas={(datos?.personas ?? []).filter((p) => !lineas.some((l) => l.staff_id === p.id))}
+                personas={(datos?.personas ?? []).filter((p) => esDeLaTienda(p, storeId) && !lineas.some((l) => l.staff_id === p.id))}
                 disabled={ocupado}
                 onAdd={(staffId) => void accion("agregar_persona", { period_id: periodo.id, staff_id: staffId })}
               />
@@ -508,7 +517,7 @@ export function PlanillaTab({
           accion={accion}
         />
       )}
-      {verSalarios && datos && <Salarios personas={datos.personas} accion={accion} onClose={() => setVerSalarios(false)} />}
+      {verSalarios && datos && <Salarios personas={datos.personas} storeId={storeId} accion={accion} onClose={() => setVerSalarios(false)} />}
       {pagosAnteriores.length > 0 && <PagosAnteriores pagos={pagosAnteriores} />}
     </section>
   );
@@ -933,11 +942,14 @@ function Bitacora({ eventos, onClose }: { eventos: Evento[]; onClose: () => void
 }
 
 function Salarios({
-  personas,
+  personas: todas,
+  storeId,
   accion,
   onClose,
 }: {
   personas: PersonaPlanilla[];
+  /** La tienda de esta planilla: aquí se ve su gente; la de otras tiendas, aparte. */
+  storeId: number | null;
   accion: (nombre: string, payload: Record<string, unknown>, ok?: string) => Promise<boolean>;
   onClose: () => void;
 }) {
@@ -945,6 +957,38 @@ function Salarios({
     Object.fromEntries(personas.map((p) => [p.id, { salario: String(p.salario_quincenal || ""), moneda: p.moneda || "PEN", metodo: p.metodo_pago, cuenta: p.cuenta_pago }]))
   );
   const [guardando, setGuardando] = useState<number | null>(null);
+  const personas = todas.filter((p) => esDeLaTienda(p, storeId));
+  const deOtras = todas.filter((p) => p.active && !esDeLaTienda(p, storeId));
+  const tiendaDe = (id: number | null) => FINANCE_STORES.find((x) => x.id === id)?.shortLabel ?? "Sin tienda";
+  /** Pasa a la persona a la planilla de otra tienda (no cambia nada de lo ya registrado). */
+  const moverA = async (p: PersonaPlanilla, codigo: string) => {
+    const destino = FINANCE_STORES.find((x) => x.code === codigo);
+    if (!destino || destino.id === p.store_id) return;
+    setGuardando(p.id);
+    await accion(
+      "tienda",
+      { staff_id: p.id, tienda: destino.code },
+      `${p.name} pasó a la planilla de ${destino.shortLabel}. Las quincenas que ya existen se ajustan con «Aplicar salarios».`
+    );
+    setGuardando(null);
+  };
+  const selectorTienda = (p: PersonaPlanilla) => (
+    <select
+      aria-label={`Tienda de la planilla de ${p.name}`}
+      title="Tienda en cuya planilla cobra"
+      value={FINANCE_STORES.find((x) => x.id === p.store_id)?.code ?? ""}
+      disabled={guardando === p.id}
+      onChange={(e) => void moverA(p, e.target.value)}
+      className={cn(SELECT, "h-8 w-auto text-xs")}
+    >
+      {p.store_id == null && <option value="">Sin tienda</option>}
+      {FINANCE_STORES.map((x) => (
+        <option key={x.code} value={x.code}>
+          {x.shortLabel}
+        </option>
+      ))}
+    </select>
+  );
   // Baja (09/12/2026): la persona elegida y su fecha de salida.
   const [baja, setBaja] = useState<{ id: number; fecha: string } | null>(null);
   const hoy = new Date().toISOString().slice(0, 10);
@@ -957,7 +1001,7 @@ function Salarios({
   return (
     <Panel
       titulo="Personal y salarios"
-      subtitulo="Salario base por quincena y cómo se le paga. Aplica a las quincenas que se creen desde ahora. Quien deja de trabajar se da de baja con su fecha de salida: entra hasta la quincena de su último sueldo."
+      subtitulo="Salario base por quincena, cómo se le paga y en qué tienda cobra (cada planilla toma solo a su gente). Aplica a las quincenas que se creen desde ahora. Quien deja de trabajar se da de baja con su fecha de salida: entra hasta la quincena de su último sueldo."
       onClose={onClose}
     >
       <ul className="divide-y divide-border rounded-lg border border-border">
@@ -970,6 +1014,7 @@ function Salarios({
                   {p.name} <span className="font-normal text-muted-foreground">· {p.role}</span>
                 </p>
                 <div className="flex items-center gap-1.5">
+                {selectorTienda(p)}
                 {baja?.id !== p.id && (
                   <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => setBaja({ id: p.id, fecha: hoy })}>
                     Dar de baja
@@ -1040,6 +1085,24 @@ function Salarios({
           );
         })}
       </ul>
+      {deOtras.length > 0 && (
+        <details className="mt-4 rounded-lg border border-border">
+          <summary className="cursor-pointer px-3 py-2 text-[12px] font-medium text-muted-foreground">
+            En la planilla de otras tiendas ({deOtras.length})
+          </summary>
+          <ul className="divide-y divide-border border-t border-border">
+            {deOtras.map((p) => (
+              <li key={p.id} className="flex items-center justify-between gap-2 px-3 py-2">
+                <p className="text-[13px] text-foreground">
+                  {p.name} <span className="text-muted-foreground">· {p.role}</span>
+                  <span className="block text-[11px] text-muted-foreground">Cobra en {tiendaDe(p.store_id)}</span>
+                </p>
+                {selectorTienda(p)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {dadasDeBaja.length > 0 && (
         <div className="mt-4 space-y-2">
           <p className="text-[12px] font-medium text-muted-foreground">Dadas de baja</p>

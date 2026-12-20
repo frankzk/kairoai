@@ -8,6 +8,7 @@ import { getDB } from "./db";
 import {
   entraEnQuincena,
   esAjusteTipo,
+  esDeLaTienda,
   etiquetaAjuste,
   montoEnColones,
   nombreQuincena,
@@ -115,6 +116,8 @@ export interface PersonaPlanilla {
   cuenta_pago: string;
   /** "YYYY-MM-DD" o null. Sin la migración 20261209120000, siempre null. */
   fecha_salida: string | null;
+  /** Tienda de su planilla (migración 20261220120000). null = sin la migración. */
+  store_id: number | null;
 }
 
 const n = (v: unknown) => {
@@ -132,12 +135,12 @@ const COLUMNAS_PERSONA = "id,name,role,active,salario_quincenal,moneda,metodo_pa
 export async function listarPersonas(): Promise<PersonaPlanilla[]> {
   const conSalida = await getDB()
     .from("payroll_staff")
-    .select(`${COLUMNAS_PERSONA},fecha_salida`)
+    .select(`${COLUMNAS_PERSONA},fecha_salida,store_id`)
     .order("name");
   let data = conSalida.data as Record<string, unknown>[] | null;
   let error = conSalida.error;
-  // Sin la migración 20261209120000 la columna no existe: se lee como antes.
-  if (error && /fecha_salida/.test(error.message ?? "")) {
+  // Sin las migraciones 20261209120000 / 20261220120000 las columnas no existen: se lee como antes.
+  if (error && /fecha_salida|store_id/.test(error.message ?? "")) {
     const antes = await getDB().from("payroll_staff").select(COLUMNAS_PERSONA).order("name");
     data = antes.data as Record<string, unknown>[] | null;
     error = antes.error;
@@ -153,6 +156,7 @@ export async function listarPersonas(): Promise<PersonaPlanilla[]> {
     metodo_pago: String(r.metodo_pago ?? ""),
     cuenta_pago: String(r.cuenta_pago ?? ""),
     fecha_salida: r.fecha_salida ? String(r.fecha_salida).slice(0, 10) : null,
+    store_id: r.store_id == null ? null : n(r.store_id),
   }));
 }
 
@@ -305,7 +309,7 @@ export async function crearQuincena(storeId: number, periodKey: string, actor: s
   }
   const p = periodo as Periodo;
   // Quien ya se fue entra solo hasta la quincena de su último sueldo.
-  const personas = (await listarPersonas()).filter((x) => entraEnQuincena(x, q.startsOn));
+  const personas = (await listarPersonas()).filter((x) => entraEnQuincena(x, q.startsOn) && esDeLaTienda(x, storeId));
   if (personas.length) {
     const { error: e2 } = await getDB().from("payroll_lines").insert(
       personas.map((x) => ({ period_id: p.id, staff_id: x.id, staff_name: x.name, staff_role: x.role, base: x.salario_quincenal, moneda: x.moneda }))
@@ -359,6 +363,19 @@ export async function darDeBaja(
   return { quitadaDe, seQuedaEn };
 }
 
+/** La tienda en cuya planilla cobra la persona (20/12/2026). */
+export async function cambiarTienda(staffId: number, storeId: number): Promise<void> {
+  const { error } = await getDB()
+    .from("payroll_staff")
+    .update({ store_id: storeId, updated_at: new Date().toISOString() })
+    .eq("id", staffId);
+  if (error) {
+    if (/store_id/.test(error.message ?? ""))
+      throw new PlanillaError("Falta aplicar la migración 20261220120000_payroll_staff_tienda.sql en Supabase.", 503);
+    fail(error, "cambiarTienda");
+  }
+}
+
 /** Deshace la baja: vuelve a estar activa y sin fecha de salida. */
 export async function reactivarPersona(staffId: number): Promise<void> {
   const { error } = await getDB()
@@ -373,6 +390,8 @@ export async function agregarPersona(storeId: number, periodId: number, staffId:
   abierta(periodo, storeId);
   const persona = (await listarPersonas()).find((x) => x.id === staffId);
   if (!persona) throw new PlanillaError("Esa persona no está en el personal.", 404);
+  if (!esDeLaTienda(persona, storeId))
+    throw new PlanillaError("Esa persona cobra en otra tienda: cámbiala de tienda en «Personal y salarios».", 409);
   const { data, error } = await getDB()
     .from("payroll_lines")
     .insert({ period_id: periodId, staff_id: staffId, staff_name: persona.name, staff_role: persona.role, base: persona.salario_quincenal, moneda: persona.moneda })
@@ -408,7 +427,7 @@ export async function aplicarSalarios(storeId: number, periodId: number, actor: 
     abonos: Array.isArray(r.payroll_payments) ? r.payroll_payments.length : 0,
     ajustes: Array.isArray(r.payroll_adjustments) ? r.payroll_adjustments.length : 0,
   }));
-  const plan = planAplicarSalarios(lineas, await listarPersonas(), periodo.starts_on);
+  const plan = planAplicarSalarios(lineas, await listarPersonas(), periodo.starts_on, storeId);
   const ahora = new Date().toISOString();
   for (const a of plan.actualizar) {
     const { error: e } = await getDB().from("payroll_lines").update({ base: a.despues, moneda: a.moneda, updated_at: ahora }).eq("id", a.lineId);

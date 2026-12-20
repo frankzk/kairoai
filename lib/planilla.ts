@@ -250,6 +250,14 @@ export function pagosAnterioresPorMes<P extends PagoAnterior>(pagos: P[]): Array
 
 /* ------------------------------------------------ Aplicar salarios (20/12/2026) */
 
+/**
+ * ¿La persona cobra en la planilla de esta tienda? (20/12/2026) Sin tienda en
+ * la persona o sin tienda pedida, sí: así funcionaba antes.
+ */
+export function esDeLaTienda(persona: { store_id?: number | null }, storeId: number | null | undefined): boolean {
+  return persona.store_id == null || storeId == null || persona.store_id === storeId;
+}
+
 export interface LineaParaAplicar {
   id: number;
   staff_id: number;
@@ -267,6 +275,8 @@ export interface PersonaParaAplicar {
   role: string;
   active: boolean;
   fecha_salida?: string | null;
+  /** Tienda de su planilla (20/12/2026). Sin dato, cuenta para cualquier tienda. */
+  store_id?: number | null;
   salario_quincenal: number;
   moneda: string;
 }
@@ -291,15 +301,22 @@ export interface PlanAplicarSalarios {
 export function planAplicarSalarios(
   lineas: LineaParaAplicar[],
   personas: PersonaParaAplicar[],
-  startsOn: string
+  startsOn: string,
+  /** La tienda de la quincena: quien es de otra tienda no entra. */
+  storeId?: number
 ): PlanAplicarSalarios {
   const plan: PlanAplicarSalarios = { actualizar: [], quitar: [], agregar: [], saltadas: [] };
   const porId = new Map(personas.map((p) => [p.id, p]));
   for (const l of lineas) {
     const p = porId.get(l.staff_id);
-    const sigue = p ? entraEnQuincena(p, startsOn) : false;
+    const otraTienda = p ? !esDeLaTienda(p, storeId) : false;
+    const sigue = p ? entraEnQuincena(p, startsOn) && !otraTienda : false;
     if (!sigue) {
-      if (l.abonos > 0) plan.saltadas.push({ persona: l.staff_name, motivo: "ya no trabaja, pero tiene abonos en esta quincena" });
+      if (l.abonos > 0)
+        plan.saltadas.push({
+          persona: l.staff_name,
+          motivo: otraTienda ? "es de otra tienda, pero tiene abonos en esta quincena" : "ya no trabaja, pero tiene abonos en esta quincena",
+        });
       else plan.quitar.push({ lineId: l.id, persona: l.staff_name });
       continue;
     }
@@ -329,7 +346,7 @@ export function planAplicarSalarios(
   }
   const enQuincena = new Set(lineas.map((l) => l.staff_id));
   for (const p of personas) {
-    if (enQuincena.has(p.id) || !entraEnQuincena(p, startsOn)) continue;
+    if (enQuincena.has(p.id) || !entraEnQuincena(p, startsOn) || !esDeLaTienda(p, storeId)) continue;
     plan.agregar.push({ staffId: p.id, persona: p.name, role: p.role, base: Math.max(0, p.salario_quincenal), moneda: p.moneda });
   }
   return plan;
@@ -340,7 +357,7 @@ export function resumenAplicarSalarios(plan: Pick<PlanAplicarSalarios, "actualiz
   const personas = (n: number) => (n === 1 ? "1 persona" : `${n} personas`);
   const partes = [
     plan.actualizar.length ? `se actualizó la base de ${personas(plan.actualizar.length)}` : "",
-    plan.quitar.length ? `se quitó a ${personas(plan.quitar.length)} que ya no trabaja${plan.quitar.length === 1 ? "" : "n"}` : "",
+    plan.quitar.length ? `se quitó a ${personas(plan.quitar.length)} (ya no trabaja${plan.quitar.length === 1 ? "" : "n"} o ${plan.quitar.length === 1 ? "es" : "son"} de otra tienda)` : "",
     plan.agregar.length ? `se agregó a ${personas(plan.agregar.length)}` : "",
   ].filter(Boolean);
   const hecho = partes.length
