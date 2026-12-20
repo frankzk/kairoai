@@ -2128,3 +2128,15 @@ Mireva Costa Rica tiene cuentas publicitarias en dos portafolios comerciales de 
 El Publicador (`lib/marketing-publicador-server.ts`) arma un Graph por token (`graphsOf`) y cada lectura o escritura usa el token del portafolio de su cuenta (`graphOf(deps, cuenta)`): campañas, conjuntos, plantillas, subida de video e imagen, creativo, anuncio, activación y estados. La lista de cuentas junta las de los dos portafolios. `permisoDeEscritura` revisa `ads_management` en cada token y devuelve `{ permiso, sinPermiso }` con el nombre de la variable que no tiene permiso (nunca su valor); la pantalla lo muestra. `copiarConjunto` ahora recibe la cuenta.
 
 Los reportes de Marketing siguen leyendo solo el primer juego. Cada token necesita `ads_management`, `ads_read`, `pages_show_list`, `pages_read_engagement` y `pages_manage_ads`, con las páginas e Instagram de su portafolio asignados al usuario del sistema. Pruebas: «dos portafolios» en `tests/marketing-publicador-server.test.ts` y el estado en `tests/marketing-publicador-route.test.ts`.
+
+## Planilla solo en la pestaña Planilla (20/12/2026)
+
+Gastos tenía una subpestaña «Planilla» además de la pestaña Planilla, y confundía. Desde el #459 los dos lados ya eran el mismo dato, pero al revisar la base se vio que nunca se registró un abono en la pestaña Planilla: la 2.ª quincena de noviembre se cerró sin abonos y la 1.ª de diciembre sigue abierta sin abonos. El último gasto de planilla cargado a mano en Gastos es de agosto de 2026, así que el Cierre mensual de septiembre a diciembre no tiene planilla hasta que se registren esos abonos.
+
+- **Gastos** queda con Ads y Varios (`GASTOS_EN_GASTOS`, tipo `GastoEnGastos`). Se quitaron la subpestaña, su formulario de planilla y el botón «Personal».
+- **Pestaña Planilla** (`components/PlanillaTab.tsx`):
+  - Botón «Personal»: abre el mismo catálogo de personal de antes (`PayrollStaffModal`, ahora a nivel de la página). Al cerrarlo, la quincena se vuelve a leer (`revision`).
+  - «Pagos anteriores»: los pagos cargados a mano en Gastos antes de la pestaña, agrupados por mes y solo de lectura (`pagosAnterioresPorMes`). Siguen contando en el Cierre mensual de su mes.
+  - Aviso cuando una quincena se cerró sin abonos (`avisoSinAbonos` en `lib/planilla.ts`).
+- **API de gastos:** un gasto de planilla no se crea, ni se edita, ni se borra desde Gastos. Si viene de un abono, se anula el abono; si es un pago anterior, queda fijo (`MENSAJE_PAGO_ANTERIOR`). Ads y Varios se siguen editando.
+- Pruebas: `tests/planilla.test.ts` y `tests/expenses-route-planilla.test.ts`.

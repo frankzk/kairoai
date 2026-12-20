@@ -200,3 +200,50 @@ export function montoEnColones(moneda: string, monto: number, tipoCambio: number
   if (moneda === "CRC") return round2(monto);
   return round2(monto * (tipoCambio ?? 0));
 }
+
+/**
+ * Una quincena cerrada sin un solo abono no le dio nada a Gastos ni al Cierre
+ * mensual (20/12/2026: la 2.ª de noviembre se cerró así y el cierre quedó sin
+ * planilla). null cuando no hay nada que avisar.
+ */
+export function avisoSinAbonos(
+  periodo: { status: string } | null,
+  lineas: Array<{ totales: Pick<TotalesLinea, "total" | "abonado"> }>
+): string | null {
+  if (!periodo || !lineas.length) return null;
+  const abonado = lineas.reduce((s, l) => s + l.totales.abonado, 0);
+  if (abonado > 0) return null;
+  const aPagar = lineas.some((l) => l.totales.total > 0);
+  if (periodo.status === "cerrada")
+    return aPagar
+      ? "Esta quincena se cerró sin abonos: no entró nada a Gastos ni al Cierre mensual. Reábrela y registra lo que se pagó."
+      : "Esta quincena se cerró sin montos ni abonos: no entró nada a Gastos ni al Cierre mensual. Si se pagó, reábrela y registra los abonos.";
+  return null;
+}
+
+/** Un pago de planilla cargado a mano en Gastos, antes de la pestaña Planilla. */
+export interface PagoAnterior {
+  id: number;
+  expense_date: string;
+  month: string;
+  platform: string;
+  category: string;
+  description: string;
+  amount: number | string;
+}
+
+/** Los pagos anteriores por mes (el más reciente primero), con su total en colones. */
+export function pagosAnterioresPorMes<P extends PagoAnterior>(pagos: P[]): Array<{ mes: string; total: number; pagos: P[] }> {
+  const porMes = new Map<string, P[]>();
+  for (const p of pagos) {
+    const mes = p.month || p.expense_date.slice(0, 7);
+    porMes.set(mes, [...(porMes.get(mes) ?? []), p]);
+  }
+  return Array.from(porMes.entries())
+    .sort(([a], [b]) => b.localeCompare(a))
+    .map(([mes, lista]) => ({
+      mes,
+      total: round2(lista.reduce((s, p) => s + (Number(p.amount) || 0), 0)),
+      pagos: [...lista].sort((a, b) => b.expense_date.localeCompare(a.expense_date) || a.platform.localeCompare(b.platform, "es")),
+    }));
+}

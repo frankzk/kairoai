@@ -10,7 +10,7 @@ import {
 } from "@/lib/finance";
 import { getRequiredStoreFromBody, getRequiredStoreFromSearchParams } from "@/lib/stores";
 import { gastosQueVienenDeAbonos } from "@/lib/planilla-db";
-import { MENSAJE_GASTO_DE_ABONO, MENSAJE_PLANILLA_SOLO_EN_PLANILLA } from "@/lib/planilla-cierre";
+import { MENSAJE_GASTO_DE_ABONO, MENSAJE_PAGO_ANTERIOR, MENSAJE_PLANILLA_SOLO_EN_PLANILLA } from "@/lib/planilla-cierre";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -82,9 +82,12 @@ export async function PATCH(req: NextRequest) {
     if ((await gastosQueVienenDeAbonos([Number(id)])).has(Number(id))) {
       return NextResponse.json({ error: MENSAJE_GASTO_DE_ABONO }, { status: 409 });
     }
-    // Un gasto de planilla antiguo (cargado a mano) se puede corregir, pero
-    // ningún otro gasto puede pasar a ser de planilla.
-    if (updates.type === "payroll" && (await getExpenseType(Number(id), store.id)) !== "payroll") {
+    // La planilla vive solo en su pestaña (20/12/2026): un pago antiguo cargado
+    // a mano queda fijo, y ningún otro gasto puede pasar a ser de planilla.
+    if ((await getExpenseType(Number(id), store.id)) === "payroll") {
+      return NextResponse.json({ error: MENSAJE_PAGO_ANTERIOR }, { status: 409 });
+    }
+    if (updates.type === "payroll") {
       return NextResponse.json({ error: MENSAJE_PLANILLA_SOLO_EN_PLANILLA }, { status: 409 });
     }
     await updateExpense(Number(id), updates, store.id);
@@ -104,6 +107,9 @@ export async function DELETE(req: NextRequest) {
   try {
     if ((await gastosQueVienenDeAbonos([id])).has(id)) {
       return NextResponse.json({ error: MENSAJE_GASTO_DE_ABONO }, { status: 409 });
+    }
+    if ((await getExpenseType(id, store.id)) === "payroll") {
+      return NextResponse.json({ error: MENSAJE_PAGO_ANTERIOR }, { status: 409 });
     }
     await deleteExpense(id, store.id);
     return NextResponse.json({ ok: true });
