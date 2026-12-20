@@ -12,7 +12,9 @@ import {
   montoEnColones,
   nombreQuincena,
   notaGasto,
+  planAplicarSalarios,
   quincenaDe,
+  resumenAplicarSalarios,
   totalesLinea,
   type AjusteTipo,
   type TotalesLinea,
@@ -381,6 +383,62 @@ export async function agregarPersona(storeId: number, periodId: number, staffId:
     fail(error, "agregarPersona");
   }
   await evento(periodId, n((data as { id: unknown }).id), "persona_agregada", { persona: persona.name, base: persona.salario_quincenal, moneda: persona.moneda }, actor);
+}
+
+/**
+ * «Aplicar salarios» (20/12/2026): la quincena abierta toma el salario de
+ * «Personal y salarios» de cada persona sin abonos, quita a quien ya no
+ * trabaja (sin abonos) y agrega a quien falta. Lo que tiene abonos no se toca.
+ * Un solo evento en la bitácora con el detalle de cada cambio.
+ */
+export async function aplicarSalarios(storeId: number, periodId: number, actor: string): Promise<{ resumen: string }> {
+  const periodo = await periodoPorId(periodId);
+  abierta(periodo, storeId);
+  const { data, error } = await getDB()
+    .from("payroll_lines")
+    .select("id,staff_id,staff_name,base,moneda,payroll_payments(id),payroll_adjustments(id)")
+    .eq("period_id", periodId);
+  if (error) fail(error, "aplicarSalarios");
+  const lineas = ((data ?? []) as Array<Record<string, unknown>>).map((r) => ({
+    id: n(r.id),
+    staff_id: n(r.staff_id),
+    staff_name: String(r.staff_name ?? ""),
+    base: n(r.base),
+    moneda: String(r.moneda ?? "PEN"),
+    abonos: Array.isArray(r.payroll_payments) ? r.payroll_payments.length : 0,
+    ajustes: Array.isArray(r.payroll_adjustments) ? r.payroll_adjustments.length : 0,
+  }));
+  const plan = planAplicarSalarios(lineas, await listarPersonas(), periodo.starts_on);
+  const ahora = new Date().toISOString();
+  for (const a of plan.actualizar) {
+    const { error: e } = await getDB().from("payroll_lines").update({ base: a.despues, moneda: a.moneda, updated_at: ahora }).eq("id", a.lineId);
+    if (e) fail(e, "aplicarSalarios base");
+  }
+  if (plan.quitar.length) {
+    const { error: e } = await getDB().from("payroll_lines").delete().in("id", plan.quitar.map((q) => q.lineId));
+    if (e) fail(e, "aplicarSalarios quitar");
+  }
+  if (plan.agregar.length) {
+    const { error: e } = await getDB().from("payroll_lines").insert(
+      plan.agregar.map((x) => ({ period_id: periodId, staff_id: x.staffId, staff_name: x.persona, staff_role: x.role, base: x.base, moneda: x.moneda }))
+    );
+    if (e) fail(e, "aplicarSalarios agregar");
+  }
+  const resumen = resumenAplicarSalarios(plan);
+  if (plan.actualizar.length || plan.quitar.length || plan.agregar.length)
+    await evento(
+      periodId,
+      null,
+      "salarios_aplicados",
+      {
+        actualizadas: plan.actualizar.map((a) => ({ persona: a.persona, antes: a.antes, despues: a.despues, moneda: a.moneda })),
+        quitadas: plan.quitar.map((q) => q.persona),
+        agregadas: plan.agregar.map((x) => x.persona),
+        sin_tocar: plan.saltadas,
+      },
+      actor
+    );
+  return { resumen };
 }
 
 export async function quitarPersona(storeId: number, lineId: number, actor: string): Promise<void> {

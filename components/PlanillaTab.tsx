@@ -84,6 +84,7 @@ const ACCION_LABEL: Record<string, string> = {
   abono_anulado: "Anuló un abono de",
   quincena_cerrada: "Cerró la quincena",
   quincena_reabierta: "Reabrió la quincena",
+  salarios_aplicados: "Aplicó los salarios",
 };
 
 function describirEvento(e: Evento): string {
@@ -94,6 +95,10 @@ function describirEvento(e: Evento): string {
   switch (e.action) {
     case "quincena_creada":
       return `Creó la quincena con ${d.personas ?? 0} personas`;
+    case "salarios_aplicados": {
+      const cuantas = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+      return `Aplicó los salarios: ${cuantas(d.actualizadas)} bases, ${cuantas(d.quitadas)} quitadas, ${cuantas(d.agregadas)} agregadas`;
+    }
     case "base_cambiada":
       return `Cambió la base de${persona}: ${formatoMonto(Number(d.antes ?? 0), moneda)} → ${formatoMonto(Number(d.despues ?? 0), moneda)}`;
     case "ajuste_agregado":
@@ -204,6 +209,29 @@ export function PlanillaTab({
     [storeCode, cargar]
   );
 
+  /** Toma los salarios de «Personal y salarios» y dice qué cambió (o qué no se tocó). */
+  const aplicarSalarios = useCallback(
+    async (periodId: number) => {
+      setOcupado(true);
+      setAviso("");
+      try {
+        const res = await fetch("/api/finance/planilla", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ store: storeCode, accion: "aplicar_salarios", period_id: periodId }),
+        });
+        const json = (await res.json().catch(() => ({}))) as { error?: string; resumen?: string };
+        setAviso(res.ok ? json.resumen || "Salarios aplicados." : json.error || "No se pudo aplicar los salarios.");
+      } catch {
+        setAviso("Sin conexión. Vuelve a intentarlo.");
+      } finally {
+        setOcupado(false);
+        await cargar();
+      }
+    },
+    [storeCode, cargar]
+  );
+
   const periodo = datos?.periodo ?? null;
   const lineas = useMemo(() => datos?.lineas ?? [], [datos]);
   const resumen = useMemo(() => totalesQuincena(lineas), [lineas]);
@@ -292,6 +320,28 @@ export function PlanillaTab({
               <Button variant="outline" size="sm" className="gap-1.5" onClick={exportar}>
                 <Download className="h-3.5 w-3.5" /> Exportar
               </Button>
+              {editable && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="gap-1.5"
+                  disabled={ocupado}
+                  title="La quincena toma el salario de «Personal y salarios». No toca a quien ya tiene abonos."
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        `¿Aplicar los salarios de «Personal y salarios» a la quincena ${nombreQuincena(quincena)}?\n\n` +
+                          "· Cada persona sin abonos toma su salario base.\n" +
+                          "· Se quita a quien ya no trabaja (sin abonos) y se agrega a quien falta.\n" +
+                          "· Quien ya tiene abonos no se toca.\n\nQueda en la bitácora."
+                      )
+                    )
+                      void aplicarSalarios(periodo.id);
+                  }}
+                >
+                  <Wallet className="h-3.5 w-3.5" /> Aplicar salarios
+                </Button>
+              )}
               {editable ? (
                 <Button
                   size="sm"

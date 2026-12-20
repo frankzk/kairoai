@@ -2140,3 +2140,19 @@ Gastos tenía una subpestaña «Planilla» además de la pestaña Planilla, y co
   - Aviso cuando una quincena se cerró sin abonos (`avisoSinAbonos` en `lib/planilla.ts`).
 - **API de gastos:** un gasto de planilla no se crea, ni se edita, ni se borra desde Gastos. Si viene de un abono, se anula el abono; si es un pago anterior, queda fijo (`MENSAJE_PAGO_ANTERIOR`). Ads y Varios se siguen editando.
 - Pruebas: `tests/planilla.test.ts` y `tests/expenses-route-planilla.test.ts`.
+
+## Planilla › «Aplicar salarios» (20/12/2026)
+
+La quincena 1–15 de diciembre se creó con las 34 personas en base 0, porque nadie tenía salario cargado en «Personal y salarios». Para arreglarla había que cambiar cada base a mano y quitar una por una a quien ya no trabajaba.
+
+Botón **Aplicar salarios** en una quincena abierta (acción `aplicar_salarios` de `/api/finance/planilla`). El plan es puro (`planAplicarSalarios` en `lib/planilla.ts`) y la base lo aplica con `aplicarSalarios` en `lib/planilla-db.ts`:
+
+- **Cada persona sin abonos** toma su salario y moneda de «Personal y salarios».
+  - Si la persona no tiene salario, no se pone su base en 0.
+  - La moneda solo cambia si la persona no tiene ajustes.
+- **Quien ya no trabaja** (según `entraEnQuincena`) se quita si no tiene abonos.
+- **Quien trabaja y no estaba** en la quincena se agrega.
+- **Quien ya tiene abonos no se toca.** Además, la llave `on delete restrict` de `payroll_payments` impide borrar una línea con abonos.
+- Queda **un evento** `salarios_aplicados` en la bitácora, con el detalle de cada cambio, y la pantalla muestra el resumen (`resumenAplicarSalarios`).
+
+Pruebas: `tests/planilla-aplicar-salarios.test.ts`.
