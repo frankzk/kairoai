@@ -2182,3 +2182,12 @@ El aviso de lo que se acaba de hacer («Abono registrado a…») quedaba fijo ar
 - Con el puntero encima no se va.
 
 Pruebas: «cuánto dura el aviso flotante» en `tests/planilla.test.ts`.
+
+## Planilla: «Personal y salarios» se caía al abrirla (20/12/2026)
+
+Desde el #483 (la tienda de cada persona), al pulsar «Personal y salarios» la página mostraba «Application error: a client-side exception has occurred». El panel `Salarios` armaba sus filas con la lista de la tienda **antes** de declararla (`Cannot access 'personas' before initialization`). TypeScript no lo marca dentro de una función, y ninguna prueba dibujaba el panel.
+
+- Las filas se arman con todas las personas (`filaDeSalario`), y una persona sin fila usa lo guardado. Así, quien llega desde otra tienda con el selector tampoco rompe la pantalla.
+- `tests/planilla-pantallas.test.ts` dibuja de verdad `Salarios`, `AvisoFlotante` y `PagosAnteriores`. Con el código anterior falla con ese mismo error.
+
+Regla para lo que sigue: una pantalla nueva o cambiada lleva una prueba que la dibuje (`renderToStaticMarkup`), no solo pruebas de su lógica.
