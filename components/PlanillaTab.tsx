@@ -524,7 +524,7 @@ export function PlanillaTab({
  * Los pagos de planilla que se cargaban a mano en Gastos antes de esta
  * pestaña. Solo lectura: siguen contando en el Cierre mensual de su mes.
  */
-function PagosAnteriores({ pagos }: { pagos: PagoAnterior[] }) {
+export function PagosAnteriores({ pagos }: { pagos: PagoAnterior[] }) {
   const meses = useMemo(() => pagosAnterioresPorMes(pagos), [pagos]);
   const total = meses.reduce((s, m) => s + m.total, 0);
   const ultimo = meses[0]?.mes ?? "";
@@ -585,7 +585,7 @@ function PagosAnteriores({ pagos }: { pagos: PagoAnterior[] }) {
  * puntero encima no se va. Queda por encima del panel de la persona: antes el
  * aviso salía en la página, detrás del panel.
  */
-function AvisoFlotante({ texto, error, onClose }: { texto: string; error: boolean; onClose: () => void }) {
+export function AvisoFlotante({ texto, error, onClose }: { texto: string; error: boolean; onClose: () => void }) {
   const [encima, setEncima] = useState(false);
   const duracion = duracionDelAviso(texto, error);
   useEffect(() => {
@@ -976,7 +976,10 @@ function Bitacora({ eventos, onClose }: { eventos: Evento[]; onClose: () => void
   );
 }
 
-function Salarios({
+/** Lo editable de una persona en «Personal y salarios», tal como está guardado. */
+const filaDeSalario = (p: PersonaPlanilla) => ({ salario: String(p.salario_quincenal || ""), moneda: p.moneda || "PEN", metodo: p.metodo_pago, cuenta: p.cuenta_pago });
+
+export function Salarios({
   personas: todas,
   storeId,
   accion,
@@ -988,9 +991,10 @@ function Salarios({
   accion: (nombre: string, payload: Record<string, unknown>, ok?: string) => Promise<boolean>;
   onClose: () => void;
 }) {
-  const [filas, setFilas] = useState(() =>
-    Object.fromEntries(personas.map((p) => [p.id, { salario: String(p.salario_quincenal || ""), moneda: p.moneda || "PEN", metodo: p.metodo_pago, cuenta: p.cuenta_pago }]))
-  );
+  // De TODAS las personas, no solo las de esta tienda: quien llega desde otra
+  // tienda con el selector también necesita su fila. (20/12/2026: aquí se usaba
+  // la lista de la tienda antes de armarla y la pantalla se caía al abrirla.)
+  const [filas, setFilas] = useState(() => Object.fromEntries(todas.map((p) => [p.id, filaDeSalario(p)])));
   const [guardando, setGuardando] = useState<number | null>(null);
   const personas = todas.filter((p) => esDeLaTienda(p, storeId));
   const deOtras = todas.filter((p) => p.active && !esDeLaTienda(p, storeId));
@@ -1030,8 +1034,8 @@ function Salarios({
   const dadasDeBaja = personas.filter((p) => !p.active);
   const fechaCorta = (iso: string) => iso.split("-").reverse().join("/");
   const cambio = (p: PersonaPlanilla) => {
-    const f = filas[p.id];
-    return f && (Number(f.salario || 0) !== p.salario_quincenal || f.moneda !== p.moneda || f.metodo !== p.metodo_pago || f.cuenta !== p.cuenta_pago);
+    const f = filas[p.id] ?? filaDeSalario(p);
+    return (Number(f.salario || 0) !== p.salario_quincenal || f.moneda !== p.moneda || f.metodo !== p.metodo_pago || f.cuenta !== p.cuenta_pago);
   };
   return (
     <Panel
@@ -1041,7 +1045,7 @@ function Salarios({
     >
       <ul className="divide-y divide-border rounded-lg border border-border">
         {personas.filter((p) => p.active).map((p) => {
-          const f = filas[p.id];
+          const f = filas[p.id] ?? filaDeSalario(p);
           return (
             <li key={p.id} className="space-y-2 px-3 py-3">
               <div className="flex items-center justify-between gap-2">
