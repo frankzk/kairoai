@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  AVISO_MS,
   avisoSinAbonos,
+  duracionDelAviso,
   formatoMonto,
   pagosAnterioresPorMes,
   montoEnColones,
@@ -132,5 +134,23 @@ describe("pagos anteriores (cargados a mano en Gastos)", () => {
 
   it("sin pagos, sin meses", () => {
     expect(pagosAnterioresPorMes([])).toEqual([]);
+  });
+});
+
+// 20/12/2026: el aviso de lo que se acaba de hacer pasó a flotar abajo a la
+// derecha y se va solo; antes quedaba fijo arriba de la quincena.
+describe("cuánto dura el aviso flotante", () => {
+  it("un aviso corto se va a los 5 segundos", () => {
+    expect(AVISO_MS).toBe(5000);
+    expect(duracionDelAviso("Abono registrado a Persona A.", false)).toBe(5000);
+  });
+
+  it("un resumen largo dura lo que toma leerlo, hasta 20 segundos", () => {
+    expect(duracionDelAviso("x".repeat(200), false)).toBe(12000);
+    expect(duracionDelAviso("x".repeat(2000), false)).toBe(20000);
+  });
+
+  it("un error no se va solo", () => {
+    expect(duracionDelAviso("No se pudo guardar.", true)).toBeNull();
   });
 });

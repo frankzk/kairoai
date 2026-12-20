@@ -368,3 +368,20 @@ export function resumenAplicarSalarios(plan: Pick<PlanAplicarSalarios, "actualiz
     : "";
   return `${hecho.charAt(0).toUpperCase()}${hecho.slice(1)}${sinTocar}`;
 }
+
+/* ------------------------------------------------ Aviso flotante (20/12/2026) */
+
+/** Lo que dura a la vista un aviso corto de la planilla. */
+export const AVISO_MS = 5000;
+const AVISO_MAX_MS = 20000;
+
+/**
+ * Cuánto se queda a la vista el aviso flotante de la planilla. Uno corto
+ * («Abono registrado a…»), 5 segundos. Uno largo (el resumen de «Aplicar
+ * salarios» con la lista de lo que no se tocó), lo que toma leerlo, hasta 20
+ * segundos. Un error no se va solo (null): se cierra a mano, para no perderlo.
+ */
+export function duracionDelAviso(texto: string, esError: boolean): number | null {
+  if (esError) return null;
+  return Math.min(AVISO_MAX_MS, Math.max(AVISO_MS, texto.length * 60));
+}

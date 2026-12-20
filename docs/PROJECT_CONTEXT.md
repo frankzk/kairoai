@@ -2171,3 +2171,14 @@ El personal era una sola lista para todas las tiendas. Una asesora que cobra en 
 - **Avisos:** al cambiar de quincena se borra el aviso. Antes, «Abono registrado a…» de diciembre seguía visible en noviembre.
 
 Pruebas: «cada planilla solo toma a la gente de su tienda» en `tests/planilla-aplicar-salarios.test.ts`.
+
+## Planilla: el aviso flota abajo a la derecha (20/12/2026)
+
+El aviso de lo que se acaba de hacer («Abono registrado a…») quedaba fijo arriba de la quincena hasta cerrarlo a mano, y detrás del panel de la persona. Ahora es un aviso flotante (`AvisoFlotante` en `components/PlanillaTab.tsx`), abajo a la derecha y por encima del panel:
+
+- Un aviso corto se va solo a los **5 segundos**.
+- Uno largo (el resumen de «Aplicar salarios») dura lo que toma leerlo, hasta 20 segundos (`duracionDelAviso` en `lib/planilla.ts`).
+- Un **error no se va solo**: se cierra a mano.
+- Con el puntero encima no se va.
+
+Pruebas: «cuánto dura el aviso flotante» en `tests/planilla.test.ts`.

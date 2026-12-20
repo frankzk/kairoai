@@ -25,6 +25,7 @@ import { Input } from "@/components/ui/input";
 import {
   AJUSTES,
   avisoSinAbonos,
+  duracionDelAviso,
   esDeLaTienda,
   ESTADO_PAGO_LABEL,
   etiquetaAjuste,
@@ -161,7 +162,9 @@ export function PlanillaTab({
   const [datos, setDatos] = useState<Datos | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState("");
-  const [aviso, setAviso] = useState("");
+  // El aviso flotante (abajo a la derecha). Un error se queda hasta cerrarlo.
+  const [aviso, setAvisoActual] = useState<{ texto: string; error: boolean } | null>(null);
+  const setAviso = useCallback((texto: string, error = false) => setAvisoActual(texto ? { texto, error } : null), []);
   const [abierta, setAbierta] = useState<number | null>(null);
   const [verSalarios, setVerSalarios] = useState(false);
   const [verBitacora, setVerBitacora] = useState(false);
@@ -189,7 +192,7 @@ export function PlanillaTab({
   // Un aviso es de la quincena donde se hizo el cambio: al moverse, se borra.
   useEffect(() => {
     setAviso("");
-  }, [quincena]);
+  }, [quincena, setAviso]);
 
   // Al cerrar el catálogo de personal, las personas pudieron cambiar.
   const revisionVista = useRef(revision);
@@ -206,14 +209,14 @@ export function PlanillaTab({
       const fallo = await enviar(storeCode, nombre, payload);
       setOcupado(false);
       if (fallo) {
-        setAviso(fallo);
+        setAviso(fallo, true);
         return false;
       }
       if (ok) setAviso(ok);
       await cargar();
       return true;
     },
-    [storeCode, cargar]
+    [storeCode, cargar, setAviso]
   );
 
   /** Toma los salarios de «Personal y salarios» y dice qué cambió (o qué no se tocó). */
@@ -228,15 +231,16 @@ export function PlanillaTab({
           body: JSON.stringify({ store: storeCode, accion: "aplicar_salarios", period_id: periodId }),
         });
         const json = (await res.json().catch(() => ({}))) as { error?: string; resumen?: string };
-        setAviso(res.ok ? json.resumen || "Salarios aplicados." : json.error || "No se pudo aplicar los salarios.");
+        if (res.ok) setAviso(json.resumen || "Salarios aplicados.");
+        else setAviso(json.error || "No se pudo aplicar los salarios.", true);
       } catch {
-        setAviso("Sin conexión. Vuelve a intentarlo.");
+        setAviso("Sin conexión. Vuelve a intentarlo.", true);
       } finally {
         setOcupado(false);
         await cargar();
       }
     },
-    [storeCode, cargar]
+    [storeCode, cargar, setAviso]
   );
 
   const periodo = datos?.periodo ?? null;
@@ -383,14 +387,7 @@ export function PlanillaTab({
         </div>
       </div>
 
-      {aviso && (
-        <p role="status" className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/60 px-3 py-2 text-[13px] text-foreground">
-          {aviso}
-          <button type="button" onClick={() => setAviso("")} aria-label="Cerrar aviso" className="text-muted-foreground hover:text-foreground">
-            <X className="h-4 w-4" />
-          </button>
-        </p>
-      )}
+      {aviso && <AvisoFlotante key={aviso.texto} texto={aviso.texto} error={aviso.error} onClose={() => setAviso("")} />}
 
       {error ? (
         <div className="rounded-lg border border-border bg-card px-4 py-6 text-[13px] text-muted-foreground">
@@ -578,6 +575,44 @@ function PagosAnteriores({ pagos }: { pagos: PagoAnterior[] }) {
         </table>
       </div>
     </details>
+  );
+}
+
+/**
+ * El aviso de lo que se acaba de hacer («Abono registrado a…»), flotando abajo
+ * a la derecha (20/12/2026). Se va solo a los 5 segundos; uno largo dura lo que
+ * toma leerlo, y un error se queda hasta cerrarlo (`duracionDelAviso`). Con el
+ * puntero encima no se va. Queda por encima del panel de la persona: antes el
+ * aviso salía en la página, detrás del panel.
+ */
+function AvisoFlotante({ texto, error, onClose }: { texto: string; error: boolean; onClose: () => void }) {
+  const [encima, setEncima] = useState(false);
+  const duracion = duracionDelAviso(texto, error);
+  useEffect(() => {
+    if (duracion == null || encima) return;
+    const reloj = window.setTimeout(onClose, duracion);
+    return () => window.clearTimeout(reloj);
+  }, [duracion, encima, onClose]);
+  return (
+    <div
+      role={error ? "alert" : "status"}
+      onMouseEnter={() => setEncima(true)}
+      onMouseLeave={() => setEncima(false)}
+      className={cn(
+        "fixed inset-x-4 bottom-4 z-[60] flex items-start gap-2.5 rounded-lg border bg-card px-3.5 py-3 text-[13px] text-foreground shadow-lg sm:left-auto sm:right-4 sm:w-full sm:max-w-sm",
+        error ? "border-rose-500/50" : "border-border"
+      )}
+    >
+      {error ? (
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+      ) : (
+        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+      )}
+      <p className="min-w-0 flex-1 break-words">{texto}</p>
+      <button type="button" onClick={onClose} aria-label="Cerrar aviso" className="-mr-1 shrink-0 rounded text-muted-foreground hover:text-foreground">
+        <X className="h-4 w-4" />
+      </button>
+    </div>
   );
 }
 
