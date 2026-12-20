@@ -247,3 +247,107 @@ export function pagosAnterioresPorMes<P extends PagoAnterior>(pagos: P[]): Array
       pagos: [...lista].sort((a, b) => b.expense_date.localeCompare(a.expense_date) || a.platform.localeCompare(b.platform, "es")),
     }));
 }
+
+/* ------------------------------------------------ Aplicar salarios (20/12/2026) */
+
+export interface LineaParaAplicar {
+  id: number;
+  staff_id: number;
+  staff_name: string;
+  base: number;
+  moneda: string;
+  /** Abonos registrados (vigentes o anulados). */
+  abonos: number;
+  ajustes: number;
+}
+
+export interface PersonaParaAplicar {
+  id: number;
+  name: string;
+  role: string;
+  active: boolean;
+  fecha_salida?: string | null;
+  salario_quincenal: number;
+  moneda: string;
+}
+
+export interface PlanAplicarSalarios {
+  /** Base (y moneda) que cambian, de personas sin abonos. */
+  actualizar: Array<{ lineId: number; persona: string; antes: number; despues: number; monedaAntes: string; moneda: string }>;
+  /** Ya no trabajan en esta quincena y no tienen abonos. */
+  quitar: Array<{ lineId: number; persona: string }>;
+  /** Trabajan en esta quincena y no estaban. */
+  agregar: Array<{ staffId: number; persona: string; role: string; base: number; moneda: string }>;
+  /** Lo que no se toca, y por qué. */
+  saltadas: Array<{ persona: string; motivo: string }>;
+}
+
+/**
+ * Qué cambia en una quincena abierta al aplicar los salarios de «Personal y
+ * salarios». Nunca toca a quien ya tiene abonos (lo pagado no se rehace) ni
+ * pone en 0 una base cargada a mano cuando la persona no tiene salario.
+ * La moneda solo cambia si la persona no tiene ajustes (están en esa moneda).
+ */
+export function planAplicarSalarios(
+  lineas: LineaParaAplicar[],
+  personas: PersonaParaAplicar[],
+  startsOn: string
+): PlanAplicarSalarios {
+  const plan: PlanAplicarSalarios = { actualizar: [], quitar: [], agregar: [], saltadas: [] };
+  const porId = new Map(personas.map((p) => [p.id, p]));
+  for (const l of lineas) {
+    const p = porId.get(l.staff_id);
+    const sigue = p ? entraEnQuincena(p, startsOn) : false;
+    if (!sigue) {
+      if (l.abonos > 0) plan.saltadas.push({ persona: l.staff_name, motivo: "ya no trabaja, pero tiene abonos en esta quincena" });
+      else plan.quitar.push({ lineId: l.id, persona: l.staff_name });
+      continue;
+    }
+    const persona = p as PersonaParaAplicar;
+    if (!(persona.salario_quincenal > 0)) {
+      if (l.base <= 0) plan.saltadas.push({ persona: l.staff_name, motivo: "no tiene salario en «Personal y salarios»" });
+      continue;
+    }
+    const otraMoneda = persona.moneda !== l.moneda;
+    if (persona.salario_quincenal === l.base && !otraMoneda) continue;
+    if (l.abonos > 0) {
+      plan.saltadas.push({ persona: l.staff_name, motivo: "ya tiene abonos: su base se cambia a mano" });
+      continue;
+    }
+    if (otraMoneda && l.ajustes > 0) {
+      plan.saltadas.push({ persona: l.staff_name, motivo: `tiene ajustes en ${l.moneda} y su salario es en ${persona.moneda}` });
+      continue;
+    }
+    plan.actualizar.push({
+      lineId: l.id,
+      persona: l.staff_name,
+      antes: l.base,
+      despues: persona.salario_quincenal,
+      monedaAntes: l.moneda,
+      moneda: persona.moneda,
+    });
+  }
+  const enQuincena = new Set(lineas.map((l) => l.staff_id));
+  for (const p of personas) {
+    if (enQuincena.has(p.id) || !entraEnQuincena(p, startsOn)) continue;
+    plan.agregar.push({ staffId: p.id, persona: p.name, role: p.role, base: Math.max(0, p.salario_quincenal), moneda: p.moneda });
+  }
+  return plan;
+}
+
+/** «Se actualizó la base de 8 personas, se quitó a 3 y se agregó a 1.» */
+export function resumenAplicarSalarios(plan: Pick<PlanAplicarSalarios, "actualizar" | "quitar" | "agregar" | "saltadas">): string {
+  const personas = (n: number) => (n === 1 ? "1 persona" : `${n} personas`);
+  const partes = [
+    plan.actualizar.length ? `se actualizó la base de ${personas(plan.actualizar.length)}` : "",
+    plan.quitar.length ? `se quitó a ${personas(plan.quitar.length)} que ya no trabaja${plan.quitar.length === 1 ? "" : "n"}` : "",
+    plan.agregar.length ? `se agregó a ${personas(plan.agregar.length)}` : "",
+  ].filter(Boolean);
+  const hecho = partes.length
+    ? `${partes.join(", ").replace(/, ([^,]*)$/, " y $1")}.`
+    : "No había nada que cambiar.";
+  const sinTocar = plan.saltadas.length
+    ? ` Sin tocar: ${plan.saltadas.map((s) => `${s.persona} (${s.motivo})`).join("; ")}.`
+    : "";
+  return `${hecho.charAt(0).toUpperCase()}${hecho.slice(1)}${sinTocar}`;
+}

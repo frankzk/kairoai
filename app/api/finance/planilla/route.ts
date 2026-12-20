@@ -6,6 +6,7 @@ import {
   agregarAjuste,
   agregarPersona,
   anularAbono,
+  aplicarSalarios,
   cambiarBase,
   cerrarQuincena,
   crearQuincena,
@@ -105,6 +106,11 @@ export async function POST(req: NextRequest) {
         if (!id(body.period_id) || !id(body.staff_id)) return NextResponse.json({ error: "Faltan datos." }, { status: 400 });
         await agregarPersona(store.id, id(body.period_id), id(body.staff_id), actor);
         break;
+      }
+      case "aplicar_salarios": {
+        if (!id(body.period_id)) return NextResponse.json({ error: "Faltan datos." }, { status: 400 });
+        const r = await aplicarSalarios(store.id, id(body.period_id), actor);
+        return NextResponse.json({ ok: true, ...r });
       }
       case "quitar_persona": {
         if (!id(body.line_id)) return NextResponse.json({ error: "Faltan datos." }, { status: 400 });
