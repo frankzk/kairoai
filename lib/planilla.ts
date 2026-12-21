@@ -10,6 +10,8 @@
 // Puro (sin base ni red): lo usan la ruta /api/finance/planilla y la pestaña
 // Planilla de Gestión. Se prueba en tests/planilla.test.ts.
 
+import { notaDeConversion } from "./gasto-moneda";
+
 export type AjusteTipo = "extra" | "bono" | "comision" | "otro_suma" | "rebajo" | "ccss" | "otro_resta";
 
 export const AJUSTES: Array<{ value: AjusteTipo; label: string; signo: 1 | -1 }> = [
@@ -174,7 +176,7 @@ export function puedeCerrar(lineas: Array<{ totales: TotalesLinea }>): boolean {
   return lineas.length > 0 && lineas.every((l) => l.totales.saldo <= 0);
 }
 
-const SIMBOLO: Record<string, string> = { CRC: "₡", USD: "US$ ", PEN: "S/ " };
+const SIMBOLO: Record<string, string> = { CRC: "₡", USD: "US$ ", PEN: "S/ ", HNL: "L " };
 
 export function formatoMonto(monto: number, moneda: string): string {
   const symbol = SIMBOLO[moneda] ?? `${moneda} `;
@@ -183,21 +185,23 @@ export function formatoMonto(monto: number, moneda: string): string {
 }
 
 /** Monedas de pago. Soles primero: el equipo cobra en soles. */
-export const MONEDAS = ["PEN", "CRC", "USD"] as const;
+export const MONEDAS = ["PEN", "CRC", "USD", "HNL"] as const;
 export type Moneda = (typeof MONEDAS)[number];
 export const esMoneda = (v: unknown): v is Moneda => (MONEDAS as readonly string[]).includes(String(v));
 
-/** Nota del gasto en colones, en el formato que Gastos ya sabe leer. */
-export function notaGasto(moneda: string, monto: number, tipoCambio: number | null, nota: string): string {
-  if (moneda === "CRC" || !tipoCambio) return nota;
-  return [`Monto original: ${moneda} ${monto.toFixed(2)}`, `Tipo de cambio ${moneda}->CRC: ${tipoCambio}`, nota ? `Nota: ${nota}` : ""]
-    .filter(Boolean)
-    .join("\n");
+/**
+ * Nota del gasto, en el formato que Gastos ya sabe leer. El gasto queda en la
+ * moneda de la tienda (21/12/2026): antes era siempre colones, también en
+ * Honduras, que cuenta en lempiras.
+ */
+export function notaGasto(moneda: string, monto: number, tipoCambio: number | null, nota: string, monedaTienda = "CRC"): string {
+  if (moneda === monedaTienda || !tipoCambio) return nota;
+  return notaDeConversion(moneda, monedaTienda, monto, tipoCambio, nota);
 }
 
-/** Monto en colones de un abono. */
-export function montoEnColones(moneda: string, monto: number, tipoCambio: number | null): number {
-  if (moneda === "CRC") return round2(monto);
+/** Monto de un abono en la moneda de la tienda, que es como va a Gastos. */
+export function montoEnTienda(moneda: string, monto: number, tipoCambio: number | null, monedaTienda = "CRC"): number {
+  if (moneda === monedaTienda) return round2(monto);
   return round2(monto * (tipoCambio ?? 0));
 }
 

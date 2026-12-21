@@ -5,7 +5,7 @@ import {
   duracionDelAviso,
   formatoMonto,
   pagosAnterioresPorMes,
-  montoEnColones,
+  montoEnTienda,
   moverQuincena,
   notaGasto,
   nombreQuincena,
@@ -81,8 +81,8 @@ describe("totales por persona", () => {
   });
 
   it("convierte el abono a colones con la nota que Gastos lee", () => {
-    expect(montoEnColones("PEN", 1200, 141.25)).toBe(169500);
-    expect(montoEnColones("CRC", 50000, null)).toBe(50000);
+    expect(montoEnTienda("PEN", 1200, 141.25)).toBe(169500);
+    expect(montoEnTienda("CRC", 50000, null)).toBe(50000);
     expect(notaGasto("PEN", 1200, 141.25, "Abono 1")).toBe("Monto original: PEN 1200.00\nTipo de cambio PEN->CRC: 141.25\nNota: Abono 1");
     expect(notaGasto("CRC", 50000, null, "x")).toBe("x");
   });

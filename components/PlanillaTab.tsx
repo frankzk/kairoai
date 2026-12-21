@@ -32,7 +32,7 @@ import {
   formatoMonto,
   METODOS_PAGO,
   MONEDAS,
-  montoEnColones,
+  montoEnTienda,
   moverQuincena,
   nombreQuincena,
   pagosAnterioresPorMes,
@@ -45,6 +45,7 @@ import {
   type EstadoPago,
 } from "@/lib/planilla";
 import type { Evento, Linea, Periodo, PersonaPlanilla } from "@/lib/planilla-db";
+import { formatoDeTasa, nombreDeMoneda } from "@/lib/gasto-moneda";
 import { FINANCE_STORES } from "@/lib/store-config";
 import { mesesDelCierre, textoMotivo, type CierrePlanilla } from "@/lib/planilla-cierre";
 import { cn } from "@/lib/utils";
@@ -95,6 +96,8 @@ function describirEvento(e: Evento): string {
   const persona = typeof d.persona === "string" ? ` ${d.persona}` : "";
   const moneda = typeof d.moneda === "string" ? d.moneda : "PEN";
   const monto = typeof d.monto === "number" ? ` · ${formatoMonto(d.monto, moneda)}` : "";
+  // Moneda en que el abono fue a Gastos: la de la tienda. Los de antes del 21/12/2026 no la guardan y eran colones.
+  const monedaGasto = typeof d.moneda_gasto === "string" ? d.moneda_gasto : "CRC";
   switch (e.action) {
     case "quincena_creada":
       return `Creó la quincena con ${d.personas ?? 0} personas`;
@@ -109,7 +112,7 @@ function describirEvento(e: Evento): string {
       return `${ACCION_LABEL[e.action]}${persona}: ${d.tipo ?? ""}${monto}${d.detalle ? ` (${d.detalle})` : ""}`;
     case "abono_registrado":
       return `Registró un abono a${persona}${monto}${d.metodo ? ` por ${d.metodo}` : ""}${d.referencia ? ` · ref. ${d.referencia}` : ""}${
-        typeof d.colones === "number" && moneda !== "CRC" ? ` (${formatoMonto(d.colones, "CRC")} en Gastos)` : ""
+        typeof d.colones === "number" && moneda !== monedaGasto ? ` (${formatoMonto(d.colones, monedaGasto)} en Gastos)` : ""
       }`;
     case "abono_anulado":
       return `Anuló un abono de${persona}${monto}: ${d.motivo ?? ""}`;
@@ -139,7 +142,7 @@ async function enviar(store: string, accion: string, datos: Record<string, unkno
 /**
  * Planilla quincenal: cuanto se le paga a cada persona (base + extras -
  * rebajos), los abonos registrados y el saldo, con su bitacora. Cada abono
- * crea su gasto de planilla en colones (Gastos y Cierre mensual).
+ * crea su gasto de planilla en la moneda de la tienda (Gastos y Cierre mensual).
  */
 export function PlanillaTab({
   storeCode,
@@ -248,7 +251,10 @@ export function PlanillaTab({
   const resumen = useMemo(() => totalesQuincena(lineas), [lineas]);
   const linea = lineas.find((l) => l.id === abierta) ?? null;
   // Tienda de la planilla (20/12/2026): cada quincena solo toma a su gente.
-  const storeId = FINANCE_STORES.find((x) => x.code === storeCode)?.id ?? null;
+  const tienda = FINANCE_STORES.find((x) => x.code === storeCode);
+  const storeId = tienda?.id ?? null;
+  // Los abonos van a Gastos en la moneda de la tienda (lempiras en Honduras).
+  const monedaTienda = tienda?.currency ?? "CRC";
   const activos = (datos?.personas ?? []).filter((p) => p.active && esDeLaTienda(p, storeId));
   const editable = periodo?.status === "abierta";
 
@@ -434,7 +440,7 @@ export function PlanillaTab({
                 ])
               )}
             </dl>
-            {datos?.cierre && datos.cierre.abonos > 0 && <EstadoCierre cierre={datos.cierre} lineas={datos.lineas} />}
+            {datos?.cierre && datos.cierre.abonos > 0 && <EstadoCierre cierre={datos.cierre} lineas={datos.lineas} moneda={monedaTienda} />}
           </div>
           {avisoSinAbonos(periodo, lineas) && (
             <p role="alert" className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-[13px] text-amber-200">
@@ -507,6 +513,7 @@ export function PlanillaTab({
       {linea && periodo && (
         <DetallePersona
           linea={linea}
+          monedaTienda={monedaTienda}
           editable={editable}
           ocupado={ocupado}
           eventos={(datos?.eventos ?? []).filter((e) => e.line_id === linea.id)}
@@ -515,7 +522,7 @@ export function PlanillaTab({
         />
       )}
       {verSalarios && datos && <Salarios personas={datos.personas} storeId={storeId} accion={accion} onClose={() => setVerSalarios(false)} />}
-      {pagosAnteriores.length > 0 && <PagosAnteriores pagos={pagosAnteriores} />}
+      {pagosAnteriores.length > 0 && <PagosAnteriores pagos={pagosAnteriores} moneda={monedaTienda} />}
     </section>
   );
 }
@@ -524,7 +531,7 @@ export function PlanillaTab({
  * Los pagos de planilla que se cargaban a mano en Gastos antes de esta
  * pestaña. Solo lectura: siguen contando en el Cierre mensual de su mes.
  */
-export function PagosAnteriores({ pagos }: { pagos: PagoAnterior[] }) {
+export function PagosAnteriores({ pagos, moneda = "CRC" }: { pagos: PagoAnterior[]; /** Moneda de la tienda. */ moneda?: string }) {
   const meses = useMemo(() => pagosAnterioresPorMes(pagos), [pagos]);
   const total = meses.reduce((s, m) => s + m.total, 0);
   const ultimo = meses[0]?.mes ?? "";
@@ -538,7 +545,7 @@ export function PagosAnteriores({ pagos }: { pagos: PagoAnterior[] }) {
           </span>
         </span>
         <span className="flex shrink-0 items-center gap-2 text-sm font-semibold tabular-nums text-foreground">
-          {formatoMonto(total, "CRC")}
+          {formatoMonto(total, moneda)}
           <ChevronRight className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
         </span>
       </summary>
@@ -559,7 +566,7 @@ export function PagosAnteriores({ pagos }: { pagos: PagoAnterior[] }) {
                 <th colSpan={4} scope="rowgroup" className="px-4 py-1.5 text-left text-xs font-semibold text-foreground">
                   {m.mes} · {m.pagos.length} {m.pagos.length === 1 ? "pago" : "pagos"}
                 </th>
-                <td className="px-4 py-1.5 text-right text-xs font-semibold tabular-nums text-foreground">{formatoMonto(m.total, "CRC")}</td>
+                <td className="px-4 py-1.5 text-right text-xs font-semibold tabular-nums text-foreground">{formatoMonto(m.total, moneda)}</td>
               </tr>
               {m.pagos.map((p) => (
                 <tr key={p.id} className="border-t border-border/60">
@@ -567,7 +574,7 @@ export function PagosAnteriores({ pagos }: { pagos: PagoAnterior[] }) {
                   <td className="px-4 py-2 text-foreground">{p.platform || "—"}</td>
                   <td className="px-4 py-2 text-muted-foreground">{p.category || "—"}</td>
                   <td className="px-4 py-2 text-muted-foreground">{p.description || "—"}</td>
-                  <td className="px-4 py-2 text-right tabular-nums text-foreground">{formatoMonto(Number(p.amount) || 0, "CRC")}</td>
+                  <td className="px-4 py-2 text-right tabular-nums text-foreground">{formatoMonto(Number(p.amount) || 0, moneda)}</td>
                 </tr>
               ))}
             </tbody>
@@ -688,8 +695,9 @@ function Panel({ titulo, subtitulo, onClose, children }: { titulo: string; subti
 
 const SELECT = "h-8 w-full rounded-md border border-input bg-card px-2 text-[13px] text-foreground";
 
-function DetallePersona({
+export function DetallePersona({
   linea,
+  monedaTienda,
   editable,
   ocupado,
   eventos,
@@ -697,6 +705,8 @@ function DetallePersona({
   accion,
 }: {
   linea: Linea;
+  /** Moneda de la tienda: en ella va el abono a Gastos. */
+  monedaTienda: string;
   editable: boolean;
   ocupado: boolean;
   eventos: Evento[];
@@ -723,28 +733,29 @@ function DetallePersona({
     setAbono((a) => ({ ...a, amount: t.saldo > 0 ? String(t.saldo) : "" }));
   }, [t.saldo]);
 
-  // Tipo de cambio del dia para pagos en soles o dolares (editable).
+  // Tipo de cambio del dia cuando se paga en otra moneda que la de la tienda (editable).
+  const convierte = m !== monedaTienda;
   useEffect(() => {
-    if (m === "CRC") return;
+    if (!convierte) return;
     let vivo = true;
-    fetch(`/api/finance/exchange-rate?from=${m}`, { cache: "no-store" })
+    fetch(`/api/finance/exchange-rate?from=${m}&to=${monedaTienda}`, { cache: "no-store" })
       .then((r) => r.json())
       .then((j: { rate?: number }) => {
-        if (vivo && j.rate) setAbono((a) => (a.exchange_rate ? a : { ...a, exchange_rate: j.rate!.toFixed(2) }));
+        if (vivo && j.rate) setAbono((a) => (a.exchange_rate ? a : { ...a, exchange_rate: formatoDeTasa(j.rate!) }));
       })
       .catch(() => undefined);
     return () => {
       vivo = false;
     };
-  }, [m]);
+  }, [m, monedaTienda, convierte]);
 
-  const colones = m === "CRC" ? null : montoEnColones(m, Number(abono.amount) || 0, Number(abono.exchange_rate) || 0);
+  const enTienda = convierte ? montoEnTienda(m, Number(abono.amount) || 0, Number(abono.exchange_rate) || 0, monedaTienda) : null;
 
   async function guardarAbono(e: FormEvent) {
     e.preventDefault();
     const ok = await accion(
       "abono",
-      { line_id: linea.id, ...abono, amount: Number(abono.amount), exchange_rate: m === "CRC" ? null : Number(abono.exchange_rate) },
+      { line_id: linea.id, ...abono, amount: Number(abono.amount), exchange_rate: convierte ? Number(abono.exchange_rate) : null },
       `Abono registrado a ${linea.staff_name}.`
     );
     if (ok) setAbono((a) => ({ ...a, reference: "", note: "" }));
@@ -845,7 +856,7 @@ function DetallePersona({
                 </span>
                 <span className="block text-xs text-muted-foreground">
                   Registró {a.created_by} · {fechaHora(a.created_at)}
-                  {m !== "CRC" && a.exchange_rate ? ` · TC ${a.exchange_rate} = ${formatoMonto(a.amount_crc, "CRC")}` : ""}
+                  {convierte && a.exchange_rate ? ` · TC ${a.exchange_rate} = ${formatoMonto(a.amount_crc, monedaTienda)}` : ""}
                 </span>
                 {a.note && <span className="block text-xs text-muted-foreground">{a.note}</span>}
                 {a.voided_at && (
@@ -898,9 +909,9 @@ function DetallePersona({
                 Referencia / comprobante
                 <Input value={abono.reference} onChange={(e) => setAbono({ ...abono, reference: e.target.value })} placeholder="N.º de operación" className="mt-1" />
               </label>
-              {m !== "CRC" && (
+              {convierte && (
                 <label className="text-xs text-muted-foreground">
-                  Tipo de cambio {m}→CRC
+                  Tipo de cambio {m} a {nombreDeMoneda(monedaTienda)}
                   <Input type="number" min="0.0001" step="0.0001" required value={abono.exchange_rate} onChange={(e) => setAbono({ ...abono, exchange_rate: e.target.value })} className="mt-1" />
                 </label>
               )}
@@ -911,7 +922,7 @@ function DetallePersona({
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-muted-foreground">
-                {colones != null && colones > 0 ? `Va a Gastos como ${formatoMonto(colones, "CRC")} (planilla).` : "Va a Gastos como gasto de planilla."}
+                {enTienda != null && enTienda > 0 ? `Va a Gastos como ${formatoMonto(enTienda, monedaTienda)} (planilla).` : "Va a Gastos como gasto de planilla."}
               </p>
               <Button type="submit" size="sm" className="gap-1.5" disabled={ocupado || !(Number(abono.amount) > 0)}>
                 <Wallet className="h-3.5 w-3.5" /> Registrar abono
@@ -1176,7 +1187,7 @@ export function Salarios({
 }
 
 /** Verifica que lo abonado ya esté en Gastos y en el Cierre mensual, sin revisar los dos lados a mano. */
-function EstadoCierre({ cierre, lineas }: { cierre: CierrePlanilla; lineas: Linea[] }) {
+function EstadoCierre({ cierre, lineas, moneda }: { cierre: CierrePlanilla; lineas: Linea[]; /** Moneda de la tienda. */ moneda: string }) {
   const persona = new Map(lineas.flatMap((l) => l.abonos.map((a) => [a.id, l.staff_name] as const)));
   const meses = mesesDelCierre(cierre.meses);
   if (cierre.ok) {
@@ -1185,7 +1196,7 @@ function EstadoCierre({ cierre, lineas }: { cierre: CierrePlanilla; lineas: Line
         <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
         <span>
           {cierre.abonos === 1 ? "El abono ya está" : `Los ${cierre.abonos} abonos ya están`} en el Cierre mensual
-          {meses ? ` de ${meses}` : ""}: {formatoMonto(cierre.en_cierre, "CRC")} en Gastos → Planilla.
+          {meses ? ` de ${meses}` : ""}: {formatoMonto(cierre.en_cierre, moneda)} en Gastos → Planilla.
         </span>
       </p>
     );
@@ -1194,13 +1205,13 @@ function EstadoCierre({ cierre, lineas }: { cierre: CierrePlanilla; lineas: Line
     <div className="border-t border-border px-4 py-2.5 text-[13px]">
       <p className="flex items-center gap-2 font-medium text-amber-300">
         <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-        {cierre.faltantes.length === 1 ? "1 abono no cuadra" : `${cierre.faltantes.length} abonos no cuadran`} con el Cierre mensual: abonado {formatoMonto(cierre.abonado, "CRC")}, en el cierre {formatoMonto(cierre.en_cierre, "CRC")}.
+        {cierre.faltantes.length === 1 ? "1 abono no cuadra" : `${cierre.faltantes.length} abonos no cuadran`} con el Cierre mensual: abonado {formatoMonto(cierre.abonado, moneda)}, en el cierre {formatoMonto(cierre.en_cierre, moneda)}.
       </p>
       <ul className="mt-1 space-y-0.5 pl-6 text-muted-foreground">
         {cierre.faltantes.map((f) => (
           <li key={f.abono_id}>
-            {persona.get(f.abono_id) ?? `Abono ${f.abono_id}`} · {formatoMonto(f.esperado, "CRC")}: {textoMotivo(f.motivo)}
-            {f.en_gastos != null ? ` (${formatoMonto(f.en_gastos, "CRC")})` : ""}. Anula el abono y regístralo de nuevo.
+            {persona.get(f.abono_id) ?? `Abono ${f.abono_id}`} · {formatoMonto(f.esperado, moneda)}: {textoMotivo(f.motivo)}
+            {f.en_gastos != null ? ` (${formatoMonto(f.en_gastos, moneda)})` : ""}. Anula el abono y regístralo de nuevo.
           </li>
         ))}
       </ul>

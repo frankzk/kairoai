@@ -8,8 +8,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AvisoFlotante, PagosAnteriores, Salarios } from "../components/PlanillaTab";
-import type { PersonaPlanilla } from "../lib/planilla-db";
+import { AvisoFlotante, DetallePersona, PagosAnteriores, Salarios } from "../components/PlanillaTab";
+import type { Linea, PersonaPlanilla } from "../lib/planilla-db";
 
 const persona = (id: number, extra: Partial<PersonaPlanilla> = {}): PersonaPlanilla => ({
   id,
@@ -66,5 +66,46 @@ describe("el aviso flotante y los pagos anteriores", () => {
     );
     expect(html).toContain("Pagos anteriores");
     expect(html).toContain("2026-08 · 1 pago");
+  });
+});
+
+// 21/12/2026: el abono va a Gastos en la moneda de la tienda. Antes el panel
+// decía «→CRC» y convertía a colones también en la quincena de Honduras.
+describe("el panel de una persona", () => {
+  const linea = (extra: Partial<Linea> = {}): Linea => ({
+    id: 10,
+    period_id: 1,
+    staff_id: 1,
+    staff_name: "Persona A",
+    staff_role: "Asesora",
+    base: 675,
+    moneda: "PEN",
+    notes: "",
+    ajustes: [],
+    abonos: [],
+    totales: { base: 675, sumas: 0, restas: 0, total: 675, abonado: 0, saldo: 675, estado: "pendiente" },
+    metodo_pago: "Transferencia",
+    cuenta_pago: "",
+    ...extra,
+  });
+  const dibujar = (monedaTienda: string, l = linea()) =>
+    renderToStaticMarkup(createElement(DetallePersona, { linea: l, monedaTienda, editable: true, ocupado: false, eventos: [], onClose: () => {}, accion }));
+
+  it("en Honduras pide el tipo de cambio a lempiras", () => {
+    const html = dibujar("HNL");
+    expect(html).toContain("Tipo de cambio PEN a lempiras");
+    expect(html).not.toContain("CRC");
+    expect(html).not.toContain("colones");
+  });
+
+  it("en Costa Rica lo pide a colones, y no lo pide si la persona cobra en la moneda de la tienda", () => {
+    expect(dibujar("CRC")).toContain("Tipo de cambio PEN a colones");
+    expect(dibujar("HNL", linea({ moneda: "HNL" }))).not.toContain("Tipo de cambio");
+  });
+
+  it("un abono ya registrado muestra su monto en la moneda de la tienda", () => {
+    const abono = { id: 1, line_id: 10, amount: 675, exchange_rate: 7.84, amount_crc: 5292, paid_on: "2026-12-15", method: "Transferencia", reference: "", note: "", expense_id: 5, created_by: "Persona Z", created_at: "2026-12-15T15:00:00Z", voided_at: null, voided_by: null, void_reason: null };
+    const html = dibujar("HNL", linea({ abonos: [abono] }));
+    expect(html).toContain("TC 7.84 = L 5");
   });
 });

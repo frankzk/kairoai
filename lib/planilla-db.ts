@@ -10,7 +10,7 @@ import {
   esAjusteTipo,
   esDeLaTienda,
   etiquetaAjuste,
-  montoEnColones,
+  montoEnTienda,
   nombreQuincena,
   notaGasto,
   planAplicarSalarios,
@@ -20,6 +20,8 @@ import {
   type AjusteTipo,
   type TotalesLinea,
 } from "./planilla";
+import { nombreDeMoneda } from "./gasto-moneda";
+import { getFinanceStoreById } from "./store-config";
 import { gastosDeAbonosVigentes, verificarCierre, type GastoParaCierre } from "./planilla-cierre";
 
 export class PlanillaError extends Error {
@@ -513,8 +515,10 @@ export async function quitarAjuste(storeId: number, ajusteId: number, actor: str
 }
 
 /**
- * Registra un abono y su gasto de planilla en colones (Gastos y Cierre mensual
- * lo toman de ahi). Si el abono no se puede guardar, se borra el gasto.
+ * Registra un abono y su gasto de planilla en la moneda de la tienda (Gastos y
+ * Cierre mensual lo toman de ahi). Si el abono no se puede guardar, se borra el
+ * gasto. `amount_crc` guarda ese monto en la moneda de la tienda: el nombre
+ * viene de cuando solo existia Costa Rica.
  */
 export async function registrarAbono(
   storeId: number,
@@ -525,10 +529,11 @@ export async function registrarAbono(
   const { linea, periodo } = await lineaPorId(lineId);
   abierta(periodo, storeId);
   const moneda = String(linea.moneda ?? "PEN");
-  const tipoCambio = moneda === "CRC" ? null : datos.exchange_rate;
-  if (moneda !== "CRC" && (!tipoCambio || tipoCambio <= 0))
-    throw new PlanillaError(`Indica el tipo de cambio ${moneda} a colones.`);
-  const amountCrc = montoEnColones(moneda, datos.amount, tipoCambio);
+  const monedaTienda = getFinanceStoreById(storeId)?.currency ?? "CRC";
+  const tipoCambio = moneda === monedaTienda ? null : datos.exchange_rate;
+  if (moneda !== monedaTienda && (!tipoCambio || tipoCambio <= 0))
+    throw new PlanillaError(`Indica el tipo de cambio ${moneda} a ${nombreDeMoneda(monedaTienda)}.`);
+  const amountCrc = montoEnTienda(moneda, datos.amount, tipoCambio, monedaTienda);
   const persona = String(linea.staff_name);
   const { data: gasto, error: eg } = await getDB()
     .from("business_expenses")
@@ -541,8 +546,8 @@ export async function registrarAbono(
       category: "Sueldo quincena",
       description: `${String(linea.staff_role || "Planilla")} · quincena ${nombreQuincena(periodo.period_key)}`,
       amount: amountCrc,
-      currency: "CRC",
-      notes: notaGasto(moneda, datos.amount, tipoCambio, `Abono de planilla${datos.reference ? ` · ${datos.reference}` : ""}`),
+      currency: monedaTienda,
+      notes: notaGasto(moneda, datos.amount, tipoCambio, `Abono de planilla${datos.reference ? ` · ${datos.reference}` : ""}`, monedaTienda),
       updated_at: new Date().toISOString(),
     })
     .select("id")
@@ -573,7 +578,7 @@ export async function registrarAbono(
     periodo.id,
     lineId,
     "abono_registrado",
-    { persona, abono_id: n((abono as { id: unknown }).id), monto: datos.amount, moneda, tipo_cambio: tipoCambio, colones: amountCrc, fecha: datos.paid_on, metodo: datos.method, referencia: datos.reference, gasto_id: expenseId },
+    { persona, abono_id: n((abono as { id: unknown }).id), monto: datos.amount, moneda, tipo_cambio: tipoCambio, colones: amountCrc, moneda_gasto: monedaTienda, fecha: datos.paid_on, metodo: datos.method, referencia: datos.reference, gasto_id: expenseId },
     actor
   );
 }
