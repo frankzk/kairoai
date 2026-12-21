@@ -1941,7 +1941,7 @@ El botón de descarga del Excel no consulta nada más: arma el archivo con esa l
 - Migración `20261209130000_recurring_expenses.sql` (tabla `recurring_expenses`, una plantilla por cobro fijo). Sin ella, el panel avisa que falta y el cron no hace nada.
 - Gestión › Gastos › Varios › **Gastos recurrentes** (`components/GastosRecurrentes.tsx`, `/api/finance/gastos-recurrentes`): proveedor, categoría, monto, moneda, día del cobro (31 = último día) y tipo de cambio. Pausar, reanudar, borrar (los gastos ya creados se quedan).
 - Cron diario `gastos-recurrentes` (12:37 UTC, `lib/gastos-recurrentes-db.ts`): crea el gasto del mes en `business_expenses` el día del cobro, en la moneda de la TIENDA (CRC, HNL, USD), con la nota "Monto original / Tipo de cambio / gasto recurrente #id". USD→CRC sin tasa usa Hacienda del día; otra conversión sin tasa no se crea y se reporta. Solo el mes en curso, una vez (marca `last_month` antes de insertar).
-- Ojo: el formulario manual de Gastos convierte siempre "a colones"; los gastos en USD de Honduras quedaron con tasas equivocadas (7.84 ene–jun; 443–453 jul–sep).
+- El formulario manual de Gastos convertía siempre "a colones"; los gastos en USD de Honduras quedaron con tasas equivocadas (7.84 ene–jun; 443–453 jul–sep). Corregido el 21/12/2026: ver «Gastos y abonos en la moneda de la tienda».
 
 ## Planilla en un solo lugar y verificada contra el cierre (09/12/2026)
 
@@ -2191,3 +2191,14 @@ Desde el #483 (la tienda de cada persona), al pulsar «Personal y salarios» la 
 - `tests/planilla-pantallas.test.ts` dibuja de verdad `Salarios`, `AvisoFlotante` y `PagosAnteriores`. Con el código anterior falla con ese mismo error.
 
 Regla para lo que sigue: una pantalla nueva o cambiada lleva una prueba que la dibuje (`renderToStaticMarkup`), no solo pruebas de su lógica.
+
+## Gastos y abonos en la moneda de la tienda (21/12/2026)
+
+El formulario de Gastos → Varios y el abono de Planilla convertían siempre «a colones», en cualquier tienda. En Mireva Honduras (lempiras) un gasto de USD 374 quedó como L 169 679; se corrigieron 36 gastos a mano en la base. Ahora un gasto se guarda en la moneda de SU tienda (`stores.currency`: CRC, HNL en Honduras, USD en El Salvador).
+
+- `lib/gasto-moneda.ts` (puro, con pruebas): monedas que ofrece cada tienda (la suya, USD y PEN, sin repetir), etiquetas, la nota `Monto original… / Tipo de cambio USD->HNL…`, su lectura (`pagoOriginalDeNota`, que también lee las notas viejas con `->CRC`) y `montoParaGuardar`.
+- `components/GastoMonedaCampos.tsx`: los campos de moneda del formulario (moneda pagada, monto, tipo de cambio). Al cambiar de moneda se vuelve a precargar el tipo de cambio del día.
+- `/api/finance/exchange-rate?from=USD&to=HNL`: `to` es la moneda de la tienda (CRC si no viene). Guarda 6 h la tabla completa de cada `from`.
+- Planilla: `registrarAbono` convierte a la moneda de la tienda y guarda el gasto con esa moneda. `payroll_payments.amount_crc` es ese monto en la moneda de la tienda (el nombre viene de cuando solo existía Costa Rica). La bitácora guarda `moneda_gasto`. Las personas pueden cobrar en HNL.
+- `business_expenses.currency` dice `CRC` en las filas anteriores al cambio, también en Honduras: no se usa para leer; el monto siempre está en la moneda de la tienda.
+- Pruebas: `tests/gasto-moneda.test.ts`, `tests/gasto-moneda-campos.test.ts`, `tests/planilla-abono-moneda.test.ts` y `tests/planilla-pantallas.test.ts`.

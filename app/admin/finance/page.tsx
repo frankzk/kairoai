@@ -115,6 +115,15 @@ import {
   type FinanceStoreCode,
   type FinanceStorePublic,
 } from "@/lib/store-config";
+import {
+  etiquetaDelMonto,
+  formatoDeTasa,
+  monedaDePago,
+  montoParaGuardar,
+  necesitaTipoDeCambio,
+  pagoOriginalDeNota,
+} from "@/lib/gasto-moneda";
+import { GastoMonedaCampos } from "@/components/GastoMonedaCampos";
 import OrderDrawer, { type OrderDrawerTarget } from "@/components/OrderDrawer";
 import { DropLinea } from "@/components/DropPedido";
 import TelefonoWeb from "@/components/TelefonoWeb";
@@ -308,7 +317,6 @@ type ExpensePayload = {
   currency: string;
   notes: string;
 };
-const EXPENSE_ORIGINAL_CURRENCIES = ["CRC", "USD", "PEN"] as const;
 const MISC_EXPENSE_CATEGORIES = [
   "shopify",
   "make.com",
@@ -321,7 +329,6 @@ const MISC_EXPENSE_CATEGORIES = [
   "gastos financieros",
   "otros",
 ] as const;
-type ExpenseOriginalCurrency = (typeof EXPENSE_ORIGINAL_CURRENCIES)[number];
 
 const ORDER_TRACKING_FILTERS: Array<{ value: OrderTrackingFilter; label: string }> = [
   { value: "all", label: "Todos" },
@@ -1270,7 +1277,7 @@ function LegacyFinancePage() {
 
   async function saveExpense(event: FormEvent<HTMLFormElement>): Promise<boolean> {
     event.preventDefault();
-    const expensePayload = buildExpensePayload(expenseForm);
+    const expensePayload = buildExpensePayload(expenseForm, selectedStore.currency);
     if (!expensePayload.ok) {
       setError(expensePayload.error);
       return false;
@@ -6544,8 +6551,11 @@ function ExpensesTab({
   }
   const formAmount = Number(form.amount);
   const formExchangeRate = Number(form.exchange_rate);
-  const originalCurrency = getExpenseOriginalCurrency(form);
-  const needsExchangeRate = originalCurrency !== "CRC";
+  // Un gasto se guarda en la moneda de la tienda (lempiras en Honduras); si se
+  // pagó en otra, se convierte a ESA moneda, no siempre a colones.
+  const monedaTienda = tiendaDeLosMontos.currency;
+  const originalCurrency = getExpenseOriginalCurrency(form, monedaTienda);
+  const needsExchangeRate = necesitaTipoDeCambio(originalCurrency, monedaTienda);
   const [fxHint, setFxHint] = useState("");
   const formRef = useRef(form);
   formRef.current = form;
@@ -6560,17 +6570,17 @@ function ExpensesTab({
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch(`/api/finance/exchange-rate?from=${originalCurrency}`, {
+        const res = await fetch(`/api/finance/exchange-rate?from=${originalCurrency}&to=${monedaTienda}`, {
           cache: "no-store",
         });
         const json = (await res.json()) as { rate?: number; updated?: string; stale?: boolean };
         if (cancelled || !res.ok || !json.rate) return;
         const rate = Number(json.rate);
         setFxHint(
-          `TC del dia: ${rate.toFixed(2)} CRC por 1 ${originalCurrency}${json.stale ? " (cacheado)" : ""}`
+          `TC del dia: ${formatoDeTasa(rate)} ${monedaTienda} por 1 ${originalCurrency}${json.stale ? " (cacheado)" : ""}`
         );
         if (!formRef.current.exchange_rate) {
-          setForm({ ...formRef.current, exchange_rate: rate.toFixed(2) });
+          setForm({ ...formRef.current, exchange_rate: formatoDeTasa(rate) });
         }
       } catch {
         if (!cancelled) setFxHint("");
@@ -6580,7 +6590,7 @@ function ExpensesTab({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [originalCurrency, needsExchangeRate]);
+  }, [originalCurrency, needsExchangeRate, monedaTienda]);
   const convertedExpenseAmount =
     needsExchangeRate &&
     Number.isFinite(formAmount) &&
@@ -6926,73 +6936,25 @@ function ExpensesTab({
               </div>
 
               {activeType === "misc" ? (
-                <>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <LabeledField label="Moneda pagada">
-                      <select
-                        value={originalCurrency}
-                        onChange={(e) =>
-                          setForm({
-                            ...form,
-                            currency: e.target.value,
-                            exchange_rate: e.target.value === "CRC" ? "" : form.exchange_rate,
-                            type: activeType,
-                          })
-                        }
-                        className="h-10 w-full border border-input bg-background px-3 text-sm outline-none"
-                      >
-                        <option value="CRC">Colones (CRC)</option>
-                        <option value="USD">Dolares (USD)</option>
-                        <option value="PEN">Soles (PEN)</option>
-                      </select>
-                    </LabeledField>
-                    <LabeledField label={getExpenseAmountLabel(originalCurrency)}>
-                      <Input
-                        type="number"
-                        min="0"
-                        step={originalCurrency === "CRC" ? "1" : "0.01"}
-                        inputMode="decimal"
-                        placeholder={getExpenseAmountPlaceholder(originalCurrency)}
-                        value={form.amount}
-                        onChange={(e) => setForm({ ...form, amount: e.target.value, type: activeType })}
-                        required
-                      />
-                    </LabeledField>
-                  </div>
-                  {needsExchangeRate && (
-                    <LabeledField label={getExchangeRateLabel(originalCurrency)}>
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        inputMode="decimal"
-                        placeholder={`CRC por 1 ${originalCurrency}`}
-                        value={form.exchange_rate}
-                        onChange={(e) => setForm({ ...form, exchange_rate: e.target.value, type: activeType })}
-                        required
-                      />
-                      {fxHint && (
-                        <p className="mt-1 text-[11px] text-muted-foreground">
-                          {fxHint} · autocompletado, editable
-                        </p>
-                      )}
-                    </LabeledField>
-                  )}
-                  <div className="border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                    {needsExchangeRate
-                      ? convertedExpenseAmount
-                        ? `Se guardara en cierre mensual como ${currency(convertedExpenseAmount)}.`
-                        : "Ingresa monto y tipo de cambio para calcular el gasto en CRC."
-                      : "Se guardara en cierre mensual sin conversion."}
-                  </div>
-                </>
+                <GastoMonedaCampos
+                  monedaTienda={monedaTienda}
+                  moneda={originalCurrency}
+                  monto={form.amount}
+                  tipoCambio={form.exchange_rate}
+                  pista={fxHint}
+                  convertido={convertedExpenseAmount ? currency(convertedExpenseAmount) : ""}
+                  // Otra moneda, otro tipo de cambio: se vuelve a precargar el del día.
+                  onMoneda={(moneda) => setForm({ ...form, currency: moneda, exchange_rate: "", type: activeType })}
+                  onMonto={(amount) => setForm({ ...form, amount, type: activeType })}
+                  onTipoCambio={(exchange_rate) => setForm({ ...form, exchange_rate, type: activeType })}
+                />
               ) : (
-                <LabeledField label="Monto en colones">
+                <LabeledField label={etiquetaDelMonto(monedaTienda, monedaTienda)}>
                   <Input
                     type="number"
                     min="0"
-                    step="1"
-                    inputMode="numeric"
+                    step={monedaTienda === "CRC" ? "1" : "0.01"}
+                    inputMode="decimal"
                     placeholder="Monto"
                     value={form.amount}
                     onChange={(e) => setForm({ ...form, amount: e.target.value, type: activeType })}
@@ -7244,22 +7206,29 @@ function LabeledField({
   );
 }
 
-function prepareExpenseFormForType(form: typeof emptyExpense, type: ExpenseType): typeof emptyExpense {
+function prepareExpenseFormForType(
+  form: typeof emptyExpense,
+  type: ExpenseType,
+  monedaTienda: string = tiendaDeLosMontos.currency
+): typeof emptyExpense {
   const currency =
     type === "payroll"
       ? "PEN"
       : type === "misc" && form.type === "misc"
-        ? normalizeExpenseOriginalCurrency(form.currency)
-        : "CRC";
+        ? monedaDePago(form.currency, monedaTienda)
+        : monedaTienda;
   return {
     ...form,
     type,
     currency,
-    exchange_rate: type === "ads" || currency === "CRC" ? "" : form.exchange_rate,
+    exchange_rate: type === "ads" || currency === monedaTienda ? "" : form.exchange_rate,
   };
 }
 
-function buildExpenseFormFromRecord(expense: BusinessExpense): typeof emptyExpense {
+function buildExpenseFormFromRecord(
+  expense: BusinessExpense,
+  monedaTienda: string = tiendaDeLosMontos.currency
+): typeof emptyExpense {
   const originalPayment = parseExpenseOriginalPayment(expense);
   return {
     ...emptyExpense,
@@ -7271,40 +7240,22 @@ function buildExpenseFormFromRecord(expense: BusinessExpense): typeof emptyExpen
     category: expense.category || "",
     description: expense.description || "",
     amount: String(originalPayment?.amount ?? expense.amount ?? ""),
-    currency: originalPayment?.currency ?? normalizeExpenseOriginalCurrency(expense.currency),
+    // Sin pago original, el monto ya está en la moneda de la tienda (la columna
+    // `currency` dice CRC en todas las filas viejas, también en Honduras).
+    currency: originalPayment?.currency ?? monedaTienda,
     exchange_rate: originalPayment?.exchangeRate ? String(originalPayment.exchangeRate) : "",
     notes: originalPayment?.cleanNotes ?? expense.notes ?? "",
   };
 }
 
-function normalizeExpenseOriginalCurrency(value: string): ExpenseOriginalCurrency {
-  return isExpenseOriginalCurrency(value) ? value : "CRC";
-}
-
-function isExpenseOriginalCurrency(value: string): value is ExpenseOriginalCurrency {
-  return (EXPENSE_ORIGINAL_CURRENCIES as readonly string[]).includes(value);
-}
-
-function getExpenseOriginalCurrency(form: typeof emptyExpense): ExpenseOriginalCurrency {
+/** Moneda en que se pagó el gasto del formulario (la de la tienda, dólares o soles). */
+function getExpenseOriginalCurrency(
+  form: typeof emptyExpense,
+  monedaTienda: string = tiendaDeLosMontos.currency
+): string {
   if (form.type === "payroll") return "PEN";
-  if (form.type === "misc") return normalizeExpenseOriginalCurrency(form.currency);
-  return "CRC";
-}
-
-function getExpenseAmountLabel(currencyCode: ExpenseOriginalCurrency): string {
-  if (currencyCode === "USD") return "Monto pagado en dolares";
-  if (currencyCode === "PEN") return "Monto pagado en soles";
-  return "Monto en colones";
-}
-
-function getExpenseAmountPlaceholder(currencyCode: ExpenseOriginalCurrency): string {
-  if (currencyCode === "USD") return "US$ 0.00";
-  if (currencyCode === "PEN") return "S/ 0.00";
-  return "Monto";
-}
-
-function getExchangeRateLabel(currencyCode: ExpenseOriginalCurrency): string {
-  return `Tipo de cambio ${currencyCode} a colones`;
+  if (form.type === "misc") return monedaDePago(form.currency, monedaTienda);
+  return monedaTienda;
 }
 
 function getExpenseOriginalPaymentLabel(expense: BusinessExpense): string {
@@ -7314,33 +7265,9 @@ function getExpenseOriginalPaymentLabel(expense: BusinessExpense): string {
   return originalPayment.exchangeRate ? `${amountLabel} @ ${originalPayment.exchangeRate}` : amountLabel;
 }
 
-function parseExpenseOriginalPayment(expense: Pick<BusinessExpense, "notes">): {
-  currency: ExpenseOriginalCurrency;
-  amount: number;
-  exchangeRate: number;
-  cleanNotes: string;
-} | null {
-  const notes = expense.notes || "";
-  const originalMatch = notes.match(/Monto original:\s*([A-Z]{3})\s*([0-9.,]+)/i);
-  if (!originalMatch) return null;
-  const originalCurrency = normalizeExpenseOriginalCurrency(originalMatch[1].toUpperCase());
-  const amount = parseLocaleNumber(originalMatch[2]);
-  const exchangeRateMatch = notes.match(/Tipo de cambio [A-Z]{3}->CRC:\s*([0-9.,]+)/i);
-  const exchangeRate = exchangeRateMatch ? parseLocaleNumber(exchangeRateMatch[1]) : 0;
-  const cleanNotes =
-    notes
-      .split("\n")
-      .find((line) => line.startsWith("Nota:"))
-      ?.replace(/^Nota:\s*/i, "")
-      .trim() ?? "";
-
-  if (!Number.isFinite(amount) || amount <= 0) return null;
-  return { currency: originalCurrency, amount, exchangeRate, cleanNotes };
-}
-
-function parseLocaleNumber(value: string): number {
-  const parsed = Number(String(value || "").replace(/\s/g, "").replace(",", "."));
-  return Number.isFinite(parsed) ? parsed : 0;
+// La lectura de la nota vive en lib/gasto-moneda.ts (con pruebas).
+function parseExpenseOriginalPayment(expense: Pick<BusinessExpense, "notes">) {
+  return pagoOriginalDeNota(expense.notes);
 }
 
 function formatOriginalCurrencyAmount(currencyCode: string, amount: number): string {
@@ -7351,6 +7278,7 @@ function formatOriginalCurrencyAmount(currencyCode: string, amount: number): str
     return `S/ ${amount.toLocaleString("es-PE", { maximumFractionDigits: 2 })}`;
   }
   if (currencyCode === "CRC") return currency(amount, FINANCE_STORES[0]);
+  if (currencyCode === "HNL") return `L ${amount.toLocaleString("es-HN", { maximumFractionDigits: 2 })}`;
   return `${currencyCode} ${amount.toLocaleString("es-CR", { maximumFractionDigits: 2 })}`;
 }
 
@@ -10469,53 +10397,34 @@ function formatFinancePageError(error: string): string {
 }
 
 function buildExpensePayload(
-  form: typeof emptyExpense
+  form: typeof emptyExpense,
+  monedaTienda: string
 ): { ok: true; expense: ExpensePayload } | { ok: false; error: string } {
-  const amount = Number(form.amount);
-  if (!Number.isFinite(amount) || amount <= 0) {
-    return { ok: false, error: "El monto debe ser numerico y mayor que cero." };
+  // El monto se guarda en la moneda de la tienda; si se pagó en otra, se
+  // convierte con el tipo de cambio a esa moneda (lib/gasto-moneda.ts).
+  const guardado = montoParaGuardar(
+    { ...form, currency: getExpenseOriginalCurrency(form, monedaTienda) },
+    monedaTienda
+  );
+  if (!guardado.ok) return guardado;
+
+  const platform = form.platform.trim();
+  if (!platform && form.type === "payroll") {
+    return { ok: false, error: "Ingresa la persona asociada al pago de planilla." };
   }
-
-  const baseExpense = {
-    type: form.type,
-    expense_date: form.expense_date,
-    month: form.month,
-    platform: form.platform.trim(),
-    category: form.category.trim(),
-    description: form.description.trim(),
-    amount,
-    currency: "CRC",
-    notes: form.notes.trim(),
-  };
-
-  if (!baseExpense.platform) {
-    if (form.type === "payroll") return { ok: false, error: "Ingresa la persona asociada al pago de planilla." };
-  }
-
-  const originalCurrency = getExpenseOriginalCurrency(form);
-  if (originalCurrency === "CRC") return { ok: true, expense: baseExpense };
-
-  const exchangeRate = Number(form.exchange_rate);
-  if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) {
-    return {
-      ok: false,
-      error: `Ingresa el tipo de cambio ${originalCurrency} a CRC para registrar este gasto.`,
-    };
-  }
-
-  const convertedAmount = roundMoney(amount * exchangeRate);
-  const conversionNote = [
-    `Monto original: ${originalCurrency} ${amount.toFixed(2)}`,
-    `Tipo de cambio ${originalCurrency}->CRC: ${exchangeRate}`,
-    baseExpense.notes ? `Nota: ${baseExpense.notes}` : "",
-  ].filter(Boolean).join("\n");
 
   return {
     ok: true,
     expense: {
-      ...baseExpense,
-      amount: convertedAmount,
-      notes: conversionNote,
+      type: form.type,
+      expense_date: form.expense_date,
+      month: form.month,
+      platform,
+      category: form.category.trim(),
+      description: form.description.trim(),
+      amount: guardado.amount,
+      currency: guardado.currency,
+      notes: guardado.notes,
     },
   };
 }
