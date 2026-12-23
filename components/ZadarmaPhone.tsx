@@ -251,7 +251,7 @@ export default function ZadarmaPhone({ store }: { store: string }) {
         sugerencia: sugerenciaDeLlamada({ contestada: contestada.current, segundosTimbre, causa: causaParaSugerencia(causa) }),
       });
       if (esFalloDelProveedor(causa, sono.current || contestada.current)) {
-        avisarFalloProveedor({ proveedor: "zadarma", motivo: mensajeDeCausa(causa, sip), contexto: contexto.current });
+        avisarFalloProveedor({ proveedor: "zadarma", motivo: mensajeDeCausa(causa, sip), contexto: contexto.current, codigo: sip.codigo });
       }
     }
     sesion.current = null;

@@ -217,6 +217,8 @@ export interface FalloProveedor {
   proveedor: ProveedorTelefonia;
   motivo: string;
   contexto: ContextoLlamada;
+  /** Codigo SIP con que el proveedor rechazo la llamada, si lo hubo (503…). */
+  codigo?: number;
 }
 
 const FALLO_EVENT = "kairo:telefono-fallo";
@@ -231,4 +233,94 @@ export function onFalloProveedor(callback: (fallo: FalloProveedor) => void): () 
   const handler = (e: Event) => callback((e as CustomEvent<FalloProveedor>).detail);
   window.addEventListener(FALLO_EVENT, handler);
   return () => window.removeEventListener(FALLO_EVENT, handler);
+}
+
+// ─── Reintento automatico por el respaldo (23/12/2026) ───────────────────────
+//
+// 503 Service Unavailable: el proveedor no tiene ruta hacia ESE numero en ese
+// momento. No es saldo ni bloqueo (esos dan 402 / 403 y fallan todas): la
+// llamada siguiente suele entrar. En El Salvador pasaba en 1 de cada 8
+// llamadas por Zadarma y la asesora tenia que ver el aviso y pulsar «Llamar
+// por Telnyx». Ahora esa llamada se reintenta sola por el respaldo, una vez, y
+// al colgar el telefono vuelve al principal: el respaldo cobra distinto y no
+// debe quedar puesto por un rechazo aislado.
+
+/** Codigos SIP con los que la llamada se reintenta sola por el respaldo. */
+export const CODIGOS_DE_REINTENTO: readonly number[] = [503];
+
+/**
+ * El proveedor por el que se reintenta sola la llamada, o null si no toca:
+ * solo cuando fallo el principal con un codigo de reintento, la tienda tiene
+ * otro proveedor de respaldo y esta llamada no se reintento ya.
+ */
+export function respaldoParaReintentar(
+  fallo: Pick<FalloProveedor, "proveedor" | "codigo">,
+  config: ConfigTelefonia | null,
+  yaReintento: boolean,
+): ProveedorTelefonia | null {
+  if (yaReintento || !config?.respaldo) return null;
+  if (fallo.proveedor !== config.principal || config.respaldo === fallo.proveedor) return null;
+  return fallo.codigo != null && CODIGOS_DE_REINTENTO.includes(fallo.codigo) ? config.respaldo : null;
+}
+
+let vueltaPendiente: { principal: ProveedorTelefonia; limpiar: () => void } | null = null;
+
+/** Deja sin efecto la vuelta al principal que estuviera esperando (cambio de tienda). */
+export function cancelarVueltaAlPrincipal(): void {
+  vueltaPendiente?.limpiar();
+  vueltaPendiente = null;
+}
+
+/**
+ * Si hay una vuelta al principal esperando, la hace ya y devuelve ese
+ * proveedor; si no, null. Para el clic en «Llamar» que llega justo despues de
+ * colgar: la llamada nueva sale por el principal, no por el respaldo.
+ */
+export function adelantarVueltaAlPrincipal(): ProveedorTelefonia | null {
+  const principal = vueltaPendiente?.principal ?? null;
+  cancelarVueltaAlPrincipal();
+  if (principal) usarProveedor(principal);
+  return principal;
+}
+
+/**
+ * Despues de un reintento por el respaldo: cuando esa llamada termina, el
+ * telefono de la pagina vuelve al principal. Si la llamada no llega a empezar
+ * en `esperaMs`, vuelve igual. Vive aqui y no en el boton porque la asesora
+ * puede cerrar la ficha con la llamada en curso.
+ */
+export function volverAlPrincipalAlColgar(
+  principal: ProveedorTelefonia,
+  respaldo: ProveedorTelefonia,
+  opciones: { esperaMs?: number; demoraMs?: number } = {},
+): void {
+  if (typeof window === "undefined") return;
+  cancelarVueltaAlPrincipal();
+  const { esperaMs = 30_000, demoraMs = 1_500 } = opciones;
+  let empezo = false;
+  let demora: number | undefined;
+  const limpiar = () => {
+    quitar();
+    window.clearTimeout(espera);
+    window.clearTimeout(demora);
+  };
+  const volver = () => {
+    limpiar();
+    vueltaPendiente = null;
+    usarProveedor(principal);
+  };
+  const quitar = onEstadoTelefono((e) => {
+    // El telefono ya es otro (lo cambio alguien mas): no hay nada que devolver.
+    if (e.proveedor && e.proveedor !== respaldo) {
+      limpiar();
+      vueltaPendiente = null;
+      return;
+    }
+    if (e.proveedor !== respaldo) return;
+    if (e.enCurso) empezo = true;
+    // Un momento despues de colgar: que el telefono termine de avisar como acabo.
+    else if (empezo && demora === undefined) demora = window.setTimeout(volver, demoraMs);
+  });
+  const espera = window.setTimeout(() => !empezo && volver(), esperaMs);
+  vueltaPendiente = { principal, limpiar };
 }

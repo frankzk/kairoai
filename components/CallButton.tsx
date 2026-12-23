@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2, PhoneCall } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getVendedoraId, onVendedoraChange, setVendedoraId } from "@/lib/vendedora";
 import { NOMBRE_PROVEEDOR } from "@/lib/telefonia";
 import {
+  adelantarVueltaAlPrincipal,
+  cancelarVueltaAlPrincipal,
   configTelefoniaCliente,
   estadoTelefonoActual,
   marcarTelnyx,
@@ -13,7 +15,9 @@ import {
   motivoParaNoLlamar,
   onEstadoTelefono,
   onFalloProveedor,
+  respaldoParaReintentar,
   usarProveedor,
+  volverAlPrincipalAlColgar,
   type ConfigTelefonia,
   type ProveedorTelefonia,
 } from "@/lib/telefonia-cliente";
@@ -28,6 +32,12 @@ import {
 //     segundo).
 // Si el principal no conecta, o la llamada falla antes de sonar por un
 // problema del proveedor, se ofrece / usa el de respaldo.
+// Si el principal rechaza la llamada con 503 (sin ruta a ese numero en ese
+// momento), se reintenta sola por el respaldo, una vez, y al colgar el
+// telefono vuelve al principal (lib/telefonia-cliente.ts).
+
+/** Como quedo el pedido de llamada al proveedor. */
+type Marcado = "marcada" | "buzon" | "error";
 
 /** Espera a que el telefono de la pagina sea `proveedor` y este listo. */
 function esperarListo(proveedor: ProveedorTelefonia, ms: number): Promise<boolean> {
@@ -85,10 +95,22 @@ export default function CallButton({
       vivo = false;
     };
   }, [store]);
+  // Esta llamada ya se reintentó sola por el respaldo: no se reintenta otra vez.
+  const reintento = useRef(false);
+  const llamar = useRef<(forzado?: ProveedorTelefonia, automatico?: boolean) => Promise<void>>(async () => {});
   useEffect(
     () =>
       onFalloProveedor((f) => {
         if (!mismoContexto(f.contexto, { leadId, orderName, incidentId })) return;
+        const paraReintentar = respaldoParaReintentar(f, config, reintento.current);
+        if (paraReintentar) {
+          reintento.current = true;
+          const aviso = `${NOMBRE_PROVEEDOR[f.proveedor]} no pudo conectar esta llamada (código ${f.codigo}): llamando por ${NOMBRE_PROVEEDOR[paraReintentar]}.`;
+          setFeedback({ kind: "ok", text: aviso });
+          setTimeout(() => setFeedback((fb) => (fb?.text === aviso ? null : fb)), 20_000);
+          void llamar.current(paraReintentar, true);
+          return;
+        }
         const respaldo = config?.respaldo;
         if (!respaldo || respaldo === f.proveedor) {
           setFeedback({ kind: "error", text: f.motivo });
@@ -132,7 +154,22 @@ export default function CallButton({
     return onEstadoTelefono((e) => setEnCurso(e.enCurso));
   }, []);
 
-  async function call(forzado?: ProveedorTelefonia) {
+  /** Tras un reintento automático: el teléfono vuelve al principal al colgar (o ya, si no se marcó). */
+  function despuesDelReintento(marcado: Marcado, respaldo: ProveedorTelefonia, principal: ProveedorTelefonia) {
+    if (marcado === "marcada") volverAlPrincipalAlColgar(principal, respaldo);
+    else {
+      cancelarVueltaAlPrincipal();
+      usarProveedor(principal);
+    }
+  }
+
+  async function call(forzado?: ProveedorTelefonia, automatico = false) {
+    if (!automatico) {
+      // Un clic en «Llamar» es una llamada nueva: puede reintentarse sola otra
+      // vez, y sale por el principal aunque el teléfono aún no haya vuelto.
+      reintento.current = false;
+      forzado = forzado ?? adelantarVueltaAlPrincipal() ?? undefined;
+    }
     if (!vendedoraId) {
       // Quien no esta vinculada a la planilla (supervision, logistica) elige
       // aqui mismo desde que telefono llama. Antes solo se le decia "Selecciona
@@ -142,7 +179,7 @@ export default function CallButton({
       return;
     }
     setCalling(true);
-    setFeedback(null);
+    if (!automatico) setFeedback(null);
     setBuzon(null);
     setFallo(null);
     const cfg = config ?? (await configTelefoniaCliente(store));
@@ -165,17 +202,18 @@ export default function CallButton({
     if (estadoTelefonoActual().proveedor !== proveedor || !estadoTelefonoActual().listo) {
       await esperarListo(proveedor, 15_000);
     }
-    if (proveedor === "telnyx") await llamarConTelnyx(vendedoraId);
-    else await llamarConZadarma(vendedoraId);
+    const marcado = proveedor === "telnyx" ? await llamarConTelnyx(vendedoraId) : await llamarConZadarma(vendedoraId);
+    if (automatico) despuesDelReintento(marcado, proveedor, cfg.principal);
   }
+  llamar.current = call;
 
-  async function llamarConZadarma(vendedora: number) {
+  async function llamarConZadarma(vendedora: number): Promise<Marcado> {
     const motivo = motivoParaNoLlamar(estadoTelefonoActual());
     if (motivo) {
       setFeedback({ kind: "error", text: motivo });
       setTimeout(() => setFeedback(null), 15_000);
       setCalling(false);
-      return;
+      return "error";
     }
     try {
       const res = await fetch("/api/zadarma/llamada", {
@@ -186,15 +224,23 @@ export default function CallButton({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "No se pudo iniciar la llamada");
       marcarZadarma({ destino: data.destino, contexto: { leadId, orderName, incidentId } });
+      return "marcada";
     } catch (err) {
       setFeedback({ kind: "error", text: err instanceof Error ? err.message : "No se pudo iniciar la llamada" });
       setTimeout(() => setFeedback(null), 15_000);
+      return "error";
     } finally {
       setCalling(false);
     }
   }
 
-  async function llamarConTelnyx(vendedora: number, forzar = false) {
+  async function llamarConTelnyx(vendedora: number, forzar = false): Promise<Marcado> {
+    // «Llamar igual» después de un reintento automático: el teléfono ya volvió
+    // al principal, así que primero se monta el de Telnyx.
+    if (estadoTelefonoActual().proveedor !== "telnyx") {
+      usarProveedor("telnyx");
+      await esperarListo("telnyx", 15_000);
+    }
     // Antes de pedir la llamada: si el telefono no puede marcar, no se crea
     // nada (si no, quedaba en el historial como "marcando" para siempre).
     const motivo = motivoParaNoLlamar(estadoTelefonoActual());
@@ -202,7 +248,7 @@ export default function CallButton({
       setFeedback({ kind: "error", text: motivo });
       setTimeout(() => setFeedback(null), 15_000);
       setCalling(false);
-      return;
+      return "error";
     }
     try {
       const res = await fetch("/api/telnyx/llamada", {
@@ -220,7 +266,7 @@ export default function CallButton({
       const data = await res.json();
       if (res.status === 409 && data.code === "buzon_hoy") {
         setBuzon(String(data.error || "Hoy ya contestó el buzón de este número."));
-        return;
+        return "buzon";
       }
       if (!res.ok) throw new Error(data.error || "No se pudo iniciar la llamada");
       marcarTelnyx({
@@ -232,9 +278,11 @@ export default function CallButton({
       });
       // El estado de la llamada lo muestra la barra del telefono (abajo a la
       // derecha); aqui no hace falta instruccion: no hay nada que contestar.
+      return "marcada";
     } catch (err) {
       setFeedback({ kind: "error", text: err instanceof Error ? err.message : "No se pudo iniciar la llamada" });
       setTimeout(() => setFeedback(null), 15_000);
+      return "error";
     } finally {
       setCalling(false);
     }
@@ -286,7 +334,10 @@ export default function CallButton({
                 if (!vendedoraId) return;
                 setBuzon(null);
                 setCalling(true);
-                void llamarConTelnyx(vendedoraId, true);
+                void llamarConTelnyx(vendedoraId, true).then((marcado) => {
+                  // Venía de un reintento automático: al colgar, de vuelta al principal.
+                  if (reintento.current && config && config.principal !== "telnyx") despuesDelReintento(marcado, "telnyx", config.principal);
+                });
               }}
               className="rounded px-1.5 py-0.5 font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
             >
