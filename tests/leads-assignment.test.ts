@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ASSIGNMENT_KEEP_TOP,
+  ASSIGNMENT_MAX_PER_ADVISOR_PER_RUN,
   ASSIGNMENT_REBALANCE_MAX_PER_RUN,
   ASSIGNMENT_REBALANCE_MIN_GAP,
   ASSIGNMENT_RELEASE_OFFLINE_MS,
@@ -101,7 +102,7 @@ describe("planLeadAssignment", () => {
     expect(plan.skipped).toBe("sin_asesoras_activas");
   });
 
-  it("1735 leads entre 2 activas: 868 y 867, intercalados en el orden de la cola", () => {
+  it("1735 leads entre 2 activas: de a 25 cada una por corrida, intercalados en el orden de la cola", () => {
     const leads = leadsEnOrden(1735);
     const plan = planLeadAssignment({
       enabled: true,
@@ -111,11 +112,11 @@ describe("planLeadAssignment", () => {
       protectedIds: new Set(),
     });
     expect(plan.skipped).toBeNull();
-    expect(plan.changes).toHaveLength(1735);
-    expect(plan.stats.nuevos).toBe(1735);
+    expect(plan.changes.map((c) => c.lead_id)).toEqual(leads.slice(0, 50).map((l) => l.id));
+    expect(plan.stats).toMatchObject({ nuevos: 50, en_espera: 1685 });
     const { cargas } = cargasFinales(leads, plan);
-    expect(cargas.get(1)).toBe(868);
-    expect(cargas.get(2)).toBe(867);
+    expect(cargas.get(1)).toBe(ASSIGNMENT_MAX_PER_ADVISOR_PER_RUN);
+    expect(cargas.get(2)).toBe(ASSIGNMENT_MAX_PER_ADVISOR_PER_RUN);
     expect(cargas.get(3)).toBeUndefined();
     // Intercalado: A, B, A, B... asi cada una recibe la misma mezcla.
     expect(plan.changes.slice(0, 6).map((c) => c.to_user)).toEqual([1, 2, 1, 2, 1, 2]);
@@ -123,8 +124,8 @@ describe("planLeadAssignment", () => {
 
   it("cada una recibe la misma mezcla de segmentos", () => {
     // 4 bloques contiguos de segmento, como sale de la cola.
-    const segmentoDe = (i: number) => SEGMENTOS[Math.floor((i * 4) / 1000)];
-    const leads = leadsEnOrden(1000);
+    const segmentoDe = (i: number) => SEGMENTOS[Math.floor((i * 4) / 40)];
+    const leads = leadsEnOrden(40).map((l, i) => ({ ...l, kind: segmentoDe(i) }));
     const plan = planLeadAssignment({
       enabled: true,
       nowMs: NOW,
@@ -132,6 +133,7 @@ describe("planLeadAssignment", () => {
       leads,
       protectedIds: new Set(),
     });
+    expect(plan.changes).toHaveLength(40);
     const porAsesora = new Map<number, Record<string, number>>();
     plan.changes.forEach((c) => {
       const seg = segmentoDe(c.lead_id - 1);
@@ -144,7 +146,7 @@ describe("planLeadAssignment", () => {
     }
   });
 
-  it("los nuevos van a la que tiene menos asignados", () => {
+  it("sin nada recibido hace poco, el primero va a la menos cargada y despues se alternan", () => {
     const leads = [...leadsEnOrden(5, 1, 100), ...leadsEnOrden(3, 2, 200), ...leadsEnOrden(2)];
     const plan = planLeadAssignment({
       enabled: true,
@@ -155,7 +157,7 @@ describe("planLeadAssignment", () => {
     });
     expect(plan.changes).toEqual([
       { lead_id: 1, from_user: null, to_user: 2 },
-      { lead_id: 2, from_user: null, to_user: 2 },
+      { lead_id: 2, from_user: null, to_user: 1 },
     ]);
   });
 

@@ -960,7 +960,7 @@ Supervisa el despacho de pedidos COD en dos momentos atribuibles a personas:
   `lib/leads-assignment-server.ts`.
 - Reciben leads las personas con `leads` en la tienda, sin `leads_equipo` ni
   `usuarios`, que Productividad muestra como **Activa**. Los sin dueña van a la
-  activa con menos asignados (intercalado → misma mezcla de segmentos). Si las
+  activa que menos recibió de ese tipo en las últimas 2 h (ver abajo). Si las
   cargas difieren en más de 10 se emparejan (diferencia ≤ 1) moviendo solo leads
   que su dueña no trabajó desde `claimed_at` y que nadie trabajó en 30 min
   (`lead_calls` y llamadas). Una dueña Desconectada más de 2 h devuelve lo no
@@ -970,6 +970,30 @@ Supervisa el despacho de pedidos COD en dos momentos atribuibles a personas:
   Las tarjetas dicen «Asignado a …», Productividad suma la columna
   **Asignados** y el buscador sigue buscando en todos los leads. Apagado, todo
   se ve como antes y `claimed_by` se ignora.
+
+#### Tope, mezcla y leads atrapados (23/12/2026)
+
+El 22/12 a las 8:23 una asesora de Costa Rica recibió 14.681 leads de golpe por
+ser la única activa; como los nuevos iban a la de menor total, después casi no
+recibía ninguno. En Honduras pasaba lo mismo. Reglas en `lib/leads-assignment.ts`:
+
+- **Tope:** `ASSIGNMENT_MAX_PER_ADVISOR_PER_RUN` (25) por asesora y corrida, sin
+  dueña primero. Lo que no entra espera: los liberables siguen a nombre de su
+  dueña y los sin dueña los ven todas en «Mis leads». `stats.en_espera` lo cuenta.
+- **Nuevos por lo recibido, no por el total:** `receivedInWindow` cuenta, por tipo
+  (pago o segmento), los leads que entraron en las últimas 24 h y se asignaron en
+  las últimas 2 h. Va a la que menos recibió de ese tipo. La ventana es corta para
+  que quien entra tarde no se lleve seguidos los pagos y carritos. El rebalanceo
+  no quita esos leads recién recibidos (`esRecienRecibido`).
+- Los liberados no van a quien ya carga más que el promedio de las activas. Lo ya
+  acumulado se corrige solo con el rebalanceo (40 por corrida).
+- **Trabajados que quedan atrapados:** si la dueña no vuelve, lo que toca hoy se
+  libera a las 24 h y el resto a las 72 h; si ya no está en Leads, enseguida.
+  Nunca lo que alguien tocó en los últimos 30 min. Necesita la migración
+  `20261223120000_lead_assignment_worked_release.sql`; sin ella no se liberan.
+- **Tablero:** `components/AsignacionDetalle.tsx` explica qué tiene cada persona
+  (sin llamar, trabajados, urgentes, recibidos hoy) con los mismos leads que
+  cuentan los botones (`assignmentDetails`).
 
 ## Telefonía Telnyx (reemplazo de Zadarma, noviembre 2026)
 
