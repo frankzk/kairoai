@@ -2202,3 +2202,13 @@ El formulario de Gastos → Varios y el abono de Planilla convertían siempre «
 - Planilla: `registrarAbono` convierte a la moneda de la tienda y guarda el gasto con esa moneda. `payroll_payments.amount_crc` es ese monto en la moneda de la tienda (el nombre viene de cuando solo existía Costa Rica). La bitácora guarda `moneda_gasto`. Las personas pueden cobrar en HNL.
 - `business_expenses.currency` dice `CRC` en las filas anteriores al cambio, también en Honduras: no se usa para leer; el monto siempre está en la moneda de la tienda.
 - Pruebas: `tests/gasto-moneda.test.ts`, `tests/gasto-moneda-campos.test.ts`, `tests/planilla-abono-moneda.test.ts` y `tests/planilla-pantallas.test.ts`.
+
+## Teléfono: un rechazo 503 se reintenta solo por el respaldo (23/12/2026)
+
+En Mireva El Salvador, Zadarma rechazaba con «503 Service Unavailable» cerca de una de cada ocho llamadas: no tenía ruta a ese número en ese momento, y la llamada siguiente entraba. La asesora tenía que leer el aviso y pulsar «Llamar por Telnyx».
+
+- `lib/telefonia-cliente.ts`: `respaldoParaReintentar` decide el reintento. Solo aplica cuando el proveedor **principal** rechaza con un código de `CODIGOS_DE_REINTENTO` (hoy, 503), la tienda tiene otro proveedor de respaldo y esa llamada no se reintentó ya. Saldo (402), bloqueo (403) y el resto siguen mostrando el aviso con el botón manual.
+- `components/ZadarmaPhone.tsx` manda el código SIP en `avisarFalloProveedor`; `components/CallButton.tsx` reintenta y avisa «Zadarma no pudo conectar esta llamada (código 503): llamando por Telnyx.».
+- El reintento respeta el freno del buzón de Telnyx («Hoy ya contestó el buzón…» con «Llamar igual»).
+- Al colgar, el teléfono vuelve al principal (`volverAlPrincipalAlColgar`): Telnyx cobra por minuto y no debe quedar puesto por un rechazo aislado. Un clic en «Llamar» antes de que vuelva adelanta la vuelta (`adelantarVueltaAlPrincipal`); cambiar de tienda la cancela. El botón manual «Llamar por <respaldo>» no cambia: deja el respaldo hasta recargar.
+- Pruebas: `tests/telefonia-reintento.test.ts`.
