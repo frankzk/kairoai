@@ -153,15 +153,16 @@ export default function LeadAssignmentSettingsCard() {
         <div className="rounded-md bg-muted/50 border border-border px-4 py-3 text-xs text-muted-foreground space-y-1">
           <p className="font-medium text-foreground">¿Cómo funciona?</p>
           <p>
-            Cada 5 minutos los leads abiertos (Hoy y Seguimiento) se reparten en partes iguales entre las asesoras que
-            Productividad muestra como Activa, en el orden de la cola: cada una recibe la misma mezcla de carritos,
-            enganchados y demás. Cada asesora ve en «Mis leads» los suyos y los que todavía no tienen dueña. Quien
+            Cada 5 minutos los leads abiertos (Hoy y Seguimiento) se reparten entre las asesoras que Productividad
+            muestra como Activa. Cada lead nuevo va a la que menos recibió de ese tipo (pago, carrito, enganchado…) en
+            las últimas 2 horas, y ninguna recibe más de 25 (nuevos o de alguien ausente) por vez. Cada asesora ve en «Mis leads» los suyos y los que todavía no tienen dueña. Quien
             administra configuración o usuarios no recibe leads; a cualquier otra persona se la puede sacar
             desmarcándola.
           </p>
           <p>
             Si se conecta otra asesora, se le pasan leads que nadie ha trabajado. Si una asesora lleva más de 2 horas
-            desconectada, sus leads sin trabajar vuelven al reparto; los que ya trabajó siguen siendo suyos.
+            desconectada, sus leads sin trabajar pasan a las demás de a poco. Los que ya trabajó siguen siendo suyos,
+            salvo que no vuelva: a las 24 horas se liberan los que tocan hoy y a las 72 horas el resto.
           </p>
         </div>
       </CardContent>

@@ -74,7 +74,8 @@ import {
   QUEUE_STAGES,
   vencidosEnCola,
 } from "@/lib/leads-queue";
-import { assignmentCounts } from "@/lib/leads-assignment";
+import { assignmentCounts, assignmentDetails } from "@/lib/leads-assignment";
+import AsignacionDetalle from "@/components/AsignacionDetalle";
 import {
   HOLD_EXPIRED_TEXT,
   heldByMeText,
@@ -342,6 +343,7 @@ interface LeadRow {
   created_at: string;
   /** Dueña segun el reparto automatico (kairo_users.id). Se ignora apagado. */
   claimed_by: number | null;
+  claimed_at?: string | null;
   /** Solo en el refresco automatico: paso a cerrado, descartado o con pedido. */
   en_archivo?: boolean;
 }
@@ -854,6 +856,17 @@ export default function LeadsBoard() {
     () => (repartoActivo ? (hasInteractionRange ? assignmentCounts(rangeFilteredLeads, chartNow) : asignados) : null),
     [repartoActivo, hasInteractionRange, rangeFilteredLeads, chartNow, asignados]
   );
+  // Las frases de "Qué tiene cada persona": de los mismos leads que los botones.
+  // La asesora ve lo suyo; supervision, a todas o a la persona elegida.
+  const detallesAsignacion = useMemo(() => {
+    if (!repartoActivo) return [];
+    const todos = assignmentDetails(hasInteractionRange ? rangeFilteredLeads : leads, chartNow);
+    if (typeof ownerFilter === "number") return todos.filter((d) => d.userId === ownerFilter);
+    if (ownerFilter === "unassigned") return todos.filter((d) => d.userId == null);
+    if (ownerFilter === "mine" || !assignment?.team)
+      return todos.filter((d) => d.userId == null || d.userId === assignment?.me);
+    return todos;
+  }, [repartoActivo, hasInteractionRange, rangeFilteredLeads, leads, chartNow, ownerFilter, assignment]);
   const nombreDe = useCallback(
     (userId: number) =>
       assignment?.users.find((u) => u.id === userId)?.nombre ?? `Usuario ${userId}`,
@@ -1597,6 +1610,15 @@ export default function LeadsBoard() {
               </span>
             )}
           </div>
+        )}
+
+        {repartoActivo && !searching && (
+          <AsignacionDetalle
+            detalles={detallesAsignacion}
+            yo={assignment?.me ?? null}
+            nombreDe={nombreDe}
+            conFechas={hasInteractionRange}
+          />
         )}
 
         {/* Eje 2: intencion de compra. Filtra DENTRO del tab activo, no lo

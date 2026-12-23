@@ -142,6 +142,30 @@ describe("encendido", () => {
     expect(cambios.map((c) => c.to_user)).toEqual([10, 10]);
   });
 
+  it("lo trabajado por quien ya no esta en Leads se libera con worked, solo si la base informa recent_work", async () => {
+    const t = { user_id: 10, last_seen_at: NOW.toISOString(), last_activity_at: NOW.toISOString(), visible: true, closed: false };
+    state.users = [{ id: 10, nombre: "Ana", staff_id: 1, permisos: ["leads"] }];
+    state.tabs = [t];
+    state.presence = [t];
+    state.leads = [lead(1, 99), lead(2, 99)];
+    const correr = async (actividad: Record<string, unknown>) => {
+      state.rpc.mockReset();
+      state.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+        if (name === "lead_assignment_lease") return { data: "token-3", error: null };
+        if (name === "lead_assignment_activity") return { data: actividad, error: null };
+        if (name === "lead_assignment_apply") return { data: (args.p_changes as unknown[]).length, error: null };
+        return { data: null, error: null };
+      });
+      await runLeadAssignment(STORE, NOW);
+      const apply = state.rpc.mock.calls.find((c) => c[0] === "lead_assignment_apply");
+      return (apply?.[1] as { p_changes: unknown[] } | undefined)?.p_changes ?? [];
+    };
+    expect(await correr({ protected: [1, 2], recent: [] })).toEqual([]);
+    expect(await correr({ protected: [1, 2], recent_work: [2], recent: [] })).toEqual([
+      { lead_id: 1, from_user: 99, to_user: 10, worked: true },
+    ]);
+  });
+
   it("si el turno se perdio (o se apago a mitad), lo dice y suelta igual", async () => {
     state.users = [{ id: 10, nombre: "Ana", staff_id: 1, permisos: ["leads"] }];
     const t = { user_id: 10, last_seen_at: NOW.toISOString(), last_activity_at: NOW.toISOString(), visible: true, closed: false };

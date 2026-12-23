@@ -7,6 +7,7 @@
 import { getDB } from "./db";
 import { leadBoardStage, listLeads, type LeadRecord } from "./leads";
 import { daysAgoIso } from "./leads-metrics";
+import { isTrabajoDeHoy } from "./leads-queue";
 import { presenceStatus } from "./leads-presence";
 import { readStoreLeadsTeamPresence } from "./leads-presence-server";
 import { isInCallQueue, leadSegment, leadWorkState } from "./leads-segment";
@@ -14,8 +15,11 @@ import {
   ASSIGNMENT_RECENT_WORK_MINUTES,
   ASSIGNMENT_WINDOW_DAYS,
   assignableLeadsInOrder,
+  assignmentKind,
   esAsesoraRepartible,
+  esRecienRecibido,
   planLeadAssignment,
+  receivedInWindow,
   type AssignmentChange,
   type AssignmentPlan,
 } from "./leads-assignment";
@@ -211,6 +215,8 @@ function conEjes(lead: LeadRecord) {
 
 interface ActivityPayload {
   protected?: unknown[];
+  /** Los que alguien trabajo hace poco (migracion 20261223120000). */
+  recent_work?: unknown[];
   recent?: Array<{ lead_id?: unknown; user_id?: unknown }>;
 }
 
@@ -250,7 +256,8 @@ export async function runLeadAssignment(
         limit: 20000,
       }),
     ]);
-    const ordered = assignableLeadsInOrder(leads.map(conEjes), now);
+    const todos = leads.map(conEjes);
+    const ordered = assignableLeadsInOrder(todos, now);
     const activity = await db.rpc("lead_assignment_activity", {
       p_store: store.id,
       p_recent_minutes: ASSIGNMENT_RECENT_WORK_MINUTES,
@@ -259,6 +266,9 @@ export async function runLeadAssignment(
     if (activity.error) throw new Error(`lead_assignment_activity: ${activity.error.message}`);
     const payload = (activity.data ?? {}) as ActivityPayload;
     const protectedIds = new Set((payload.protected ?? []).map(Number).filter(Number.isFinite));
+    const recentlyWorkedIds = Array.isArray(payload.recent_work)
+      ? new Set(payload.recent_work.map(Number).filter(Number.isFinite))
+      : undefined;
     const recentWorker = new Map<number, number>();
     for (const r of payload.recent ?? []) {
       const leadId = Number(r.lead_id);
@@ -277,9 +287,17 @@ export async function runLeadAssignment(
       enabled: true,
       nowMs,
       advisors,
-      leads: ordered.map((l) => ({ id: l.id, claimed_by: l.claimed_by })),
+      leads: ordered.map((l) => ({
+        id: l.id,
+        claimed_by: l.claimed_by,
+        kind: assignmentKind(l),
+        hoy: isTrabajoDeHoy(l, nowMs),
+        reciente: esRecienRecibido(l, nowMs),
+      })),
       protectedIds,
+      recentlyWorkedIds,
       recentWorker,
+      received: receivedInWindow(todos, nowMs),
     });
 
     const base: AssignmentRunResult = {
