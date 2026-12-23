@@ -2044,6 +2044,8 @@ Pendiente, fuera de este cambio:
 
 Pestaña nueva **Publicar** en Marketing. Toma los videos e imágenes de una carpeta de Google Drive y crea en Meta **un anuncio por archivo**, siempre **en pausa**; activar es otro clic. Es la tercera escritura de Kairo en Meta (las otras: «Pasar a COST CAP» y «Cambiar presupuesto») y la única que crea anuncios desde cero.
 
+Para replicarlo en otro sistema: `docs/marketing-publicador-meta.md` explica las llamadas a la Marketing API de Meta paso a paso, sin depender del stack, con los errores que ya nos pasaron (al 23/12/2026).
+
 **Qué hace esta primera entrega**
 - Destino: anuncios en un **conjunto existente**, o un **conjunto nuevo dentro de una CBO existente** (por defecto). El conjunto nuevo es una copia en pausa de uno que la persona elige (`POST /<conjunto>/copies`): hereda segmentación, exclusiones, píxel o WhatsApp y puja, y usa el presupuesto de la campaña.
 - **Campaña nueva: todavía no.** La opción aparece deshabilitada.
