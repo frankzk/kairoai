@@ -8,6 +8,7 @@ import { getVendedoraId, onVendedoraChange } from "@/lib/vendedora";
 import {
   avisarFalloProveedor,
   avisarResultadoLlamada,
+  onDespertarTelefono,
   onMarcarZadarma,
   publicarEstadoTelefono,
   sugerenciaDeLlamada,
@@ -41,20 +42,39 @@ const ICE_MAX_MS = 3_000;
 const REINTENTOS_MS = [15_000, 30_000, 60_000, 120_000, 300_000];
 const OPCIONES_MEDIA = { mediaConstraints: { audio: true, video: false }, pcConfig: { iceServers: ZADARMA_ICE } };
 
-// La extensión se presta a quien abre Kairo (lib/zadarma-prestamos.ts): cada
-// minuto se avisa que la página sigue abierta; sin aviso 2 min, se libera.
+// La extensión la tiene quien llama (lib/zadarma-prestamos.ts). Al abrir se
+// toma una si hay libres; si no, el teléfono queda en reposo (sin avisar nada) y
+// consigue una en el momento de pulsar «Llamar». Cada minuto se avisa que la
+// página sigue abierta; sin aviso 2 min, se libera.
 const LATIDO_MS = 60_000;
+
+/** Ninguna extensión disponible: no es un error, el teléfono queda en reposo. */
+class SinExtension extends Error {}
+
+// Los datos de conexión de cada extensión que ya usó esta página: al recuperar
+// una conocida se ahorra una consulta a Zadarma. Se olvidan si los rechaza.
+const conocidas = new Map<string, { key: string; cred: CredencialesSip }>();
 
 const urlWebphone = (store: string) => `/api/zadarma/webphone?store=${encodeURIComponent(store)}`;
 
-async function credenciales(vendedoraId: number, store: string, forzar: boolean): Promise<CredencialesSip> {
-  const res = await fetch(`${urlWebphone(store)}&vendedora_id=${vendedoraId}${forzar ? "&force=1" : ""}`, {
+async function credenciales(
+  vendedoraId: number,
+  store: string,
+  opciones: { forzar: boolean; llamar: boolean },
+): Promise<{ cred: CredencialesSip; conocida: boolean }> {
+  const extra = `${opciones.forzar ? "&force=1" : ""}${opciones.llamar ? "&llamar=1" : ""}`;
+  const res = await fetch(`${urlWebphone(store)}&vendedora_id=${vendedoraId}&dinamica=1${extra}`, {
     cache: "no-store",
     signal: AbortSignal.timeout(20_000),
   });
-  const data = (await res.json().catch(() => ({}))) as { sip?: string; key?: string; error?: string };
+  const data = (await res.json().catch(() => ({}))) as { sip?: string; key?: string; error?: string; code?: string };
+  if (data.code === "sin_extension") throw new SinExtension(data.error);
   if (!res.ok || !data.sip || !data.key) throw new Error(data.error || "No se pudo preparar el teléfono de Zadarma.");
-  return credencialesDeWebphone(data.sip, await pedirDatosWebphone(data.key, data.sip));
+  const previa = conocidas.get(data.sip);
+  if (!opciones.forzar && previa?.key === data.key) return { cred: previa.cred, conocida: true };
+  const cred = credencialesDeWebphone(data.sip, await pedirDatosWebphone(data.key, data.sip));
+  conocidas.set(data.sip, { key: data.key, cred });
+  return { cred, conocida: false };
 }
 
 function numeroDe(session: RTCSession): string {
@@ -71,7 +91,10 @@ export default function ZadarmaPhone({ store }: { store: string }) {
   const [desde, setDesde] = useState<number | null>(null);
   const [ahora, setAhora] = useState(() => Date.now());
   const [silenciado, setSilenciado] = useState(false);
+  const [reposo, setReposo] = useState(false);
   const [intento, setIntento] = useState(0);
+  // Cómo se conecta el próximo intento: para llamar ya, o con llave nueva.
+  const proximo = useRef({ llamar: false, forzar: false });
   const ua = useRef<UA | null>(null);
   const dominio = useRef<string>("");
   // La extensión prestada en esta conexión.
@@ -87,13 +110,45 @@ export default function ZadarmaPhone({ store }: { store: string }) {
     return onVendedoraChange(setVendedora);
   }, []);
 
+  /** Le cuenta al servidor en qué está la extensión. */
+  const avisar = (accion: "latido" | "fin", enLlamada = false) => {
+    const sip = extension.current;
+    if (!sip) return Promise.resolve(null);
+    return fetch(urlWebphone(store), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accion, sip, vendedora_id: vendedoraId, en_llamada: enLlamada, dinamica: true }),
+    })
+      .then((r) => (r.ok ? (r.json() as Promise<{ ok?: boolean; sip?: string | null }>) : null))
+      .catch(() => null);
+  };
+  const avisarRef = useRef(avisar);
+  avisarRef.current = avisar;
+
+  // «Llamar» sin extensión (o con una que ya es de otra persona): consigue una.
+  useEffect(
+    () =>
+      onDespertarTelefono(() => {
+        if (sesion.current) return;
+        proximo.current = { llamar: true, forzar: false };
+        setListo(false);
+        setError(null);
+        setReposo(false);
+        // Ya mismo, sin esperar a pintar: el botón está mirando este estado.
+        publicarEstadoTelefono({ proveedor: "zadarma", listo: false, enCurso: false });
+        setIntento((n) => n + 1);
+      }),
+    [],
+  );
+
   // Una conexión por asesora. Si Zadarma rechaza la clave, se pide una llave
   // nueva una vez; si no conecta, se reintenta solo cada 15 s.
   useEffect(() => {
     if (!vendedoraId) return;
     let vivo = true;
     let reintento: number | undefined;
-    let forzar = intento > 0;
+    let { forzar, llamar } = proximo.current;
+    proximo.current = { llamar: false, forzar: false };
     let agente: UA | null = null;
     let fallos = 0;
     const reintentar = () => {
@@ -102,16 +157,39 @@ export default function ZadarmaPhone({ store }: { store: string }) {
       reintento = window.setTimeout(() => vivo && void conectar(), espera);
     };
 
+    // Cierra la conexión sin que sus últimos avisos cuenten como un error.
+    const soltar = () => {
+      const anterior = agente;
+      agente = null;
+      if (ua.current === anterior) ua.current = null;
+      try {
+        anterior?.stop();
+      } catch {
+        // ya estaba detenido
+      }
+    };
+    // Sin extensión: suelta la conexión y, cada tanto, toma una si quedó libre.
+    const descansar = () => {
+      extension.current = "";
+      setListo(false);
+      setReposo(true);
+      soltar();
+      reintento = window.setTimeout(() => vivo && void conectar(), LATIDO_MS);
+    };
+
     const conectar = async () => {
       setListo(false);
+      const paraLlamar = llamar;
+      llamar = false;
       try {
-        const cred = await credenciales(vendedoraId, store, forzar);
+        const { cred, conocida } = await credenciales(vendedoraId, store, { forzar, llamar: paraLlamar });
         if (!vivo) return;
+        setReposo(false);
         extension.current = cred.authUser;
         const JsSIP = (await import("jssip")).default;
         if (!vivo) return;
         dominio.current = cred.domain;
-        agente = new JsSIP.UA({
+        const este = new JsSIP.UA({
           sockets: [new JsSIP.WebSocketInterface(cred.wsUrl)],
           uri: cred.uri,
           authorization_user: cred.authUser,
@@ -121,31 +199,40 @@ export default function ZadarmaPhone({ store }: { store: string }) {
           connection_recovery_min_interval: 2,
           connection_recovery_max_interval: 30,
         });
-        ua.current = agente;
-        agente.on("registered", () => {
-          if (!vivo) return;
+        agente = este;
+        ua.current = este;
+        const vigente = () => vivo && agente === este;
+        este.on("registered", () => {
+          if (!vigente()) return;
           forzar = false;
           fallos = 0;
           setError(null);
           setListo(true);
         });
-        agente.on("unregistered", () => vivo && setListo(false));
-        agente.on("disconnected", () => {
-          if (!vivo) return;
+        este.on("unregistered", () => vigente() && setListo(false));
+        este.on("disconnected", () => {
+          if (!vigente()) return;
           setListo(false);
           setError("Se perdió la conexión con Zadarma: reconectando…");
         });
-        agente.on("registrationFailed", (e: { cause?: string }) => {
-          if (!vivo) return;
+        este.on("registrationFailed", (e: { cause?: string }) => {
+          if (!vigente()) return;
           setListo(false);
+          if (conocida) {
+            // Los datos guardados ya no sirven: se piden de nuevo, enseguida.
+            conocidas.delete(cred.authUser);
+            soltar();
+            void conectar();
+            return;
+          }
           setError(mensajeDeCausa(e.cause));
-          agente?.stop();
+          soltar();
           // Llave nueva solo una vez seguida: el servidor la renueva como
           // mucho cada 5 min (lib/zadarma-webrtc-db.ts).
           forzar = e.cause === "Authentication Error" && fallos === 0;
           reintentar();
         });
-        agente.on("newRTCSession", (e: { originator: string; session: RTCSession }) => {
+        este.on("newRTCSession", (e: { originator: string; session: RTCSession }) => {
           if (e.originator !== "remote") return;
           // Una llamada a la vez: la segunda recibe "ocupado".
           if (sesion.current) {
@@ -155,9 +242,14 @@ export default function ZadarmaPhone({ store }: { store: string }) {
           seguirRef.current(e.session, "entrante");
           setDetalle(numeroDe(e.session) ? `+${numeroDe(e.session)}` : null);
         });
-        agente.start();
+        este.start();
       } catch (err) {
         if (!vivo) return;
+        if (err instanceof SinExtension) {
+          setError(paraLlamar ? err.message : null);
+          descansar();
+          return;
+        }
         setListo(false);
         setError(err instanceof Error ? err.message : "No se pudo conectar con Zadarma.");
         forzar = false;
@@ -166,21 +258,17 @@ export default function ZadarmaPhone({ store }: { store: string }) {
     };
     void conectar();
 
-    // Señal de vida: renueva el préstamo. Si la extensión ya no es suya (la
-    // página estuvo dormida y otra persona la tomó), se reconecta con otra.
+    // Señal de vida: renueva el préstamo. Si la extensión ya no es suya (la tomó
+    // quien iba a llamar), se conecta con otra libre o queda en reposo.
     const latido = window.setInterval(() => {
       const sip = extension.current;
       if (!sip || !vivo) return;
-      void fetch(urlWebphone(store), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ accion: "latido", sip, vendedora_id: vendedoraId }),
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d: { ok?: boolean } | null) => {
-          if (vivo && d && d.ok === false && !sesion.current) setIntento((n) => n + 1);
-        })
-        .catch(() => undefined);
+      void avisarRef.current("latido", Boolean(sesion.current)).then((d) => {
+        // Mientras respondía pudo empezar una llamada o cambiar de extensión.
+        if (!vivo || d?.ok !== false || sesion.current || extension.current !== sip) return;
+        if (d.sip) setIntento((n) => n + 1);
+        else descansar();
+      });
     }, LATIDO_MS);
     // Al cerrar la página la extensión vuelve al grupo de inmediato.
     const devolver = () => {
@@ -200,12 +288,7 @@ export default function ZadarmaPhone({ store }: { store: string }) {
       window.removeEventListener("pagehide", devolver);
       devolver();
       window.clearTimeout(reintento);
-      try {
-        agente?.stop();
-      } catch {
-        // ya estaba detenido
-      }
-      if (ua.current === agente) ua.current = null;
+      soltar();
       setListo(false);
     };
     // intento: "Reconectar teléfono" fuerza una conexión nueva.
@@ -255,6 +338,7 @@ export default function ZadarmaPhone({ store }: { store: string }) {
       }
     }
     sesion.current = null;
+    void avisar("fin");
     setSilenciado(false);
     setEstado("terminada");
     setDetalle(causa && !contestada.current ? mensajeDeCausa(causa, sip) : null);
@@ -269,6 +353,8 @@ export default function ZadarmaPhone({ store }: { store: string }) {
 
   function seguir(session: RTCSession, inicial: EstadoLlamada) {
     sesion.current = session;
+    // En llamada (también las entrantes): nadie puede tomar esta extensión.
+    void avisar("latido", true);
     timbreDesde.current = null;
     contestada.current = false;
     sono.current = false;
@@ -341,8 +427,16 @@ export default function ZadarmaPhone({ store }: { store: string }) {
   // Lo que consulta el botón "Llamar" antes de pedir una llamada.
   const enCurso = estado !== null && estado !== "terminada";
   useEffect(
-    () => publicarEstadoTelefono({ proveedor: "zadarma", listo, enCurso, motivo: error ?? undefined }),
-    [listo, enCurso, error],
+    () =>
+      publicarEstadoTelefono({
+        proveedor: "zadarma",
+        listo,
+        enCurso,
+        motivo: error ?? undefined,
+        reposo,
+        extension: extension.current || undefined,
+      }),
+    [listo, enCurso, error, reposo],
   );
   useEffect(() => () => publicarEstadoTelefono({ proveedor: null, listo: false, enCurso: false }), []);
 
@@ -396,7 +490,16 @@ export default function ZadarmaPhone({ store }: { store: string }) {
           onContestar={contestar}
         />
       )}
-      {error && !estado && <AvisoTelefono nombre="Zadarma" error={error} onReconectar={() => setIntento((n) => n + 1)} />}
+      {error && !estado && (
+        <AvisoTelefono
+          nombre="Zadarma"
+          error={error}
+          onReconectar={() => {
+            proximo.current = { llamar: false, forzar: true };
+            setIntento((n) => n + 1);
+          }}
+        />
+      )}
     </>
   );
 }
