@@ -1181,6 +1181,9 @@ export interface LeadHistoryRow {
   new_status: string | null;
   note: string | null;
   vendedora_name: string | null;
+  /** Quién lo hizo, para contar lo de cada dueña (lib/leads-duenas.ts). */
+  kairo_user_id?: number | null;
+  staff_id?: number | null;
   occurred_at: string;
   /**
    * Solo en las llamadas (kind "phone", id = fila de zadarma_calls): si se
@@ -1207,7 +1210,7 @@ interface ZadarmaCallHistoryRow {
 export async function getLeadHistory(storeId: number, leadId: number): Promise<LeadHistoryRow[]> {
   const { data, error } = await getDB()
     .from("lead_calls")
-    .select("id,kind,new_status,note,vendedora,occurred_at")
+    .select("id,kind,new_status,note,vendedora,kairo_user_id,occurred_at")
     .eq("store_id", storeId)
     .eq("lead_id", leadId)
     .order("occurred_at", { ascending: false })
@@ -1219,6 +1222,7 @@ export async function getLeadHistory(storeId: number, leadId: number): Promise<L
     new_status: string | null;
     note: string | null;
     vendedora: number | null;
+    kairo_user_id: number | null;
     occurred_at: string;
   }>;
 
@@ -1272,6 +1276,8 @@ export async function getLeadHistory(storeId: number, leadId: number): Promise<L
     new_status: r.new_status,
     note: r.note,
     vendedora_name: r.vendedora != null ? names.get(r.vendedora) ?? null : null,
+    kairo_user_id: r.kairo_user_id ?? null,
+    staff_id: r.vendedora,
     occurred_at: r.occurred_at,
   }));
 
@@ -1281,6 +1287,7 @@ export async function getLeadHistory(storeId: number, leadId: number): Promise<L
     new_status: null,
     note: describeZadarmaCall(r),
     vendedora_name: r.vendedora != null ? names.get(r.vendedora) ?? null : null,
+    staff_id: r.vendedora,
     occurred_at: r.started_at as string,
     grabacion: "recording_path" in r ? estadoGrabacion(r) : null,
   }));

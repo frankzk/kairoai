@@ -995,6 +995,19 @@ recibía ninguno. En Honduras pasaba lo mismo. Reglas en `lib/leads-assignment.t
   (sin llamar, trabajados, urgentes, recibidos hoy) con los mismos leads que
   cuentan los botones (`assignmentDetails`).
 
+#### Quién ha tenido cada lead (26/12/2026)
+
+- `lead_owner_history` (migración `20261226120000_lead_owner_history.sql`): una
+  fila por traspaso con quién lo tenía y desde cuándo, a quién pasó y el motivo
+  (`nuevo`, `liberado`, `trabajado`, `rebalanceo`). La escribe
+  `lead_assignment_apply` en la misma sentencia que cambia `claimed_by`: si algún
+  día otra cosa escribe esa columna, debe anotar también el traspaso.
+- La ficha del lead lo muestra en **Quién lo ha tenido**
+  (`components/LeadOwners.tsx`, reglas en `lib/leads-duenas.ts`), con lo que hizo
+  cada persona mientras lo tuvo. Llega en `GET /api/leads/[leadId]/history`
+  (`duenas`). Sin la migración solo sale quién lo tiene ahora.
+- Lo anterior a la migración no se puede reconstruir.
+
 ## Telefonía Telnyx (reemplazo de Zadarma, noviembre 2026)
 
 Se cambia con `TELEFONIA=telnyx` en Vercel (sin la variable sigue Zadarma). Solo

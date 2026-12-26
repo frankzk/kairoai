@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { getVendedoraId } from "@/lib/vendedora";
 import { simboloDeMoneda } from "@/lib/store-config";
 import LeadHistory from "@/components/LeadHistory";
+import LeadOwners from "@/components/LeadOwners";
+import type { TenenciaLead } from "@/lib/leads-duenas";
 import GestionBar from "@/components/GestionBar";
 import { ClienteHistorialChip } from "@/components/ClienteHistorialChip";
 import { RiesgoEntregaAviso } from "@/components/RiesgoEntregaAviso";
@@ -127,6 +129,7 @@ export default function CustomerPanel({
   const [historial, setHistorial] = useState<ClienteHistorial | null>(null);
   // En un ref: la carga avisa al terminar, y un callback nuevo del padre no es
   // motivo para volver a pedir los pedidos.
+  const [duenas, setDuenas] = useState<TenenciaLead[]>([]);
   const onHistorialRef = useRef(onHistorial);
   onHistorialRef.current = onHistorial;
   const onHuellaRef = useRef(onHuella);
@@ -512,6 +515,8 @@ export default function CustomerPanel({
         )}
       </section>
 
+      <LeadOwners duenas={duenas} />
+
       {/* Gestiones (llamadas, cambios de estado, mensajes enviados) */}
       <section>
         <h3 className="mb-1 text-xs font-semibold text-muted-foreground">
@@ -520,7 +525,7 @@ export default function CustomerPanel({
         {/* Tope con scroll propio: el historial no debe empujar fuera de vista
             al resumen y los pedidos, que es lo que mas se consulta. */}
         <div className="max-h-64 overflow-y-auto pr-1">
-          <LeadHistory leadId={leadId} store={store} refreshKey={historyKey} alwaysOpen />
+          <LeadHistory leadId={leadId} store={store} refreshKey={historyKey} alwaysOpen onDuenas={setDuenas} />
         </div>
       </section>
     </div>

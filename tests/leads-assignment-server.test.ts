@@ -162,7 +162,7 @@ describe("encendido", () => {
     };
     expect(await correr({ protected: [1, 2], recent: [] })).toEqual([]);
     expect(await correr({ protected: [1, 2], recent_work: [2], recent: [] })).toEqual([
-      { lead_id: 1, from_user: 99, to_user: 10, worked: true },
+      { lead_id: 1, from_user: 99, to_user: 10, worked: true, motivo: "trabajado" },
     ]);
   });
 

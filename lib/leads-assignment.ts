@@ -45,6 +45,7 @@ import { localDateKey } from "./leads-metrics";
 import { buildWorkQueue, esDeSeguimiento, queueBand, type QueueBand, type QueueLead } from "./leads-queue";
 import type { LeadSegment, LeadWorkState } from "./leads-segment";
 import type { PresenceStatus } from "./leads-presence";
+import type { MotivoTraspaso } from "./leads-duenas";
 
 /** Desconectada mas que esto: sus leads sin trabajar vuelven al reparto. */
 export const ASSIGNMENT_RELEASE_OFFLINE_MS = 2 * 60 * 60_000;
@@ -282,6 +283,8 @@ export interface AssignmentChange {
   to_user: number;
   /** Su dueña lo habia trabajado y no volvio: la base lo deja pasar igual. */
   worked?: true;
+  /** Por que se movio; queda en lead_owner_history (lib/leads-duenas.ts). */
+  motivo: MotivoTraspaso;
 }
 
 export type AssignmentSkip = "apagado" | "sin_asesoras_activas";
@@ -505,13 +508,15 @@ export function planLeadAssignment(input: AssignmentPlanInput): AssignmentPlan {
     const final = duena.get(lead.id) ?? null;
     if (final != null) stats.cargas[final] = (stats.cargas[final] ?? 0) + 1;
     if (final == null || final === lead.claimed_by) continue;
+    const m = motivo.get(lead.id) ?? "rebalanceo";
+    const worked = trabajados.has(lead.id);
     changes.push({
       lead_id: lead.id,
       from_user: lead.claimed_by,
       to_user: final,
-      ...(trabajados.has(lead.id) ? { worked: true as const } : {}),
+      ...(worked ? { worked: true as const } : {}),
+      motivo: m === "liberado" && worked ? "trabajado" : m,
     });
-    const m = motivo.get(lead.id) ?? "rebalanceo";
     if (m === "nuevo") stats.nuevos += 1;
     else if (m === "liberado") {
       stats.liberados += 1;
