@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getRequiredStoreFromBody } from "@/lib/stores";
-import { vendedoraEfectiva } from "@/lib/identidad";
+import { identidadActual, vendedoraEfectiva } from "@/lib/identidad";
 import { leadHoldConflict } from "@/lib/lead-holds-server";
 import { destinoDeLlamada, type PedidoDeLlamada } from "@/lib/llamada-destino";
 import { isZadarmaConfigured } from "@/lib/zadarma";
+import { usarExtension } from "@/lib/zadarma-prestamos";
 
 export const runtime = "nodejs";
 export const maxDuration = 15;
@@ -11,6 +12,10 @@ export const maxDuration = 15;
 interface Body extends PedidoDeLlamada {
   store?: string;
   vendedora_id?: number;
+  /** La extensión con la que va a marcar: se confirma que siga siendo suya. */
+  sip?: string;
+  /** Está consiguiendo una extensión a la vez que pide el número: ya viene reservada. */
+  conectando?: boolean;
 }
 
 /**
@@ -46,6 +51,14 @@ export async function POST(req: NextRequest) {
     // Llamada desde la ficha de un lead que otra persona tiene abierto.
     const ocupado = await leadHoldConflict({ leadId: destino.leadId, timeZone: store.timezone });
     if (ocupado) return ocupado;
+    const yo = identidadActual();
+    if (yo && !body?.conectando) {
+      const sip = typeof body?.sip === "string" && /^[0-9]+-[0-9]{3}$/.test(body.sip) ? body.sip : null;
+      if (!(await usarExtension(yo.id, sip))) {
+        // El botón consigue otra y marca solo (components/CallButton.tsx).
+        return NextResponse.json({ error: "Tu extensión la está usando otra persona.", code: "extension_perdida" }, { status: 409 });
+      }
+    }
     // Solo dígitos: el teléfono le agrega el "+" que Zadarma necesita
     // (lib/zadarma-webrtc.ts › destinoSip).
     return NextResponse.json({ ok: true, destino: destino.phone.replace(/\D/g, "") });

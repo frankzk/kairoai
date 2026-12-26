@@ -9,6 +9,8 @@ import {
   adelantarVueltaAlPrincipal,
   cancelarVueltaAlPrincipal,
   configTelefoniaCliente,
+  despertarTelefono,
+  esperarTelefonoListo,
   estadoTelefonoActual,
   marcarTelnyx,
   marcarZadarma,
@@ -30,6 +32,8 @@ import {
 //     minuto: frena las rellamadas al buzon del mismo dia).
 //   - Zadarma: /api/zadarma/llamada + components/ZadarmaPhone.tsx (cobra por
 //     segundo).
+// La extension de Zadarma la tiene quien llama: si esta pagina no tiene, el
+// clic consigue una y marca, sin un segundo clic (lib/zadarma-prestamos.ts).
 // Si el principal no conecta, o la llamada falla antes de sonar por un
 // problema del proveedor, se ofrece / usa el de respaldo.
 // Si el principal rechaza la llamada con 503 (sin ruta a ese numero en ese
@@ -39,24 +43,8 @@ import {
 /** Como quedo el pedido de llamada al proveedor. */
 type Marcado = "marcada" | "buzon" | "error";
 
-/** Espera a que el telefono de la pagina sea `proveedor` y este listo. */
-function esperarListo(proveedor: ProveedorTelefonia, ms: number): Promise<boolean> {
-  const ok = () => {
-    const e = estadoTelefonoActual();
-    return e.proveedor === proveedor && e.listo;
-  };
-  if (ok()) return Promise.resolve(true);
-  if (ms <= 0) return Promise.resolve(false);
-  return new Promise((resolve) => {
-    const fin = (v: boolean) => {
-      window.clearTimeout(t);
-      quitar();
-      resolve(v);
-    };
-    const t = window.setTimeout(() => fin(ok()), ms);
-    const quitar = onEstadoTelefono(() => ok() && fin(true));
-  });
-}
+/** El numero a marcar, o por que no se puede. */
+type Destino = { ok: true; destino: string } | { ok: false; error: string; code?: string };
 
 const mismoContexto = (
   a: { leadId?: number; orderName?: string; incidentId?: number },
@@ -185,12 +173,17 @@ export default function CallButton({
     const cfg = config ?? (await configTelefoniaCliente(store));
     let proveedor: ProveedorTelefonia = forzado ?? estadoTelefonoActual().proveedor ?? cfg.principal;
     let aviso = "";
+    // Zadarma sin conectar: el numero se pide a la vez que se consigue la
+    // extension, para no sumar las dos esperas.
+    const inicial = estadoTelefonoActual();
+    const adelantado = proveedor === "zadarma" && !inicial.listo && !inicial.enCurso ? pedirDestinoZadarma(vendedoraId, { conectando: true }) : null;
+    if (adelantado) setFeedback({ kind: "ok", text: "Conectando tu teléfono: marca solo en un momento." });
     if (forzado) {
       usarProveedor(forzado);
     } else if (cfg.respaldo && proveedor === cfg.principal && !estadoTelefonoActual().listo && !estadoTelefonoActual().enCurso) {
       // El principal no esta listo: unos segundos si recien se esta
       // conectando; si ya mostro un error, de una al respaldo.
-      const listo = await esperarListo(proveedor, estadoTelefonoActual().motivo ? 0 : 6_000);
+      const listo = await esperarTelefonoListo(proveedor, inicial.motivo && !inicial.reposo ? 0 : 6_000);
       if (!listo) {
         aviso = `${NOMBRE_PROVEEDOR[proveedor]} no conectó: llamando por ${NOMBRE_PROVEEDOR[cfg.respaldo]} (respaldo).`;
         proveedor = cfg.respaldo;
@@ -200,14 +193,29 @@ export default function CallButton({
       }
     }
     if (estadoTelefonoActual().proveedor !== proveedor || !estadoTelefonoActual().listo) {
-      await esperarListo(proveedor, 15_000);
+      await esperarTelefonoListo(proveedor, 15_000, { despertar: proveedor === "zadarma" });
     }
-    const marcado = proveedor === "telnyx" ? await llamarConTelnyx(vendedoraId) : await llamarConZadarma(vendedoraId);
+    const marcado = proveedor === "telnyx" ? await llamarConTelnyx(vendedoraId) : await llamarConZadarma(vendedoraId, adelantado);
     if (automatico) despuesDelReintento(marcado, proveedor, cfg.principal);
   }
   llamar.current = call;
 
-  async function llamarConZadarma(vendedora: number): Promise<Marcado> {
+  async function pedirDestinoZadarma(vendedora: number, extra: { sip?: string; conectando?: boolean }): Promise<Destino> {
+    try {
+      const res = await fetch("/api/zadarma/llamada", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ store, vendedora_id: vendedora, lead_id: leadId, order_name: orderName, incident_id: incidentId, ...extra }),
+      });
+      const data = await res.json();
+      if (!res.ok) return { ok: false, error: data.error || "No se pudo iniciar la llamada", code: data.code };
+      return { ok: true, destino: data.destino };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "No se pudo iniciar la llamada" };
+    }
+  }
+
+  async function llamarConZadarma(vendedora: number, adelantado: Promise<Destino> | null = null): Promise<Marcado> {
     const motivo = motivoParaNoLlamar(estadoTelefonoActual());
     if (motivo) {
       setFeedback({ kind: "error", text: motivo });
@@ -216,14 +224,21 @@ export default function CallButton({
       return "error";
     }
     try {
-      const res = await fetch("/api/zadarma/llamada", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ store, vendedora_id: vendedora, lead_id: leadId, order_name: orderName, incident_id: incidentId }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "No se pudo iniciar la llamada");
-      marcarZadarma({ destino: data.destino, contexto: { leadId, orderName, incidentId } });
+      let pedido = await (adelantado ?? pedirDestinoZadarma(vendedora, { sip: estadoTelefonoActual().extension }));
+      if (!pedido.ok && pedido.code === "extension_perdida") {
+        // Otra persona la tomo para llamar y esta pagina aun no lo sabia: se
+        // consigue otra y se marca, sin que la asesora repita el clic.
+        despertarTelefono();
+        const [listo, otra] = await Promise.all([
+          esperarTelefonoListo("zadarma", 15_000),
+          pedirDestinoZadarma(vendedora, { conectando: true }),
+        ]);
+        if (!listo) throw new Error(motivoParaNoLlamar(estadoTelefonoActual()) ?? "No se pudo iniciar la llamada");
+        pedido = otra;
+      }
+      if (!pedido.ok) throw new Error(pedido.error);
+      marcarZadarma({ destino: pedido.destino, contexto: { leadId, orderName, incidentId } });
+      if (adelantado) setFeedback(null);
       return "marcada";
     } catch (err) {
       setFeedback({ kind: "error", text: err instanceof Error ? err.message : "No se pudo iniciar la llamada" });
@@ -239,7 +254,7 @@ export default function CallButton({
     // al principal, así que primero se monta el de Telnyx.
     if (estadoTelefonoActual().proveedor !== "telnyx") {
       usarProveedor("telnyx");
-      await esperarListo("telnyx", 15_000);
+      await esperarTelefonoListo("telnyx", 15_000);
     }
     // Antes de pedir la llamada: si el telefono no puede marcar, no se crea
     // nada (si no, quedaba en el historial como "marcando" para siempre).

@@ -1313,6 +1313,29 @@ Llegar a él exigiría hurgar en las tripas del widget, que es exactamente lo
 que rompió producción dos veces (ver la nota de `lib/webphone.ts`). El timbre
 intermedio se queda, y lo que se arregla es que el aviso lo explique.
 
+### La extensión la tiene quien llama (26/12/2026)
+
+Las extensiones se prestan (`zadarma_prestamos`, `lib/zadarma-prestamos.ts`). Con
+5 extensiones y 5 personas con Kairo abierto, la sexta no podía llamar aunque
+hubiera como mucho 3 llamadas a la vez. Reglas (migración
+`20261226190000_zadarma_extension_al_llamar.sql`):
+
+- **Al abrir Kairo** se toma una solo si hay libres. Si no, el teléfono queda en
+  **reposo** (`EstadoTelefono.reposo`), sin avisar nada: no es un error.
+- **Al pulsar «Llamar»** sin extensión, el servidor toma la de quien lleva más
+  tiempo sin llamar (primero quien no ha llamado) y el botón marca solo. Se pide
+  el número a la vez que se conecta. Un clic siempre basta.
+- **Nunca** la de alguien en llamada: `llamada_hasta` se renueva cada minuto
+  mientras dura (`en_llamada` en la señal de vida) y se borra al colgar (`fin`).
+- A quien se la tomaron se entera al marcar (`extension_perdida`, 409) o en la
+  siguiente señal de vida; consigue otra igual, al llamar.
+- A una página abierta antes de este cambio (`dinamica = false`) solo se le quita
+  tras 20 min sin llamar.
+- En reposo no entran llamadas de clientes a ese navegador.
+- La llamada queda a nombre de quien tenía la extensión al marcar
+  (`asesoraConExtension`), con 5 s de tolerancia: `call_start` viene sin fracciones.
+- Una extensión nueva de Zadarma se agrega en `zadarma_extensiones` (`activa`).
+
 ### Asignar extensiones
 
 `/api/zadarma/extensions` lee las extensiones reales de la centralita con

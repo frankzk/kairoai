@@ -148,6 +148,13 @@ export interface EstadoTelefono {
   enCurso: boolean;
   /** Current connection error, for the call button to explain why dialing is blocked. */
   motivo?: string;
+  /**
+   * Zadarma sin extensión: no había libres al abrir, o la tomó alguien que iba a
+   * llamar. No es un error: al pulsar «Llamar» consigue una (despertarTelefono).
+   */
+  reposo?: boolean;
+  /** La extensión de Zadarma con la que marcaría. */
+  extension?: string;
 }
 
 let estadoTelefono: EstadoTelefono = { proveedor: null, listo: false, enCurso: false };
@@ -176,6 +183,58 @@ export function motivoParaNoLlamar(estado: EstadoTelefono): string | null {
   if (estado.enCurso) return "Ya hay una llamada en curso: cuélgala antes de llamar a otro cliente.";
   if (!estado.listo) return estado.motivo || "El teléfono todavía se está conectando: espera unos segundos y vuelve a llamar.";
   return null;
+}
+
+const DESPERTAR_EVENT = "kairo:telefono-despertar";
+
+/** Pide al telefono de Zadarma que consiga una extension YA, para llamar. */
+export function despertarTelefono(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(DESPERTAR_EVENT));
+}
+
+export function onDespertarTelefono(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener(DESPERTAR_EVENT, callback);
+  return () => window.removeEventListener(DESPERTAR_EVENT, callback);
+}
+
+/**
+ * Espera a que el telefono de la pagina sea `proveedor` y pueda marcar. Si esta
+ * en reposo lo despierta (una vez): quien pulsa «Llamar» no tiene que hacer nada
+ * mas. Si despues de despertarlo falla, no agota la espera. `despertar` lo
+ * intenta tambien cuando muestra un error, en vez de esperar su reintento.
+ */
+export function esperarTelefonoListo(
+  proveedor: ProveedorTelefonia,
+  ms: number,
+  opciones: { despertar?: boolean } = {},
+): Promise<boolean> {
+  const listo = (e: EstadoTelefono) => e.proveedor === proveedor && e.listo;
+  if (listo(estadoTelefono)) return Promise.resolve(true);
+  if (ms <= 0 || typeof window === "undefined") return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let despierto = false;
+    let acabado = false;
+    const fin = (v: boolean) => {
+      if (acabado) return;
+      acabado = true;
+      window.clearTimeout(t);
+      quitar();
+      resolve(v);
+    };
+    const revisar = (e: EstadoTelefono) => {
+      if (listo(e)) return fin(true);
+      if (e.proveedor !== proveedor) return;
+      if (!despierto && (e.reposo || (opciones.despertar && e.motivo))) {
+        despierto = true;
+        despertarTelefono();
+      } else if (despierto && e.motivo) fin(false);
+    };
+    const t = window.setTimeout(() => fin(listo(estadoTelefono)), ms);
+    const quitar = onEstadoTelefono(revisar);
+    revisar(estadoTelefono);
+  });
 }
 
 const MARCAR_EVENT = "kairo:telnyx-marcar";
