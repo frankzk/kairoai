@@ -156,8 +156,8 @@ describe("planLeadAssignment", () => {
       protectedIds: new Set(),
     });
     expect(plan.changes).toEqual([
-      { lead_id: 1, from_user: null, to_user: 2 },
-      { lead_id: 2, from_user: null, to_user: 1 },
+      { lead_id: 1, from_user: null, to_user: 2, motivo: "nuevo" },
+      { lead_id: 2, from_user: null, to_user: 1, motivo: "nuevo" },
     ]);
   });
 

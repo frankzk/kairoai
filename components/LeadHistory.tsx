@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, History } from "lucide-react";
 import { getStatusDef } from "@/lib/leads-classify";
 import GrabacionLlamada from "@/components/GrabacionLlamada";
 import type { EstadoGrabacion } from "@/lib/grabaciones";
+import type { TenenciaLead } from "@/lib/leads-duenas";
 
 interface HistoryRow {
   id: number;
@@ -48,12 +49,17 @@ export default function LeadHistory({
   store,
   refreshKey = 0,
   alwaysOpen = false,
+  onDuenas,
 }: {
   leadId: number;
   store: string;
   refreshKey?: number;
   alwaysOpen?: boolean;
+  /** Quién ha tenido el lead: llega en la misma respuesta y lo pinta el panel. */
+  onDuenas?: (duenas: TenenciaLead[]) => void;
 }) {
+  const onDuenasRef = useRef(onDuenas);
+  onDuenasRef.current = onDuenas;
   const [rows, setRows] = useState<HistoryRow[]>([]);
   const [open, setOpen] = useState(alwaysOpen);
   const [loading, setLoading] = useState(true);
@@ -65,9 +71,13 @@ export default function LeadHistory({
       try {
         const res = await fetch(`/api/leads/${leadId}/history?store=${store}`);
         const data = await res.json();
-        if (alive) setRows(data.history ?? []);
+        if (!alive) return;
+        setRows(data.history ?? []);
+        onDuenasRef.current?.(data.duenas ?? []);
       } catch {
-        if (alive) setRows([]);
+        if (!alive) return;
+        setRows([]);
+        onDuenasRef.current?.([]);
       } finally {
         if (alive) setLoading(false);
       }

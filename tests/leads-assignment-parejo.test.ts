@@ -112,7 +112,7 @@ describe("lo trabajado no queda atrapado si la dueña no vuelve", () => {
 
   it("menos de 24 h: sigue siendo suyo", () => expect(corrida(ausente(2, 23))).toEqual([]));
   it("mas de 24 h: se libera lo que toca hoy, marcado para la base", () =>
-    expect(corrida(ausente(2, 25))).toEqual([{ lead_id: 1, from_user: 2, to_user: 1, worked: true }]));
+    expect(corrida(ausente(2, 25))).toEqual([{ lead_id: 1, from_user: 2, to_user: 1, worked: true, motivo: "trabajado" }]));
   it("mas de 72 h: todo", () => expect(corrida(ausente(2, 73)).map((c) => c.lead_id)).toEqual([1, 2]));
   it("ya no esta en Leads: todo, enseguida", () => expect(corrida(null).map((c) => c.lead_id)).toEqual([1, 2]));
   it("si alguien lo toco hace 30 min, no se mueve", () => expect(corrida(null, [1, 2])).toEqual([]));
