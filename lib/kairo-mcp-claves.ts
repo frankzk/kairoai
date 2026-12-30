@@ -51,3 +51,18 @@ export function tiendasDeClave(pedidas: unknown, propias: readonly string[]): { 
   if (ajenas.length) return { error: "Solo puedes dar acceso a tiendas con Marketing que tú también ves." };
   return { tiendas: MARKETING_STORE_CODES.filter((c) => limpias.includes(c)) };
 }
+
+/**
+ * Tiendas donde la clave nueva podrá crear anuncios en pausa. Por defecto,
+ * ninguna. Solo dentro de las que la clave lee, y solo si quien la crea
+ * también puede publicar en ellas: nadie da un permiso que no tiene.
+ */
+export function publicarDeClave(pedidas: unknown, tiendas: readonly string[], propias: readonly string[]): { publicar: string[] } | { error: string } {
+  if (pedidas === undefined || pedidas === null) return { publicar: [] };
+  if (!Array.isArray(pedidas) || pedidas.some((c) => typeof c !== "string")) return { error: "Las tiendas donde publica no son válidas." };
+  const limpias = Array.from(new Set((pedidas as string[]).map((c) => c.trim().toLowerCase())));
+  if (limpias.some((c) => !tiendas.includes(c))) return { error: "Una clave solo puede publicar en tiendas que también lee." };
+  if (limpias.some((c) => !propias.includes(c)))
+    return { error: "Para dar el permiso de publicar necesitas tenerlo tú: «Marketing: publicar anuncios» en esa tienda." };
+  return { publicar: MARKETING_STORE_CODES.filter((c) => limpias.includes(c)) };
+}

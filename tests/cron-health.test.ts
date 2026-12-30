@@ -256,6 +256,7 @@ function minutosEntre(schedule: string): number {
   if (dia !== "*" || mes !== "*" || semana !== "*") throw new Error(`horario no reconocido: ${schedule}`);
   let m: RegExpExecArray | null;
   if (hora === "*") {
+    if (min === "*") return 1;
     if ((m = /^\*\/(\d+)$/.exec(min))) return Number(m[1]);
     if (/^\d+$/.test(min)) return 60;
     if (/^\d+(,\d+)+$/.test(min)) return 60 / min.split(",").length;

@@ -8,8 +8,16 @@ const mocks = vi.hoisted(() => ({
   identity: null as null | { id: number; nombre: string; permisos: string[]; tiendas: string[] },
   db: {
     tablaLista: vi.fn(),
-    archivosEnCurso: vi.fn(),
-    insertarLote: vi.fn(),
+    guardarLote: vi.fn(),
+    pendientesEnConjunto: vi.fn(),
+    lotesDeArchivos: vi.fn(),
+    mismosArchivos: vi.fn(),
+    leerConjunto: vi.fn(),
+    conjuntosDeLotes: vi.fn(),
+    pausasDeCuentas: vi.fn(),
+    publicacionesEnMarcha: vi.fn(),
+    porTrabajar: vi.fn(),
+    cancelarLoRestante: vi.fn(),
     leerLote: vi.fn(),
     leerPublicaciones: vi.fn(),
     publicacionesRecientes: vi.fn(),
@@ -91,6 +99,11 @@ const fila = (extra: Record<string, unknown> = {}) => ({
   created_at: "2026-12-15T10:00:00Z",
   activated_by: null,
   activated_at: null,
+  conjunto_id: null,
+  en_cola: true,
+  simple: false,
+  intentos: 0,
+  siguiente_intento: null,
   ...extra,
 });
 
@@ -98,18 +111,22 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.identity = { ...PUBLICADOR };
   mocks.db.tablaLista.mockResolvedValue(true);
-  mocks.db.archivosEnCurso.mockResolvedValue([]);
-  mocks.db.insertarLote.mockImplementation(async (filas: Array<Record<string, unknown>>) => filas.map((f, i) => fila({ ...f, id: 10 + i })));
+  mocks.db.pendientesEnConjunto.mockResolvedValue(0);
+  mocks.db.lotesDeArchivos.mockResolvedValue([]);
+  mocks.db.mismosArchivos.mockResolvedValue([]);
+  mocks.db.conjuntosDeLotes.mockResolvedValue([]);
+  mocks.db.pausasDeCuentas.mockResolvedValue([]);
+  mocks.db.porTrabajar.mockResolvedValue([]);
+  mocks.db.guardarLote.mockImplementation(async (_c: unknown, filas: Array<Record<string, unknown>>) => ({ publicaciones: filas.map((f, i) => fila({ ...f, id: 10 + i })) }));
   mocks.db.guardarPublicacion.mockImplementation(async (_s: number, id: number, cambios: Record<string, unknown>) => fila({ id, ...cambios }));
-  mocks.meta.cuentasDelPublicador.mockResolvedValue([{ id: "977543905316404", nombre: "CR4", activa: true, moneda: "USD" }]);
+  mocks.meta.cuentasDelPublicador.mockResolvedValue([{ id: "977543905316404", nombre: "CR4", activa: true, moneda: "USD", presupuestoMinimo: 100 }]);
   mocks.meta.leerPlantilla.mockResolvedValue({ adId: "333" });
   mocks.meta.leerDestino.mockResolvedValue({
-    conjunto: { id: "222", nombre: "Conj", campaignId: "111" },
+    conjunto: { id: "222", nombre: "Conj", campaignId: "111", destino: "WEBSITE", whatsapp: null },
     campana: { id: "111", nombre: "CBO X", cbo: true, estado: "ACTIVE" },
     anuncios: 10,
   });
   mocks.meta.campanasDestino.mockResolvedValue([{ id: "111", nombre: "CBO X", cbo: true, estado: "ACTIVE" }, { id: "112", nombre: "ABO Y", cbo: false, estado: "ACTIVE" }]);
-  mocks.meta.copiarConjunto.mockResolvedValue({ id: "2220002", renombrado: true });
   mocks.meta.estadosEnMeta.mockResolvedValue(new Map());
   mocks.drive.leerCreativo.mockResolvedValue({ id: ARCHIVO, name: "a.mp4", md5: "m", size: 100, tipo: "video", problemas: [] });
 });
@@ -137,7 +154,7 @@ describe("quién entra al Publicador", () => {
     }
     expect(mocks.meta.cuentasDelPublicador).not.toHaveBeenCalled();
     expect(mocks.drive.listarCreativos).not.toHaveBeenCalled();
-    expect(mocks.db.insertarLote).not.toHaveBeenCalled();
+    expect(mocks.db.guardarLote).not.toHaveBeenCalled();
   });
 
   it("el estado dice qué token de Meta no puede crear anuncios, por su nombre y sin su valor", async () => {
@@ -152,7 +169,7 @@ describe("quién entra al Publicador", () => {
   it("no acepta un cuerpo que nombra otra tienda", async () => {
     const res = await POST(post({ ...lote(), store: "mireva-hn" }));
     expect(res.status).toBe(400);
-    expect(mocks.db.insertarLote).not.toHaveBeenCalled();
+    expect(mocks.db.guardarLote).not.toHaveBeenCalled();
   });
 });
 
@@ -196,7 +213,7 @@ describe("armar un lote", () => {
     const json = await res.json();
     expect(res.status).toBe(200);
     expect(json.publicaciones).toHaveLength(1);
-    expect(mocks.db.insertarLote.mock.calls[0][0][0]).toMatchObject({
+    expect(mocks.db.guardarLote.mock.calls[0][1][0]).toMatchObject({
       store_id: 1,
       account_id: "977543905316404",
       campaign_id: "111",
@@ -214,19 +231,14 @@ describe("armar un lote", () => {
     expect(mocks.meta.avanzarPublicacion).not.toHaveBeenCalled();
   });
 
-  it("un conjunto nuevo se copia dentro de la CBO y los anuncios van a esa copia", async () => {
+  it("un conjunto nuevo queda en la cola con lo que hace falta para copiarlo; nada se escribe todavía en Meta", async () => {
     const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "Creativos 1512" } })));
     expect(res.status).toBe(200);
-    expect(mocks.meta.copiarConjunto).toHaveBeenCalledWith({ cuenta: "977543905316404", origen: "222", campana: "111", nombre: "Creativos 1512" }, expect.objectContaining({ store: "mireva-cr" }));
-    expect(mocks.db.insertarLote.mock.calls[0][0][0]).toMatchObject({ adset_id: "2220002", adset_name: "Creativos 1512", adset_nuevo: true, adset_origen: "222" });
-  });
-
-  it("si Meta no dejó renombrar la copia, el lote sigue en ella y se avisa con qué nombre quedó", async () => {
-    mocks.meta.copiarConjunto.mockResolvedValue({ id: "2220002", renombrado: false });
-    const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "Creativos 1512" } })));
-    expect(res.status).toBe(200);
-    expect((await res.json()).aviso).toMatch(/quedó como «Conj»/);
-    expect(mocks.db.insertarLote.mock.calls[0][0][0]).toMatchObject({ adset_id: "2220002", adset_name: "Conj", adset_nuevo: true });
+    const [conjuntos, filas] = mocks.db.guardarLote.mock.calls[0];
+    expect(conjuntos).toMatchObject([{ campaign_id: "111", adset_origen: "222", adset_origen_nombre: "Conj", nombre: "Creativos 1512", daily_budget: null, whatsapp: null }]);
+    expect(filas[0]).toMatchObject({ adset_id: null, adset_name: "Creativos 1512", adset_nuevo: true, adset_origen: "222", conjunto: 0 });
+    expect(mocks.meta.copiarConjunto).not.toHaveBeenCalled();
+    expect((await res.json()).publicaciones[0]).toMatchObject({ enCola: true, conjunto: { id: null, nuevo: true } });
   });
 
   describe("conjunto nuevo de WhatsApp", () => {
@@ -236,34 +248,14 @@ describe("armar un lote", () => {
         campana: { id: "111", nombre: "CBO X", cbo: true, estado: "ACTIVE" },
         anuncios: 10,
       });
-      mocks.meta.crearConjuntoWhatsapp.mockResolvedValue({ id: "2220003", atribucionOrigen: "7 días por clic", atribucion: "7 días por clic", sinAtribucionDelOrigen: false });
     });
 
-    it("se crea desde cero con el número elegido, no con /copies", async () => {
-      const res = await POST(
-        post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "WSP Satya", whatsapp: "+504 3377-3645" } })),
-      );
-      expect(res.status).toBe(200);
-      expect((await res.json()).aviso).toBeNull();
-      expect(mocks.meta.copiarConjunto).not.toHaveBeenCalled();
-      expect(mocks.meta.crearConjuntoWhatsapp).toHaveBeenCalledWith(
-        { cuenta: "977543905316404", origen: "222", campana: "111", nombre: "WSP Satya", numero: "50433773645" },
-        expect.objectContaining({ store: "mireva-cr" }),
-      );
-      expect(mocks.db.insertarLote.mock.calls[0][0][0]).toMatchObject({ adset_id: "2220003", adset_name: "WSP Satya", adset_nuevo: true, adset_origen: "222" });
-    });
-
-    it("sin número elegido usa el del conjunto copiado", async () => {
-      await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "WSP" } })));
-      expect(mocks.meta.crearConjuntoWhatsapp.mock.calls[0][0]).toMatchObject({ numero: "51918201844" });
-    });
-
-    it("si Meta no aceptó la atribución del original, avisa cuál quedó", async () => {
-      mocks.meta.crearConjuntoWhatsapp.mockResolvedValue({ id: "2220004", atribucionOrigen: "7 días por clic", atribucion: "1 día por clic", sinAtribucionDelOrigen: true });
-      const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "WSP" } })));
-      expect((await res.json()).aviso).toBe(
-        "Meta no aceptó la atribución del conjunto copiado (7 días por clic) en este conjunto de WhatsApp: quedó con la que Meta pone por omisión (1 día por clic). Revísala en Ads Manager antes de activarlo.",
-      );
+    it("lleva el número elegido; sin elegirlo, el del conjunto copiado", async () => {
+      const destino = { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "WSP Satya" };
+      await POST(post(lote({ destino: { ...destino, whatsapp: "+504 3377-3645" } })));
+      expect(mocks.db.guardarLote.mock.calls[0][0][0]).toMatchObject({ destino: "WHATSAPP", whatsapp: "50433773645" });
+      await POST(post(lote({ destino })));
+      expect(mocks.db.guardarLote.mock.calls[1][0][0]).toMatchObject({ whatsapp: "51918201844" });
     });
 
     it("un número que no lo es se rechaza antes de tocar Meta", async () => {
@@ -275,13 +267,10 @@ describe("armar un lote", () => {
   });
 
   it("no arma dos veces el mismo archivo en la misma campaña mientras el primero sigue sin terminar", async () => {
-    mocks.db.archivosEnCurso.mockResolvedValue(["a.mp4"]);
+    mocks.db.guardarLote.mockResolvedValue({ enCurso: ["a.mp4"] });
     const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "x" } })));
     expect(res.status).toBe(409);
     expect((await res.json()).error).toMatch(/sin terminar de «a\.mp4»/);
-    expect(mocks.db.archivosEnCurso).toHaveBeenCalledWith(1, "111", [ARCHIVO]);
-    expect(mocks.meta.copiarConjunto).not.toHaveBeenCalled();
-    expect(mocks.db.insertarLote).not.toHaveBeenCalled();
   });
 
   it("el conjunto que se copia tiene que ser de la campaña de destino", async () => {
@@ -291,29 +280,41 @@ describe("armar un lote", () => {
     expect(mocks.meta.copiarConjunto).not.toHaveBeenCalled();
   });
 
-  it("no crea un conjunto nuevo en una campaña que no es CBO", async () => {
-    mocks.meta.leerDestino.mockResolvedValue({ conjunto: { id: "222", nombre: "Conj", campaignId: "112" }, campana: { id: "112", nombre: "ABO Y", cbo: false }, anuncios: 1 });
-    const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "112", adsetOrigen: "222", nombre: "x" } })));
-    expect(res.status).toBe(409);
+  it("ABO: sin presupuesto diario responde 400; con él, el conjunto lo lleva", async () => {
+    mocks.meta.leerDestino.mockResolvedValue({
+      conjunto: { id: "222", nombre: "Conj", campaignId: "112", destino: "WEBSITE", whatsapp: null, presupuestoTotal: false },
+      campana: { id: "112", nombre: "ABO Y", cbo: false },
+      anuncios: 1,
+    });
+    const destino = { tipo: "conjunto_nuevo", campaignId: "112", adsetOrigen: "222", nombre: "x" };
+    const sin = await POST(post(lote({ destino })));
+    expect(sin.status).toBe(400);
+    expect((await sin.json()).error).toMatch(/falta el presupuesto diario/);
+    expect(mocks.db.guardarLote).not.toHaveBeenCalled();
+    expect((await POST(post(lote({ destino: { ...destino, presupuesto: 1500 } })))).status).toBe(200);
+    expect(mocks.db.guardarLote.mock.calls[0][0][0]).toMatchObject({ daily_budget: 1500 });
+  });
+
+  it("CBO: un presupuesto en el conjunto nuevo responde 400", async () => {
+    const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "x", presupuesto: 1500 } })));
+    expect(res.status).toBe(400);
     expect((await res.json()).error).toMatch(/CBO/);
-    expect(mocks.meta.copiarConjunto).not.toHaveBeenCalled();
-    expect(mocks.db.insertarLote).not.toHaveBeenCalled();
   });
 
   it("no trabaja en una cuenta deshabilitada", async () => {
-    mocks.meta.cuentasDelPublicador.mockResolvedValue([{ id: "977543905316404", nombre: "CR4", activa: false, moneda: "USD" }]);
+    mocks.meta.cuentasDelPublicador.mockResolvedValue([{ id: "977543905316404", nombre: "CR4", activa: false, moneda: "USD", presupuestoMinimo: 100 }]);
     const res = await POST(post(lote()));
     expect(res.status).toBe(409);
     expect((await res.json()).error).toMatch(/no está activa/);
-    expect(mocks.db.insertarLote).not.toHaveBeenCalled();
+    expect(mocks.db.guardarLote).not.toHaveBeenCalled();
   });
 
   it("no pasa de los 50 anuncios de un conjunto", async () => {
-    mocks.meta.leerDestino.mockResolvedValue({ conjunto: { id: "222", nombre: "Conj", campaignId: "111" }, campana: { id: "111", nombre: "CBO X", cbo: true }, anuncios: 50 });
+    mocks.meta.leerDestino.mockResolvedValue({ conjunto: { id: "222", nombre: "Conj", campaignId: "111", destino: "WEBSITE", whatsapp: null }, campana: { id: "111", nombre: "CBO X", cbo: true }, anuncios: 50 });
     const res = await POST(post(lote()));
     expect(res.status).toBe(409);
     expect((await res.json()).error).toMatch(/caben 0 más/);
-    expect(mocks.db.insertarLote).not.toHaveBeenCalled();
+    expect(mocks.db.guardarLote).not.toHaveBeenCalled();
   });
 
   it("un archivo con problema o que ya no está en Drive frena el lote entero", async () => {
@@ -321,7 +322,7 @@ describe("armar un lote", () => {
     expect((await (await POST(post(lote()))).json()).error).toBe("«a.mkv»: Formato no admitido: usa MP4 o MOV.");
     mocks.drive.leerCreativo.mockResolvedValue(null);
     expect((await POST(post(lote()))).status).toBe(409);
-    expect(mocks.db.insertarLote).not.toHaveBeenCalled();
+    expect(mocks.db.guardarLote).not.toHaveBeenCalled();
   });
 
   it("sin la tabla avisa que falta la migración y no crea el conjunto", async () => {
@@ -352,40 +353,71 @@ describe("avanzar, reintentar y activar", () => {
     expect(mocks.db.guardarPublicacion).not.toHaveBeenCalled();
   });
 
-  it("avanza el anuncio tomado y guarda el resultado", async () => {
-    mocks.db.tomarPublicacion.mockResolvedValue(fila());
-    mocks.meta.avanzarPublicacion.mockResolvedValue({ cambios: { estado: "creado", ad_id: "7770001" }, seguir: false });
+  it("una pestaña de antes que pide «paso» no trabaja el anuncio: lo deja en la cola y le dice que siga mirando", async () => {
+    mocks.db.leerPublicaciones.mockResolvedValue([fila({ estado: "subiendo", en_cola: false })]);
+    mocks.db.tomarPublicacion.mockResolvedValue(fila({ estado: "subiendo", en_cola: false }));
     const json = await (await POST(post({ accion: "paso", id: 7, simple: true }))).json();
-    expect(mocks.meta.avanzarPublicacion.mock.calls[0][1]).toEqual({ simple: true });
-    expect(mocks.db.guardarPublicacion).toHaveBeenLastCalledWith(1, 7, { estado: "creado", ad_id: "7770001" });
-    expect(json).toMatchObject({ seguir: false, publicacion: { estado: "creado", adId: "7770001" } });
+    expect(mocks.db.guardarPublicacion).toHaveBeenLastCalledWith(1, 7, { en_cola: true, simple: true, error: null });
+    expect(mocks.meta.avanzarPublicacion).not.toHaveBeenCalled();
+    expect(json).toMatchObject({ ocupado: true });
   });
 
-  it("si Meta limita las solicitudes, el paso no deja error y dice cuántos segundos esperar", async () => {
-    mocks.db.tomarPublicacion.mockResolvedValue(fila({ estado: "subiendo" }));
-    mocks.meta.avanzarPublicacion.mockResolvedValue({ cambios: {}, seguir: true, esperaSeg: 180 });
-    const json = await (await POST(post({ accion: "paso", id: 7 }))).json();
-    expect(mocks.db.guardarPublicacion).toHaveBeenLastCalledWith(1, 7, {});
-    expect(json).toMatchObject({ seguir: true, espera: 180, publicacion: { id: 7, error: null } });
+  it("esa pestaña también puede pedir «con un solo texto» para uno que ya espera en la cola", async () => {
+    mocks.db.leerPublicaciones.mockResolvedValue([fila({ estado: "pendiente" })]);
+    await POST(post({ accion: "paso", id: 7, simple: true }));
+    expect(mocks.db.guardarPublicacion).toHaveBeenLastCalledWith(1, 7, { simple: true }, false);
+  });
+
+  it("repetir el pedido con el mismo id de lote devuelve el que ya está, sin mirar Meta", async () => {
+    const id = "0f0f0f0f-0000-4000-8000-000000000001";
+    mocks.db.leerLote.mockResolvedValue([fila({ estado: "creado", ad_id: "7" })]);
+    const json = await (await POST(post(lote({ lote: id })))).json();
+    expect(json).toMatchObject({ lote: id, publicaciones: [{ estado: "creado" }] });
+    expect(mocks.db.guardarLote).not.toHaveBeenCalled();
+    expect((await POST(post(lote({ lote: "x" })))).status).toBe(400);
+  });
+
+  it("el progreso sale de la base, con la pausa de la cuenta y sin consultar a Meta", async () => {
+    mocks.db.publicacionesEnMarcha.mockResolvedValue([fila({ estado: "subiendo", created_by: "mcp-3:Grok Bot" })]);
+    mocks.db.pausasDeCuentas.mockResolvedValue([{ cuenta: "977543905316404", motivo: "autenticar", hasta: new Date(Date.now() + 90_000).toISOString() }]);
+    const json = await (await GET(get("&ver=progreso&lotes=0f0f0f0f-0000-4000-8000-000000000001,nada"))).json();
+    expect(mocks.db.publicacionesEnMarcha).toHaveBeenCalledWith(1, ["0f0f0f0f-0000-4000-8000-000000000001"]);
+    expect(json.publicaciones[0]).toMatchObject({ creadoPor: "Grok Bot", enCola: true });
+    expect(json.lotes[0].pausa.motivo).toBe("autenticar");
+    expect(json.lotes[0].pausa.espera).toBeGreaterThan(80);
+    expect(mocks.meta.estadosEnMeta).not.toHaveBeenCalled();
+  });
+
+  it("descarta lo que falta de un lote", async () => {
+    mocks.db.cancelarLoRestante.mockResolvedValue(3);
+    mocks.db.leerLote.mockResolvedValue([fila({ estado: "cancelado" })]);
+    expect((await POST(post({ accion: "cancelar_lote", lote: "x" }))).status).toBe(400);
+    const json = await (await POST(post({ accion: "cancelar_lote", lote: "0f0f0f0f-0000-4000-8000-000000000001" }))).json();
+    expect(json).toMatchObject({ cancelados: 3, publicaciones: [{ estado: "cancelado" }] });
   });
 
   it("un anuncio ya creado no se vuelve a publicar", async () => {
     mocks.db.tomarPublicacion.mockResolvedValue(fila({ estado: "creado", ad_id: "7770001" }));
+    mocks.db.leerPublicaciones.mockResolvedValue([fila({ estado: "creado", ad_id: "7770001" })]);
     await POST(post({ accion: "paso", id: 7 }));
+    expect(mocks.db.guardarPublicacion).not.toHaveBeenCalled();
     expect(mocks.meta.avanzarPublicacion).not.toHaveBeenCalled();
   });
 
   it("reintentar una subida que no terminó la empieza de nuevo; una terminada, no", async () => {
     mocks.db.tomarPublicacion.mockResolvedValue(fila({ estado: "error", video_id: "5550001", avance: { sesion: "8", desde: 10, hasta: 25 } }));
+    mocks.db.leerPublicaciones.mockResolvedValue([fila({ estado: "error" })]);
+    const enCola = { en_cola: true, simple: false, intentos: 0, siguiente_intento: null };
     await POST(post({ accion: "reintentar", id: 7 }));
-    expect(mocks.db.guardarPublicacion).toHaveBeenLastCalledWith(1, 7, { estado: "pendiente", error: null, video_id: null, avance: {} });
+    expect(mocks.db.guardarPublicacion).toHaveBeenLastCalledWith(1, 7, { estado: "pendiente", error: null, ...enCola, video_id: null, avance: {} });
 
     mocks.db.tomarPublicacion.mockResolvedValue(fila({ estado: "error", video_id: "5550001", avance: { sesion: "8", desde: 25, hasta: 25, consultas: 3 } }));
     await POST(post({ accion: "reintentar", id: 7 }));
-    expect(mocks.db.guardarPublicacion).toHaveBeenLastCalledWith(1, 7, { estado: "pendiente", error: null });
+    expect(mocks.db.guardarPublicacion).toHaveBeenLastCalledWith(1, 7, { estado: "pendiente", error: null, ...enCola });
   });
 
   it("no descarta un anuncio que ya existe en Meta", async () => {
+    mocks.db.leerPublicaciones.mockResolvedValue([fila({ estado: "error" })]);
     mocks.db.tomarPublicacion.mockResolvedValue(fila({ estado: "error", ad_id: "7770001" }));
     expect((await POST(post({ accion: "cancelar", id: 7 }))).status).toBe(409);
   });
@@ -463,13 +495,6 @@ describe("avanzar, reintentar y activar", () => {
       return [{ id: "111", nombre: "CBO X", cbo: true, estado: "ACTIVE" }];
     });
     expect((await (await GET(get("&ver=campanas&cuenta=977543905316404"))).json()).cupo).toEqual([cupo]);
-
-    mocks.db.tomarPublicacion.mockResolvedValue(fila({ estado: "subiendo" }));
-    mocks.meta.avanzarPublicacion.mockImplementation(async (_p: unknown, _o: unknown, _g: unknown, deps: { uso?: Map<string, unknown> }) => {
-      deps.uso?.set(cupo.cuenta, { ...cupo, uso: 100, espera: 180 });
-      return { cambios: {}, seguir: true, esperaSeg: 180 };
-    });
-    expect((await (await POST(post({ accion: "paso", id: 7 }))).json()).cupo).toEqual([{ ...cupo, uso: 100, espera: 180 }]);
 
     mocks.meta.volumenDeAnuncios.mockResolvedValue([]);
     expect(await (await GET(get("&ver=volumen&cuenta=977543905316404"))).json()).toEqual({ paginas: [] });

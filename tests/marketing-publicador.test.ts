@@ -8,6 +8,12 @@
 import { describe, expect, it } from "vitest";
 import {
   ANUNCIOS_POR_CONJUNTO,
+  conjuntosDelLote,
+  minutosAlRitmo,
+  nombresUnicos,
+  presupuestoDeTexto,
+  presupuestoEnTexto,
+  problemaDePresupuesto,
   anuncioNuevo,
   avisoDeVolumen,
   cabenEnConjunto,
@@ -454,6 +460,10 @@ describe("errores y estados de Meta", () => {
     expect(falloDeMeta({ http: 403, code: 200 }).fallo).toBe("permiso");
     expect(falloDeMeta({ http: 400, code: 80004 }).fallo).toBe("limite");
     expect(falloDeMeta({ http: 400, code: 17 }).fallo).toBe("limite");
+    // La retención «Autentica tu cuenta»: por código, por subcódigo, y aunque venga marcada como pasajera.
+    expect(falloDeMeta({ http: 400, code: 31, subcode: 3858385 }).fallo).toBe("autenticar");
+    expect(falloDeMeta({ http: 500, code: 1, subcode: 3858385, transient: true }).fallo).toBe("autenticar");
+    expect(falloDeMeta({ http: 400, code: 31 }).texto).toMatch(/Autentica tu cuenta/);
     expect(falloDeMeta({ http: 0 })).toEqual({ fallo: "temporal", texto: expect.stringContaining("No se sabe si lo creó") });
     expect(falloDeMeta({ http: 500 }).fallo).toBe("temporal");
   });
@@ -624,5 +634,51 @@ describe("el cupo de Meta de cada cuenta", () => {
     expect(cupoParaPantalla([], { cuenta: "1251858422554180", espera: 29.2 })).toEqual([
       { cuenta: "1251858422554180", uso: null, espera: 30, reinicio: null, acceso: null },
     ]);
+  });
+});
+
+describe("presupuesto de un conjunto nuevo", () => {
+  const cuenta = { minimo: 100, moneda: "USD" };
+  it("ABO lo exige y respeta el mínimo de la cuenta; CBO lo prohíbe", () => {
+    expect(problemaDePresupuesto({ cbo: false, presupuesto: undefined, ...cuenta })).toMatch(/falta el presupuesto diario/);
+    expect(problemaDePresupuesto({ cbo: false, presupuesto: 99, ...cuenta })).toMatch(/mínimo/);
+    expect(problemaDePresupuesto({ cbo: false, presupuesto: 100, ...cuenta })).toBeNull();
+    expect(problemaDePresupuesto({ cbo: true, presupuesto: 100, ...cuenta })).toMatch(/CBO/);
+    expect(problemaDePresupuesto({ cbo: true, presupuesto: undefined, ...cuenta })).toBeNull();
+  });
+  it("va en la unidad mínima: centavos en USD, colones enteros en CRC", () => {
+    expect(presupuestoDeTexto("15", "USD")).toBe(1500);
+    expect(presupuestoDeTexto("15,5", "USD")).toBe(1550);
+    expect(presupuestoDeTexto("7500", "CRC")).toBe(7500);
+    expect(presupuestoDeTexto("7500,50", "CRC")).toBeNull();
+    for (const malo of ["", "abc", "-5", "1.500,00", "0"]) expect(presupuestoDeTexto(malo, "USD")).toBeNull();
+    expect(presupuestoEnTexto(150050, "USD")).toBe("USD 1.500,50");
+    expect(presupuestoEnTexto(7500, "CRC")).toBe("CRC 7.500");
+  });
+  it("solo acepta enteros positivos en el pedido", () => {
+    for (const presupuesto of [0, -1, 1.5, "abc", Infinity])
+      expect(validarPedido(pedido({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "x", presupuesto } }))).toHaveProperty("error");
+  });
+});
+
+describe("lotes grandes", () => {
+  it("un conjunto por cada 50 archivos, con nombres que caben en Meta", () => {
+    expect(conjuntosDelLote("Creativos", 50)).toEqual(["Creativos"]);
+    expect(conjuntosDelLote("Creativos", 51)).toEqual(["Creativos 1/2", "Creativos 2/2"]);
+    expect(conjuntosDelLote("x".repeat(200), 120).every((n) => n.length <= 200)).toBe(true);
+  });
+  it("no repite nombres de anuncio dentro del lote", () => {
+    expect(nombresUnicos(["Video", "video", "Video", "Otro"])).toEqual(["Video", "video (2)", "Video (3)", "Otro"]);
+  });
+  it("la pantalla sigue en 20 por lote; el servidor admite 200", () => {
+    const archivos = Array.from({ length: 200 }, (_, i) => ({ id: `${ARCHIVO.slice(0, -4)}${1000 + i}` }));
+    expect(validarPedido(pedido({ archivos }))).toHaveProperty("error");
+    expect(validarPedido(pedido({ archivos }), { maximo: 200, sinNombres: true })).toHaveProperty("pedido");
+    expect(validarPedido(pedido({ archivos: [...archivos, { id: ARCHIVO }] }), { maximo: 200, sinNombres: true })).toHaveProperty("error");
+  });
+  it("200 anuncios al ritmo de Kairo piden al menos 80 minutos", () => {
+    expect(minutosAlRitmo(0)).toBe(0);
+    expect(minutosAlRitmo(25)).toBe(0);
+    expect(minutosAlRitmo(404)).toBe(80);
   });
 });

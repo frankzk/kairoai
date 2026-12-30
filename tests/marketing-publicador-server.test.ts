@@ -26,6 +26,8 @@ import {
   permisoDeEscritura,
   tokensIncompletos,
   conjuntosDestino,
+  buscarConjuntoCreado,
+  configurarConjunto,
   copiarConjunto,
   crearConjuntoWhatsapp,
   estadosEnMeta,
@@ -132,6 +134,11 @@ const pub = (extra: Partial<Publicacion> = {}): Publicacion => ({
   updated_at: "2026-12-15T10:00:00Z",
   activated_by: null,
   activated_at: null,
+  conjunto_id: null,
+  en_cola: true,
+  simple: false,
+  intentos: 0,
+  siguiente_intento: null,
   ...extra,
 });
 
@@ -213,8 +220,7 @@ describe("publicar un video", () => {
       "GET https://scontent.xx.fbcdn.net/v/portada.jpg",
       `POST /act_${CUENTA}/adimages`,
       `GET /act_${CUENTA}/ads`, // la plantilla
-      `POST /act_${CUENTA}/adcreatives`,
-      `GET /act_${CUENTA}/ads`, // ¿ya está en el conjunto?
+      `POST /act_${CUENTA}/adcreatives`, // recién creado: ningún anuncio puede usarlo todavía
       `POST /act_${CUENTA}/ads`,
     ]);
 
@@ -393,7 +399,7 @@ describe("publicar un video", () => {
     );
     const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { ultimo, pasos } = await hastaTerminar(pub(), { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
-    expect(pasos.find((p) => p.esperaSeg)).toEqual({ cambios: {}, seguir: true, esperaSeg: 180 });
+    expect(pasos.find((p) => p.esperaSeg)).toEqual({ cambios: {}, seguir: true, esperaSeg: 180, freno: "limite" });
     expect(pasos.some((p) => p.cambios.estado === "error")).toBe(false);
     expect(ultimo.cambios).toMatchObject({ estado: "creado", ad_id: "7770001" });
     // El video no se volvió a subir.
@@ -412,7 +418,7 @@ describe("publicar un video", () => {
       async () => undefined,
       { store: "mireva-cr", env: ENV, fetcher: g.fetcher },
     );
-    expect(r).toEqual({ cambios: {}, seguir: true, esperaSeg: ESPERA_SIN_DATO_SEG });
+    expect(r).toEqual({ cambios: {}, seguir: true, esperaSeg: ESPERA_SIN_DATO_SEG, freno: "limite" });
 
     const lectura = graph([[/^GET \/act_\d+\/campaigns$/, () => ({ ...limite, cabeceras: { "x-ad-account-usage": JSON.stringify({ acc_id_util_pct: 100, reset_time_duration: 290 }) } })]]);
     const fallo = await campanasDestino(CUENTA, { store: "mireva-cr", env: ENV, fetcher: lectura.fetcher }).catch((e) => e);
@@ -607,7 +613,7 @@ describe("publicar una imagen", () => {
       fetcher: g.fetcher,
     });
     expect(r.cambios.estado).toBe("creado");
-    expect(g.rutas()).toEqual([`POST /act_${CUENTA}/adimages`, `GET /act_${CUENTA}/ads`, `POST /act_${CUENTA}/adcreatives`, `GET /act_${CUENTA}/ads`, `POST /act_${CUENTA}/ads`]);
+    expect(g.rutas()).toEqual([`POST /act_${CUENTA}/adimages`, `GET /act_${CUENTA}/ads`, `POST /act_${CUENTA}/adcreatives`, `POST /act_${CUENTA}/ads`]);
     expect(g.llamadas[0].params.bytes).toBe(Buffer.from("foto").toString("base64"));
     const creativo = g.llamadas[2].params;
     expect(JSON.parse(creativo.object_story_spec).link_data).toMatchObject({ image_hash: "aaaabbbbccccdddd", link: "https://api.whatsapp.com/send", message: "A", name: "T" });
@@ -616,25 +622,52 @@ describe("publicar una imagen", () => {
 });
 
 describe("conjunto nuevo, destino y activación", () => {
-  it("copia el conjunto EN PAUSA, sin sus anuncios, dentro de la campaña y le pone el nombre", async () => {
-    const g = graph([
-      [/^POST \/222\/copies$/, () => ({ json: { copied_adset_id: "2220002" } })],
-      [/^POST \/2220002$/, () => ({ json: { success: true } })],
-    ]);
-    const copia = await copiarConjunto({ cuenta: CUENTA, origen: "222", campana: "111", nombre: "Creativos 1512" }, { store: "mireva-cr", env: ENV, fetcher: g.fetcher });
-    expect(copia).toEqual({ id: "2220002", renombrado: true });
+  const depsDe = (g: ReturnType<typeof graph>) => ({ store: "mireva-cr", env: ENV, fetcher: g.fetcher });
+
+  it("copia el conjunto EN PAUSA, sin sus anuncios, dentro de la campaña", async () => {
+    const g = graph([[/^POST \/222\/copies$/, () => ({ json: { copied_adset_id: "2220002" } })]]);
+    expect(await copiarConjunto({ cuenta: CUENTA, origen: "222", campana: "111" }, depsDe(g))).toEqual({ id: "2220002" });
+    expect(g.llamadas).toHaveLength(1);
     expect(g.llamadas[0].params).toEqual({ campaign_id: "111", deep_copy: "false", status_option: "PAUSED", rename_options: '{"rename_strategy":"NO_RENAME"}' });
-    expect(g.llamadas[1].params).toEqual({ name: "Creativos 1512" });
   });
 
-  it("si el nombre no se puede poner, la copia no queda suelta: se devuelve igual, marcada sin renombrar", async () => {
-    const g = graph([
-      [/^POST \/222\/copies$/, () => ({ json: { copied_adset_id: "2220002" } })],
-      [/^POST \/2220002$/, () => ({ status: 500, json: { error: { code: 2, is_transient: true } } })],
-    ]);
-    const aviso = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    expect(await copiarConjunto({ cuenta: CUENTA, origen: "222", campana: "111", nombre: "x" }, { store: "mireva-cr", env: ENV, fetcher: g.fetcher })).toEqual({ id: "2220002", renombrado: false });
-    aviso.mockRestore();
+  it("CBO: a la copia solo le pone el nombre; si Meta no lo acepta, sigue con el del original", async () => {
+    const bien = graph([[/^POST \/2220002$/, () => ({ json: { success: true } })]]);
+    const entrada = { cuenta: CUENTA, id: "2220002", nombre: "Creativos 1512", presupuesto: null };
+    expect(await configurarConjunto(entrada, depsDe(bien))).toEqual({ renombrado: true });
+    expect(bien.llamadas[0].params).toEqual({ name: "Creativos 1512" });
+    const mal = graph([[/^POST \/2220002$/, () => ({ status: 500, json: { error: { code: 2, is_transient: true } } })]]);
+    expect(await configurarConjunto(entrada, depsDe(mal))).toEqual({ renombrado: false });
+  });
+
+  it("ABO: manda nombre, presupuesto diario y pausa juntos; si Meta no lo acepta, corta", async () => {
+    const entrada = { cuenta: CUENTA, id: "2220002", nombre: "Creativos 1512", presupuesto: 1500 };
+    const bien = graph([[/^POST \/2220002$/, () => ({ json: { success: true } })]]);
+    await configurarConjunto(entrada, depsDe(bien));
+    expect(bien.llamadas[0].params).toEqual({ name: "Creativos 1512", daily_budget: "1500", status: "PAUSED" });
+    const mal = graph([[/^POST \/2220002$/, () => ({ status: 400, json: { error: { code: 100, message: "budget" } } })]]);
+    await expect(configurarConjunto(entrada, depsDe(mal))).rejects.toMatchObject({ fallo: "rechazado" });
+  });
+
+  it("cada conjunto, creativo y anuncio pide turno antes de escribir; sin turno, no se manda nada", async () => {
+    const g = graph([[/copies$/, () => ({ json: { copied_adset_id: "2220002" } })]]);
+    const reservar = vi.fn(async () => 42);
+    await expect(copiarConjunto({ cuenta: CUENTA, origen: "222", campana: "111" }, { ...depsDe(g), reservar })).rejects.toMatchObject({ fallo: "ritmo", esperaSeg: 42 });
+    expect(reservar).toHaveBeenCalledWith(CUENTA, "conjunto");
+    expect(g.llamadas).toHaveLength(0);
+  });
+
+  it("de WhatsApp, tras un corte: solo reconoce el que tiene su nombre, su número y su presupuesto", async () => {
+    const uno = { status: "PAUSED", name: "WSP", destination_type: "WHATSAPP", created_time: "2026-12-30T10:00:20+0000" };
+    const g = graph([[/^GET \/act_\d+\/adsets$/, () => ({ json: { data: [
+      { ...uno, id: "1", daily_budget: "900", promoted_object: { whatsapp_phone_number: "50433773645" } },
+      { ...uno, id: "2", daily_budget: "1500", promoted_object: { whatsapp_phone_number: "51918201844" } },
+      { ...uno, id: "3", daily_budget: "1500", promoted_object: { whatsapp_phone_number: "+504 3377-3645" } },
+    ] } })]]);
+    const buscar = (excluir: string[]) =>
+      buscarConjuntoCreado({ cuenta: CUENTA, campana: "111", desde: "2026-12-30T10:00:00Z", excluir, busca: { deWhatsapp: true, nombre: "WSP", numero: "50433773645", presupuesto: 1500 } }, depsDe(g));
+    expect(await buscar([])).toBe("3");
+    expect(await buscar(["3"])).toBeNull();
   });
 
   describe("conjunto nuevo de WhatsApp", () => {
@@ -688,6 +721,19 @@ describe("conjunto nuevo, destino y activación", () => {
       expect(p).not.toHaveProperty("daily_min_spend_target");
       expect(p).not.toHaveProperty("daily_budget");
       expect(g.llamadas.every((l) => !l.url.includes(TOKEN))).toBe(true);
+    });
+
+    it("en una ABO lleva su presupuesto y la estrategia de puja del original; en una CBO, ninguno de los dos", async () => {
+      const g = graph([
+        [/^GET \/222$/, () => ({ json: { ...ORIGEN, bid_strategy: "COST_CAP", bid_amount: 700 } })],
+        [/^POST \/act_\d+\/adsets$/, () => ({ json: { id: "2220003" } })],
+        [/^GET \/2220003$/, () => ({ json: { id: "2220003" } })],
+      ]);
+      const entrada = { cuenta: CUENTA, origen: "222", campana: "111", nombre: "x", numero: null };
+      await crearConjuntoWhatsapp({ ...entrada, presupuesto: 1500 }, deps(g.fetcher));
+      expect(g.llamadas[1].params).toMatchObject({ daily_budget: "1500", bid_strategy: "COST_CAP", bid_amount: "700", status: "PAUSED" });
+      await crearConjuntoWhatsapp(entrada, deps(g.fetcher));
+      expect(g.llamadas[4].params).not.toHaveProperty("bid_strategy");
     });
 
     it("con el mismo número del original, deja el promoted_object como estaba", async () => {

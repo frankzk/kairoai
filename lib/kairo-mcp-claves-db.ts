@@ -5,7 +5,10 @@ import { isMissingRelation } from "./marketing-inventory-db";
 import { hashClaveMcp, MCP_KEYS_MAX_ACTIVE, nuevaClaveMcp } from "./kairo-mcp-claves";
 
 const TABLE = "kairo_mcp_keys";
-const PUBLICAS = "id,nombre,key_prefix,tiendas,created_by,created_at,last_used_at,revoked_at,revoked_by";
+const SIN_PUBLICAR = "id,nombre,key_prefix,tiendas,created_by,created_at,last_used_at,revoked_at,revoked_by";
+const PUBLICAS = `${SIN_PUBLICAR},tiendas_publicar`;
+/** Falta la columna `tiendas_publicar` (migración 20261230120000): las claves siguen, de solo lectura. */
+const sinColumna = (error: { code?: string } | null) => ["42703", "PGRST204"].includes(String(error?.code));
 /** Una clave apagada deja de servir en, como mucho, este tiempo (por instancia). */
 export const MCP_KEY_CACHE_MS = 30_000;
 const TOUCH_MS = 5 * 60_000;
@@ -17,6 +20,8 @@ export interface McpKeyPublica {
   nombre: string;
   key_prefix: string;
   tiendas: string[];
+  /** Tiendas donde puede crear anuncios en pausa. Vacío = solo lectura. */
+  tiendas_publicar: string[];
   created_by: string;
   created_at: string;
   last_used_at: string | null;
@@ -30,11 +35,13 @@ export class McpKeysPendientes extends Error {
   }
 }
 
+const textos = (valor: unknown): string[] => (Array.isArray(valor) ? valor.filter((x): x is string => typeof x === "string") : []);
 const fila = (row: Record<string, unknown>): McpKeyPublica => ({
   id: Number(row.id),
   nombre: String(row.nombre ?? ""),
   key_prefix: String(row.key_prefix ?? ""),
-  tiendas: Array.isArray(row.tiendas) ? row.tiendas.filter((x): x is string => typeof x === "string") : [],
+  tiendas: textos(row.tiendas),
+  tiendas_publicar: textos(row.tiendas_publicar),
   created_by: String(row.created_by ?? ""),
   created_at: String(row.created_at ?? ""),
   last_used_at: typeof row.last_used_at === "string" ? row.last_used_at : null,
@@ -44,7 +51,9 @@ const fila = (row: Record<string, unknown>): McpKeyPublica => ({
 
 /** Todas las claves, las encendidas primero. `available: false` = falta la migración. */
 export async function listMcpKeys(): Promise<{ available: boolean; keys: McpKeyPublica[] }> {
-  const { data, error } = await getDB().from(TABLE).select(PUBLICAS).order("created_at", { ascending: false }).limit(200);
+  const leer = (columnas: string) => getDB().from(TABLE).select(columnas).order("created_at", { ascending: false }).limit(200);
+  let { data, error } = await leer(PUBLICAS);
+  if (sinColumna(error)) ({ data, error } = await leer(SIN_PUBLICAR));
   if (error) {
     if (isMissingRelation(error)) return { available: false, keys: [] };
     throw new Error("No se pudieron leer las claves del conector.");
@@ -57,6 +66,7 @@ export async function listMcpKeys(): Promise<{ available: boolean; keys: McpKeyP
 export async function createMcpKey(input: {
   nombre: string;
   tiendas: string[];
+  publicar?: string[];
   by: string;
 }): Promise<{ key: McpKeyPublica; clave: string } | { error: string }> {
   const db = getDB();
@@ -68,13 +78,14 @@ export async function createMcpKey(input: {
   if ((activas.count ?? 0) >= MCP_KEYS_MAX_ACTIVE)
     return { error: `Ya hay ${MCP_KEYS_MAX_ACTIVE} claves encendidas. Apaga las que no se usen antes de crear otra.` };
   const { clave, hash, prefijo } = nuevaClaveMcp();
+  const publicar = input.publicar ?? [];
   const { data, error } = await db
     .from(TABLE)
-    .insert({ nombre: input.nombre, key_prefix: prefijo, key_hash: hash, tiendas: input.tiendas, created_by: input.by })
-    .select(PUBLICAS)
+    .insert({ nombre: input.nombre, key_prefix: prefijo, key_hash: hash, tiendas: input.tiendas, created_by: input.by, ...(publicar.length ? { tiendas_publicar: publicar } : {}) })
+    .select(publicar.length ? PUBLICAS : SIN_PUBLICAR)
     .single();
   if (error || !data) {
-    if (isMissingRelation(error)) throw new McpKeysPendientes();
+    if (isMissingRelation(error) || sinColumna(error)) throw new McpKeysPendientes();
     throw new Error("No se pudo crear la clave.");
   }
   return { key: fila(data as unknown as Record<string, unknown>), clave };
@@ -87,7 +98,7 @@ export async function revokeMcpKey(id: number, by: string, now = new Date()): Pr
     .update({ revoked_at: now.toISOString(), revoked_by: by })
     .eq("id", id)
     .is("revoked_at", null)
-    .select(PUBLICAS)
+    .select(SIN_PUBLICAR)
     .maybeSingle();
   if (error) {
     if (isMissingRelation(error)) throw new McpKeysPendientes();
@@ -102,6 +113,8 @@ export interface McpKeyActiva {
   id: number;
   nombre: string;
   tiendas: string[];
+  /** Tiendas donde puede crear anuncios en pausa. */
+  publicar: string[];
 }
 
 const cache = new Map<string, { at: number; key: McpKeyActiva | null }>();
@@ -122,10 +135,12 @@ export async function findActiveMcpKey(clave: string, nowMs = Date.now()): Promi
   const hash = hashClaveMcp(clave);
   const hit = cache.get(hash);
   if (hit && nowMs - hit.at < MCP_KEY_CACHE_MS) return hit.key;
-  const { data, error } = await getDB().from(TABLE).select("id,nombre,tiendas,revoked_at").eq("key_hash", hash).maybeSingle();
+  const leer = (columnas: string) => getDB().from(TABLE).select(columnas).eq("key_hash", hash).maybeSingle();
+  let { data, error } = await leer("id,nombre,tiendas,tiendas_publicar,revoked_at");
+  if (sinColumna(error)) ({ data, error } = await leer("id,nombre,tiendas,revoked_at"));
   if (error && !isMissingRelation(error)) throw new Error("No se pudo comprobar la clave del conector.");
-  const row = data as { id: number; nombre: string; tiendas: string[] | null; revoked_at: string | null } | null;
-  const key = row && !row.revoked_at ? { id: Number(row.id), nombre: row.nombre, tiendas: row.tiendas ?? [] } : null;
+  const row = data as unknown as { id: number; nombre: string; tiendas: string[] | null; tiendas_publicar?: string[] | null; revoked_at: string | null } | null;
+  const key = row && !row.revoked_at ? { id: Number(row.id), nombre: row.nombre, tiendas: row.tiendas ?? [], publicar: textos(row.tiendas_publicar) } : null;
   if (cache.size >= CACHE_MAX) cache.clear();
   cache.set(hash, { at: nowMs, key });
   return key;

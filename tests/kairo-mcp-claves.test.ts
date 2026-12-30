@@ -169,7 +169,7 @@ describe("claves del conector: base", () => {
   it("encuentra la clave encendida y deja de encontrarla al apagarla", async () => {
     const creada = await createMcpKey({ nombre: "Grok Bot", tiendas: ["mireva-cr"], by: "Frank" });
     if ("error" in creada) throw new Error(creada.error);
-    expect(await findActiveMcpKey(creada.clave)).toEqual({ id: 1, nombre: "Grok Bot", tiendas: ["mireva-cr"] });
+    expect(await findActiveMcpKey(creada.clave)).toEqual({ id: 1, nombre: "Grok Bot", tiendas: ["mireva-cr"], publicar: [] });
     expect(await findActiveMcpKey(nuevaClaveMcp().clave)).toBeNull();
     const apagada = await revokeMcpKey(1, "Miriam", new Date("2026-12-05T10:00:00Z"));
     expect(apagada).toMatchObject({ revoked_at: "2026-12-05T10:00:00.000Z", revoked_by: "Miriam" });
@@ -337,6 +337,26 @@ describe("/api/mcp-keys", () => {
     expect((await ajena.json()).error).toMatch(/tú también ves/);
     expect((await POST(req("POST", { nombre: "Bot", tiendas: ["mireva-cr"] }, { origin: "https://otro.example" }))).status).toBe(403);
     expect(db.rows).toHaveLength(0);
+  });
+
+  it("el permiso de publicar solo lo da quien lo tiene, y solo en tiendas que la clave lee", async () => {
+    const pedir = (publicar: unknown, tiendas = ["mireva-cr"]) => POST(req("POST", { nombre: "Grok Bot", tiendas, publicar }));
+    // Quien administra usuarios pero no publica no puede darlo.
+    expect((await pedir(["mireva-cr"])).status).toBe(403);
+    expect((await (await GET()).json()).publicar).toEqual([]);
+    db.identity = { ...admin, permisos: [...admin.permisos, "marketing_publicar"] };
+    expect((await (await GET()).json()).publicar).toEqual(["mireva-cr", "mireva-hn"]);
+    expect((await pedir(["mireva-hn"])).status).toBe(403); // la clave no lee Honduras
+    expect((await pedir("mireva-cr")).status).toBe(403);
+    db.identity = { ...admin, permisos: [...admin.permisos, "marketing_publicar", "solo_lectura"] };
+    expect((await pedir(["mireva-cr"])).status).toBe(403);
+    expect(db.rows).toHaveLength(0);
+
+    db.identity = { ...admin, permisos: [...admin.permisos, "marketing_publicar"] };
+    const res = await pedir(["mireva-cr"], ["mireva-cr", "mireva-hn"]);
+    expect(res.status).toBe(201);
+    expect((await res.json()).key).toMatchObject({ tiendas: ["mireva-cr", "mireva-hn"], tiendas_publicar: ["mireva-cr"] });
+    expect(db.events.at(-1)?.[3]).toMatchObject({ publicar: ["mireva-cr"] });
   });
 
   it("apaga una clave y lo deja anotado", async () => {

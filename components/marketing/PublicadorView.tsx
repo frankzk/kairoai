@@ -4,6 +4,11 @@
 // PAUSA; activar es otro clic. La pantalla nunca decide nada sola: cada paso
 // lo pide la persona y el servidor vuelve a comprobarlo todo
 // (app/api/marketing/publicador/route.ts).
+//
+// Desde el 30/12/2026 los lotes los avanza el servidor (cron
+// marketing-publicador): esta pantalla solo muestra cómo van, leyendo la base
+// cada pocos segundos, y se puede cerrar. También se ven aquí los lotes que
+// deja en la cola el conector MCP.
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { palabrasDeBusqueda } from "@/lib/drive";
 import {
@@ -11,6 +16,9 @@ import {
   etiquetaWhatsapp,
   marcarPublicados,
   opcionesDeWhatsapp,
+  presupuestoDeTexto,
+  presupuestoEnTexto,
+  problemaDePresupuesto,
   TEXTOS_MAX,
   USO_ALTO,
   USO_FRENAR,
@@ -43,6 +51,9 @@ interface Cuenta {
   id: string;
   nombre: string;
   activa: boolean;
+  moneda: string | null;
+  /** El presupuesto diario más bajo que acepta Meta en la cuenta (unidad mínima), si lo dijo. */
+  presupuestoMinimo: number | null;
 }
 interface Estado {
   drive: { listo: boolean; correo: string | null; motivo: string | null };
@@ -72,6 +83,10 @@ interface Conjunto {
   destino: string;
   /** El número de WhatsApp al que llegan los chats (solo dígitos), si Meta lo dice. */
   whatsapp: string | null;
+  /** Presupuesto diario propio (ABO), en la unidad mínima de la moneda. */
+  presupuesto?: number | null;
+  /** Usa un presupuesto total: no sirve de base para uno nuevo con presupuesto diario. */
+  presupuestoTotal?: boolean;
 }
 interface Plantilla {
   tipo: "video" | "imagen";
@@ -114,8 +129,8 @@ interface Publicacion {
   lote: string;
   cuenta: string;
   campana: { id: string; nombre: string };
-  /** `origen`: el conjunto del que se copió uno nuevo. */
-  conjunto: { id: string; nombre: string; nuevo: boolean; origen: string | null };
+  /** `origen`: el conjunto del que se copió uno nuevo. Sin `id`, el servidor todavía no lo creó. */
+  conjunto: { id: string | null; nombre: string; nuevo: boolean; origen: string | null };
   archivo: { id: string; nombre: string; tipo: "video" | "imagen" };
   anuncio: string;
   adId: string | null;
@@ -123,11 +138,27 @@ interface Publicacion {
   avance: number | null;
   error: string | null;
   conCreativo: boolean;
+  /** Lo avanza el servidor. */
+  enCola: boolean;
   enMeta: { clave: string; etiqueta: string; motivo: string | null } | null;
   creadoPor: string;
   creado: string;
   activacion?: string | null;
 }
+/** Lo que vale para todo un lote. */
+interface InfoLote {
+  lote: string;
+  cuenta: string;
+  /** La cuenta está en pausa hasta esa hora de este reloj: por el límite de Meta o porque pide autenticarla. */
+  pausa: { motivo: "limite" | "autenticar"; hasta: number } | null;
+  avisos: string[];
+  minutosMinimos: number;
+}
+type Progreso = { publicaciones: Publicacion[]; lotes: Array<Omit<InfoLote, "pausa"> & { pausa: { motivo: "limite" | "autenticar"; espera: number } | null }> };
+/** Cada cuánto se vuelve a leer la base mientras el servidor trabaja un lote. */
+const SONDEO_MS = 5000;
+/** Un lote más largo que esto llega plegado: primero el resumen y lo que pide atención. */
+const FILAS_A_LA_VISTA = 20;
 type Modo = "conjunto_nuevo" | "conjunto";
 
 const ETIQUETA_ESTADO: Record<Publicacion["estado"], string> = {
@@ -175,21 +206,21 @@ interface ResumenLote {
   enCurso: number;
   enCola: number;
   errores: number;
-  /** Sin terminar y sin nadie que los avance en esta pestaña: piden «Continuar». */
+  /** Sin terminar y fuera de la cola del servidor (de antes de que existiera): piden «Continuar». */
   detenidos: number;
 }
 
-/** Cómo va el lote, contado desde lo que esta pestaña sabe de cada anuncio. */
-function resumirLote(lote: Publicacion[], activos: number[], esperando: number[]): ResumenLote {
+/** Cómo va el lote. */
+function resumirLote(lote: Publicacion[]): ResumenLote {
   const r: ResumenLote = { total: 0, listos: 0, enCurso: 0, enCola: 0, errores: 0, detenidos: 0 };
   for (const p of lote) {
     if (p.estado === "cancelado") continue;
     r.total += 1;
     if (p.estado === "creado" || p.estado === "activo") r.listos += 1;
     else if (p.estado === "error") r.errores += 1;
-    else if (activos.includes(p.id)) r.enCurso += 1;
-    else if (esperando.includes(p.id)) r.enCola += 1;
-    else r.detenidos += 1;
+    else if (!p.enCola) r.detenidos += 1;
+    else if (p.estado === "pendiente") r.enCola += 1;
+    else r.enCurso += 1;
   }
   return r;
 }
@@ -264,7 +295,7 @@ const restante = (ms: number) => {
   const seg = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(seg / 60)}:${String(seg % 60).padStart(2, "0")}`;
 };
-/** Cuántas pausas seguidas por el límite de Meta aguanta un anuncio antes de detenerse. */
+/** Cuántas pausas seguidas por el límite de Meta se esperan al armar un lote o al activar. */
 const PAUSAS_MAX = 6;
 
 /** El cupo de Meta de una cuenta tal como lo ve la pantalla: con horas de este reloj, no segundos. */
@@ -278,8 +309,6 @@ interface CupoVisto {
   /** Cuándo llegó el dato. */
   visto: number;
 }
-/** Aire extra entre dos pasos de un anuncio según el uso de su cuenta: lejos del tope de Meta, ninguno. */
-const aireSegunUso = (uso: number | null | undefined) => ((uso ?? 0) >= USO_FRENAR ? 20_000 : (uso ?? 0) >= USO_ALTO ? 6_000 : 0);
 /** Cuánto sirve lo leído de Meta para elegir destino (campañas, conjuntos, anuncios). */
 const LEIDO_MS = 5 * 60_000;
 
@@ -531,8 +560,9 @@ export function PublicadorView() {
 
   /**
    * Hasta cuándo pidió Meta no enviarle nada (límite de solicitudes de la cuenta).
-   * Vale para toda la pantalla: los dos turnos de la cola esperan y siguen
-   * solos, y las lecturas del destino esperan y se repiten solas al terminar.
+   * Vale para lo que pide esta pantalla (armar un lote, activar, leer el
+   * destino): espera y sigue sola al terminar. Los lotes en la cola llevan su
+   * propia pausa, la del servidor.
    */
   const pausaRef = useRef(0);
   const [pausaHasta, setPausaHasta] = useState<number | null>(null);
@@ -607,19 +637,15 @@ export function PublicadorView() {
       vivo = false;
     };
   }, [leerDestino, falloDeDestino, cuenta, intento.campanas]);
-  const campanasDelModo = useMemo(() => (campanas ?? []).filter((c) => modo === "conjunto" || c.cbo), [campanas, modo]);
   // Activas arriba y en pausa abajo, cada tramo con su título y de la A a la Z: sin el título, la lista
   // parecía empezar dos veces el abecedario y una campaña activa se buscaba entre las pausadas.
   const opcionesDeCampana = useMemo(
     () =>
-      [...campanasDelModo]
+      [...(campanas ?? [])]
         .sort((a, b) => Number(b.estado === "ACTIVE") - Number(a.estado === "ACTIVE") || a.nombre.localeCompare(b.nombre, "es"))
-        .map((c) => ({ id: c.id, nombre: c.nombre, detalle: c.estado !== "ACTIVE" ? "en pausa" : null, grupo: c.estado === "ACTIVE" ? "Activas" : "En pausa" })),
-    [campanasDelModo],
+        .map((c) => ({ id: c.id, nombre: c.nombre, detalle: modo === "conjunto_nuevo" ? (c.cbo ? "CBO" : "ABO") : null, grupo: c.estado === "ACTIVE" ? "Activas" : "En pausa" })),
+    [campanas, modo],
   );
-  useEffect(() => {
-    if (!campanasDelModo.some((c) => c.id === campana)) setCampana("");
-  }, [campanasDelModo, campana]);
   useEffect(() => {
     setConjuntosLeidos(null);
     setConjunto("");
@@ -646,11 +672,12 @@ export function PublicadorView() {
     const vistos = new Set(conjuntosLeidos.map((c) => c.id));
     const nuevos: Conjunto[] = [];
     for (const p of [...lote, ...(recientes ?? [])]) {
-      if (!p.conjunto.nuevo || p.cuenta !== cuenta || p.campana.id !== campana || p.estado === "cancelado" || vistos.has(p.conjunto.id)) continue;
-      vistos.add(p.conjunto.id);
-      const delMismo = [...lote, ...(recientes ?? [])].filter((q) => q.conjunto.id === p.conjunto.id);
+      const id = p.conjunto.id;
+      if (!id || !p.conjunto.nuevo || p.cuenta !== cuenta || p.campana.id !== campana || p.estado === "cancelado" || vistos.has(id)) continue;
+      vistos.add(id);
+      const delMismo = [...lote, ...(recientes ?? [])].filter((q) => q.conjunto.id === id);
       nuevos.push({
-        id: p.conjunto.id,
+        id,
         nombre: p.conjunto.nombre,
         estado: delMismo.some((q) => q.estado === "activo") ? "ACTIVE" : "PAUSED",
         // La copia lleva al mismo destino que el conjunto original.
@@ -676,6 +703,24 @@ export function PublicadorView() {
     if (!numero) return null;
     return etiquetaWhatsapp(opcionesWhatsapp.find((n) => n.numero === numero) ?? { numero, nombre: "" });
   };
+  /**
+   * ABO (el presupuesto está en los conjuntos): uno nuevo necesita su
+   * presupuesto diario. En una CBO no se pide: usa el de la campaña.
+   */
+  const datosCuenta = cuentas.find((c) => c.id === cuenta) ?? null;
+  const moneda = datosCuenta?.moneda ?? null;
+  const campanaElegida = (campanas ?? []).find((c) => c.id === campana) ?? null;
+  const pidePresupuesto = modo === "conjunto_nuevo" && campanaElegida != null && !campanaElegida.cbo;
+  const [presupuestoTexto, setPresupuestoTexto] = useState("");
+  useEffect(() => setPresupuestoTexto(""), [cuenta, campana]);
+  const presupuesto = pidePresupuesto ? presupuestoDeTexto(presupuestoTexto, moneda) : null;
+  const problemaPresupuesto = !pidePresupuesto
+    ? ""
+    : !presupuestoTexto.trim()
+      ? "Escribe el presupuesto diario del conjunto nuevo."
+      : presupuesto == null
+        ? "El presupuesto diario debe ser un número, por ejemplo 15 o 15,50."
+        : (problemaDePresupuesto({ cbo: false, presupuesto, minimo: datosCuenta?.presupuestoMinimo ?? null, moneda }) ?? "");
   // Los anuncios de toda la campaña: el conjunto elegido puede estar vacío (uno
   // recién creado) y los textos se copian igual de un anuncio de otro conjunto.
   useEffect(() => {
@@ -778,32 +823,84 @@ export function PublicadorView() {
   /* Publicación */
   const [enviando, setEnviando] = useState(false);
   const [envioError, setEnvioError] = useState("");
-  const [confirmar, setConfirmar] = useState<null | "crear" | { activar: number[] }>(null);
-  const corriendo = useRef(new Set<number>());
+  const [confirmar, setConfirmar] = useState<null | "crear" | { activar: number[] } | { detener: string; cuantos: number }>(null);
 
   const cargarRecientes = useCallback(async () => {
     const r = await api<{ publicaciones: Publicacion[] }>("?ver=recientes");
     if (r.ok) setRecientes(r.datos.publicaciones);
   }, [api]);
+
+  /**
+   * Los lotes que el servidor está trabajando (de esta pantalla, de otra
+   * persona o del conector) más los que se siguen aquí. Sale de la base: no
+   * gasta cupo de Meta.
+   */
+  const [infoLotes, setInfoLotes] = useState<InfoLote[]>([]);
+  const seguidos = useRef<string[]>([]);
+  /** Sube con cada cambio hecho desde aquí: una lectura que salió antes se descarta. */
+  const cambios = useRef(0);
+  const leerProgreso = useCallback(async () => {
+    const version = cambios.current;
+    const r = await api<Progreso>(`?ver=progreso&lotes=${seguidos.current.join(",")}`);
+    if (!r.ok || version !== cambios.current) return;
+    seguidos.current = Array.from(new Set([...r.datos.lotes.map((l) => l.lote), ...seguidos.current])).slice(0, 8);
+    const recibido = Date.now();
+    setInfoLotes(r.datos.lotes.map((l) => ({ ...l, pausa: l.pausa ? { motivo: l.pausa.motivo, hasta: recibido + l.pausa.espera * 1000 } : null })));
+    setLote((actual) => {
+      const antes = new Map(actual.map((p) => [p.id, p]));
+      // El estado en Meta y el motivo por el que no se pudo activar no están en esta lectura: se conservan.
+      return r.datos.publicaciones.map((p) => {
+        const a = antes.get(p.id);
+        return a ? { ...p, enMeta: p.enMeta ?? a.enMeta, error: p.error ?? (p.estado === "creado" ? a.error : null) } : p;
+      });
+    });
+  }, [api]);
   useEffect(() => {
+    cambios.current += 1;
+    seguidos.current = [];
     setRecientes(null);
     setLote([]);
+    setInfoLotes([]);
     cargarRecientes();
-  }, [cargarRecientes]);
-
-  /** Anuncios que esta pestaña está avanzando ahora mismo. */
-  const [activos, setActivos] = useState<number[]>([]);
-  /** Anuncios en la cola de esta pestaña, en orden: les toca en cuanto se libere uno de los dos turnos. */
-  const [esperando, setEsperando] = useState<number[]>([]);
-  /** Mientras Kairo arma el lote (plantilla, archivos, conjunto nuevo): antes de que exista ningún anuncio. */
+    leerProgreso();
+  }, [cargarRecientes, leerProgreso]);
+  /** Queda algo que el servidor va a avanzar: se vuelve a leer cada pocos segundos, salvo con la pestaña oculta. */
+  const trabajando = lote.some((p) => sinTerminar(p) && p.enCola);
+  useEffect(() => {
+    if (!trabajando) return;
+    const leer = () => {
+      if (!document.hidden) leerProgreso();
+    };
+    const reloj = setInterval(leer, SONDEO_MS);
+    document.addEventListener("visibilitychange", leer);
+    return () => {
+      clearInterval(reloj);
+      document.removeEventListener("visibilitychange", leer);
+    };
+  }, [trabajando, leerProgreso]);
+  // Al terminar, lo reciente se relee con su estado en Meta.
+  const trabajaba = useRef(false);
+  useEffect(() => {
+    if (trabajaba.current && !trabajando) cargarRecientes();
+    trabajaba.current = trabajando;
+  }, [trabajando, cargarRecientes]);
+  /** Que el servidor empiece ya, sin esperar al próximo minuto. No se espera la respuesta: el avance llega por la lectura. */
+  const impulsar = useCallback(
+    (cuentaDelLote: string) => {
+      void api("", { accion: "impulsar", cuenta: cuentaDelLote });
+    },
+    [api],
+  );
+  /** Mientras Kairo arma el lote (plantilla, archivos): antes de que exista ningún anuncio. */
   const [armando, setArmando] = useState<{ desde: number; total: number; conjunto: string | null } | null>(null);
   const [ahora, setAhora] = useState(() => Date.now());
+  const hayPausaDeLote = infoLotes.some((l) => l.pausa);
   useEffect(() => {
-    if (!armando && !pausaHasta) return;
+    if (!armando && !pausaHasta && !hayPausaDeLote) return;
     setAhora(Date.now());
     const reloj = setInterval(() => setAhora(Date.now()), 1000);
     return () => clearInterval(reloj);
-  }, [armando, pausaHasta]);
+  }, [armando, pausaHasta, hayPausaDeLote]);
   useEffect(() => {
     if (pausaHasta && ahora >= pausaHasta) setPausaHasta(null);
   }, [ahora, pausaHasta]);
@@ -813,79 +910,15 @@ export function PublicadorView() {
     setDestinoEnEspera(false);
     reintentarDestino();
   }, [destinoEnEspera, enPausa, reintentarDestino]);
-  const [loteAviso, setLoteAviso] = useState("");
   const ponerError = useCallback((id: number, error: string) => {
     setLote((actual) => actual.map((x) => (x.id === id ? { ...x, error } : x)));
     setRecientes((actual) => (actual ? actual.map((x) => (x.id === id ? { ...x, error } : x)) : actual));
   }, []);
   const poner = useCallback((p: Publicacion) => {
+    cambios.current += 1;
     setLote((actual) => actual.map((x) => (x.id === p.id ? { ...x, ...p } : x)));
     setRecientes((actual) => (actual ? actual.map((x) => (x.id === p.id ? { ...x, ...p } : x)) : actual));
   }, []);
-
-  /** Avanza un anuncio hasta que quede creado, falle o haya que esperar a otra persona. */
-  const correr = useCallback(
-    async (id: number, simple = false) => {
-      if (corriendo.current.has(id)) return;
-      corriendo.current.add(id);
-      setActivos((actual) => [...actual, id]);
-      try {
-        let pausas = 0;
-        let consultas = 0;
-        for (let vuelta = 0; vuelta < 400; vuelta++) {
-          // Si Meta pidió una pausa (a este o al otro turno), nadie le escribe hasta que pase.
-          const falta = pausaRef.current - Date.now();
-          if (falta > 0) await espera(falta);
-          const r = await api<{ publicacion: Publicacion; seguir?: boolean; ocupado?: boolean; espera?: number }>("", { accion: "paso", id, simple });
-          const pausaDeMeta = r.ok ? r.datos.espera : r.espera;
-          if (pausaDeMeta) {
-            pausas += 1;
-            if (pausas > PAUSAS_MAX) {
-              ponerError(id, "Meta sigue limitando las solicitudes de esta cuenta. Pulsa «Continuar» más tarde: lo ya subido no se pierde.");
-              return;
-            }
-            if (r.ok) poner(r.datos.publicacion);
-            pausarPor(pausaDeMeta);
-            continue;
-          }
-          if (!r.ok) {
-            // 502/504 o sin red: se corta aquí y el renglón ofrece «Continuar».
-            ponerError(id, `${r.error} Lo ya subido no se pierde: pulsa «Continuar».`);
-            return;
-          }
-          poner(r.datos.publicacion);
-          pausas = 0;
-          if (!r.datos.seguir) return;
-          // Mientras Meta procesa el video, cada vez se pregunta con más calma: cada consulta gasta cupo.
-          consultas = r.datos.publicacion.estado === "procesando" ? consultas + 1 : 0;
-          // Cerca del tope de Meta se deja más aire entre pasos, para no llegar a que frene la cuenta.
-          const aire = aireSegunUso(cuposRef.current[r.datos.publicacion.cuenta]?.uso);
-          await espera(Math.max(aire, r.datos.ocupado ? 5000 : consultas ? Math.min(4000 + (consultas - 1) * 2000, 15_000) : 300));
-        }
-      } finally {
-        corriendo.current.delete(id);
-        setActivos((actual) => actual.filter((x) => x !== id));
-      }
-    },
-    [api, poner, ponerError, pausarPor],
-  );
-  /** Varios anuncios, de a dos a la vez: sin ráfagas contra Meta. */
-  const correrVarios = useCallback(
-    async (ids: number[], simple = false) => {
-      const cola = [...ids];
-      setEsperando((actual) => [...actual, ...ids.filter((id) => !actual.includes(id))]);
-      const trabajador = async () => {
-        for (let id = cola.shift(); id !== undefined; id = cola.shift()) {
-          const turno = id;
-          setEsperando((actual) => actual.filter((x) => x !== turno));
-          await correr(turno, simple);
-        }
-      };
-      await Promise.all([trabajador(), trabajador()]);
-      cargarRecientes();
-    },
-    [correr, cargarRecientes],
-  );
 
   const textosCambiados = useMemo(() => {
     if (!plantilla) return {};
@@ -913,16 +946,20 @@ export function PublicadorView() {
             ? "Elige un anuncio plantilla."
             : modo === "conjunto_nuevo" && !nombreConjunto.trim()
               ? "Escribe el nombre del conjunto nuevo."
+              : problemaPresupuesto
+                ? problemaPresupuesto
               : seleccion.some((c) => !nombreDe(c).trim())
                 ? "Cada anuncio necesita un nombre."
                 : "";
 
+  /** El último lote que falló, con su id: repetir el mismo pedido no puede crear otro. */
+  const loteFallido = useRef<{ huella: string; lote: string } | null>(null);
   const crearLote = async () => {
     setConfirmar(null);
     setEnviando(true);
     setEnvioError("");
     setArmando({ desde: Date.now(), total: seleccion.length, conjunto: modo === "conjunto_nuevo" ? nombreConjunto.trim() : null });
-    const pedido = {
+    const datos = {
       accion: "lote",
       cuenta,
       destino:
@@ -934,28 +971,37 @@ export function PublicadorView() {
               adsetOrigen: conjunto,
               nombre: nombreConjunto.trim(),
               ...(esWhatsapp && whatsapp ? { whatsapp } : {}),
+              ...(presupuesto != null ? { presupuesto } : {}),
             },
       plantillaAd: plantillaId,
       archivos: seleccion.map((c) => ({ id: c.id, nombre: nombreDe(c).trim() })),
       textos: textosCambiados,
     };
+    const huella = JSON.stringify(datos);
+    if (loteFallido.current?.huella !== huella) loteFallido.current = { huella, lote: crypto.randomUUID() };
+    const pedido = { ...datos, lote: loteFallido.current.lote };
     // Si Meta frena, el lote espera la pausa y se arma solo: con el límite, Meta todavía no creó nada.
-    let r = await api<{ lote: string; publicaciones: Publicacion[]; aviso?: string | null }>("", pedido);
+    let r = await api<{ lote: string; publicaciones: Publicacion[] }>("", pedido);
     for (let pausas = 0; !r.ok && r.espera && pausas < PAUSAS_MAX; pausas++) {
       pausarPor(r.espera);
       await espera(Math.max(0, pausaRef.current - Date.now()));
-      r = await api<{ lote: string; publicaciones: Publicacion[]; aviso?: string | null }>("", pedido);
+      r = await api<{ lote: string; publicaciones: Publicacion[] }>("", pedido);
     }
     setEnviando(false);
     setArmando(null);
     if (!r.ok) {
       setEnvioError(r.error);
+      // Pudo guardarse y perderse solo la respuesta: si está en la cola, aparece.
+      verLote(pedido.lote);
       return;
     }
-    setLote(r.datos.publicaciones);
-    setLoteAviso(r.datos.aviso ?? "");
+    loteFallido.current = null;
+    const nuevos = r.datos.publicaciones;
+    cambios.current += 1;
+    seguidos.current = [r.datos.lote, ...seguidos.current.filter((x) => x !== r.datos.lote)].slice(0, 8);
+    setLote((actual) => [...actual.filter((p) => p.lote !== r.datos.lote), ...nuevos]);
     setElegidos([]);
-    correrVarios(r.datos.publicaciones.map((p) => p.id));
+    impulsar(cuenta);
   };
 
   /**
@@ -983,13 +1029,17 @@ export function PublicadorView() {
     setEnviando(true);
     setEnvioError("");
     let quedan = ids;
+    let pausas = 0;
     setActivando(ids);
-    for (let pausas = 0; quedan.length; pausas++) {
+    while (quedan.length) {
       const falta = pausaRef.current - Date.now();
       if (falta > 0) await espera(falta);
-      const r = await api<{ publicaciones: Publicacion[]; espera?: number; pendientes?: number[] }>("", { accion: "activar", ids: quedan });
+      // Un lote grande va por tandas: la ruta activa hasta un lote normal por llamada.
+      const tanda = quedan.slice(0, tope);
+      const r = await api<{ publicaciones: Publicacion[]; espera?: number; pendientes?: number[] }>("", { accion: "activar", ids: tanda });
       if (!r.ok) {
         if (r.espera && pausas < PAUSAS_MAX) {
+          pausas += 1;
           pausarPor(r.espera);
           continue;
         }
@@ -998,25 +1048,44 @@ export function PublicadorView() {
       }
       r.datos.publicaciones.forEach((p) => poner(p.activacion ? { ...p, error: p.activacion } : p));
       const siguen = r.datos.espera ? (r.datos.pendientes ?? []) : [];
-      if (!siguen.length) break;
+      quedan = [...siguen, ...quedan.slice(tope)];
+      setActivando(quedan);
+      if (!siguen.length) {
+        pausas = 0;
+        continue;
+      }
       if (pausas >= PAUSAS_MAX) {
         siguen.forEach((id) => ponerError(id, "Meta sigue limitando las solicitudes de esta cuenta. Pulsa «Activar» más tarde."));
         break;
       }
+      pausas += 1;
       pausarPor(r.datos.espera as number);
-      quedan = siguen;
-      setActivando(siguen);
     }
     setActivando([]);
     setEnviando(false);
     cargarRecientes();
   };
+  /** Devuelve a la cola del servidor uno con error o detenido. */
   const reintentar = async (p: Publicacion, simple: boolean) => {
-    const r = await api<{ publicacion: Publicacion }>("", { accion: "reintentar", id: p.id });
-    if (r.ok) {
-      poner(r.datos.publicacion);
-      correrVarios([p.id], simple);
-    } else ponerError(p.id, r.error);
+    const r = await api<{ publicacion: Publicacion }>("", { accion: "reintentar", id: p.id, simple });
+    if (!r.ok) return ponerError(p.id, r.error);
+    poner(r.datos.publicacion);
+    verLote(p.lote);
+    impulsar(p.cuenta);
+  };
+  /** Trae un lote entero a la pantalla (para seguirlo o activarlo junto). */
+  const verLote = (id: string) => {
+    seguidos.current = [id, ...seguidos.current.filter((x) => x !== id)].slice(0, 8);
+    void leerProgreso();
+  };
+  const detenerLote = async (id: string) => {
+    setConfirmar(null);
+    loteFallido.current = null;
+    setEnvioError("");
+    const r = await api<{ publicaciones: Publicacion[] }>("", { accion: "cancelar_lote", lote: id });
+    if (!r.ok) return setEnvioError(r.error);
+    r.datos.publicaciones.forEach(poner);
+    void leerProgreso();
   };
   const descartar = async (p: Publicacion) => {
     const r = await api<{ publicacion: Publicacion }>("", { accion: "cancelar", id: p.id });
@@ -1026,8 +1095,23 @@ export function PublicadorView() {
 
   /* ------------------------------------------------------------- Progreso */
 
-  const resumen = useMemo(() => resumirLote(lote, activos, esperando), [lote, activos, esperando]);
+  const resumen = useMemo(() => resumirLote(lote), [lote]);
   const enMarcha = resumen.enCurso + resumen.enCola > 0;
+  /** Los lotes a la vista, el más nuevo primero. */
+  const grupos = useMemo(() => {
+    const porLote = new Map<string, Publicacion[]>();
+    for (const p of lote) porLote.set(p.lote, [...(porLote.get(p.lote) ?? []), p]);
+    return Array.from(porLote.entries())
+      .map(([id, filas]) => ({ id, filas: filas.filter((p) => p.estado !== "cancelado"), primero: filas[0] }))
+      // Uno descartado entero se sigue mostrando si dejó algo que revisar en Meta.
+      .filter((g) => g.filas.length || infoLotes.some((l) => l.lote === g.id && l.avisos.length))
+      .sort((a, b) => b.primero.creado.localeCompare(a.primero.creado));
+  }, [lote, infoLotes]);
+  const [desplegados, setDesplegados] = useState<string[]>([]);
+  const pausaDe = (id: string) => {
+    const pausa = infoLotes.find((l) => l.lote === id)?.pausa;
+    return pausa && pausa.hasta > ahora ? pausa : null;
+  };
   const progresoArmando = useEnPantalla();
   const progresoLote = useEnPantalla();
   const progresoAncla = armando ? progresoArmando : progresoLote;
@@ -1068,25 +1152,22 @@ export function PublicadorView() {
   if (!estado) return <div className={s.cargando} role="status">Cargando el Publicador…</div>;
 
   const listo = estado.drive.listo && estado.meta.listo && estado.tabla;
-  const porActivar = lote.filter((p) => p.estado === "creado").map((p) => p.id);
 
-  /** Lo que dice la etiqueta de un anuncio sin terminar: si corre, su etapa; si no, si espera turno o se detuvo. */
+  /** Lo que dice la etiqueta de un anuncio: su etapa, si espera o si se detuvo. */
   const etiquetaDe = (p: Publicacion): { texto: string; clave: string } => {
     if (p.estado === "creado" && activando.includes(p.id))
       return enPausa && pausaHasta ? { texto: `Se activa en ${restante(pausaHasta - ahora)}`, clave: "pendiente" } : { texto: "Activando…", clave: "subiendo" };
-    if (enPausa && sinTerminar(p) && activos.includes(p.id)) return { texto: "Pausa de Meta", clave: "pendiente" };
-    if (!sinTerminar(p) || activos.includes(p.id)) {
-      const pct = p.estado === "subiendo" && p.avance != null ? ` ${Math.round(p.avance * 100)} %` : "";
-      return { texto: p.estado === "pendiente" ? "Empezando" : `${ETIQUETA_ESTADO[p.estado]}${pct}`, clave: p.estado };
-    }
-    const turno = esperando.indexOf(p.id);
-    if (turno >= 0) return { texto: `En cola · turno ${turno + 1}`, clave: "pendiente" };
-    return { texto: "Detenido", clave: "detenido" };
+    if (!sinTerminar(p)) return { texto: ETIQUETA_ESTADO[p.estado], clave: p.estado };
+    if (!p.enCola) return { texto: "Detenido", clave: "detenido" };
+    if (pausaDe(p.lote)) return { texto: "Cuenta en pausa", clave: "pendiente" };
+    if (p.error) return { texto: "Se reintenta solo", clave: "pendiente" };
+    const pct = p.estado === "subiendo" && p.avance != null ? ` ${Math.round(p.avance * 100)} %` : "";
+    return { texto: `${ETIQUETA_ESTADO[p.estado]}${pct}`, clave: p.estado };
   };
 
   const fila = (p: Publicacion, conLote: boolean) => {
     const etiqueta = etiquetaDe(p);
-    const corre = activos.includes(p.id);
+    const corre = p.enCola && p.estado !== "pendiente" && !pausaDe(p.lote);
     const detenido = etiqueta.clave === "detenido";
     return (
     <li key={p.id} className={s.fila} data-estado={p.estado}>
@@ -1134,10 +1215,10 @@ export function PublicadorView() {
             )}
           </>
         )}
-        {/* Sin terminar, nadie lo avanza en esta pestaña y no espera turno: se cortó (red, tiempo) o viene de antes. */}
+        {/* Quedó a medias antes de que el servidor llevara la cola: hay que devolverlo a ella. */}
         {detenido && (
           <>
-            <button type="button" className={s.boton} onClick={() => correrVarios([p.id])}>
+            <button type="button" className={s.boton} onClick={() => reintentar(p, false)}>
               Continuar
             </button>
             {!p.adId && (
@@ -1150,6 +1231,11 @@ export function PublicadorView() {
         {p.estado === "creado" && !activando.includes(p.id) && (
           <button type="button" className={s.boton} disabled={enviando} onClick={() => abrirActivar([p.id])}>
             Activar
+          </button>
+        )}
+        {!conLote && (
+          <button type="button" className={s.botonPlano} onClick={() => verLote(p.lote)}>
+            Ver su lote
           </button>
         )}
       </div>
@@ -1327,8 +1413,8 @@ export function PublicadorView() {
           </h3>
           <div className={s.grupo} role="radiogroup" aria-label="Destino">
             <button type="button" className={s.opcion} role="radio" aria-checked={modo === "conjunto_nuevo"} onClick={() => setModo("conjunto_nuevo")}>
-              <strong>Conjunto nuevo en una CBO</strong>
-              <span>Usa el presupuesto de la campaña. Copia la configuración de un conjunto tuyo.</span>
+              <strong>Conjunto nuevo</strong>
+              <span>En una campaña CBO o ABO. Copia la configuración de un conjunto tuyo.</span>
             </button>
             <button type="button" className={s.opcion} role="radio" aria-checked={modo === "conjunto"} onClick={() => setModo("conjunto")}>
               <strong>Conjunto existente</strong>
@@ -1352,12 +1438,12 @@ export function PublicadorView() {
               </select>
             </label>
             <Buscador
-              etiqueta={modo === "conjunto_nuevo" ? "Campaña CBO" : "Campaña"}
+              etiqueta="Campaña"
               opciones={opcionesDeCampana}
               valor={campana}
               onChange={setCampana}
               disabled={!campanas}
-              placeholder={campanas ? (campanasDelModo.length ? "Elige o escribe para buscar" : "Sin campañas") : destinoError ? "No llegaron de Meta" : destinoEnEspera ? "Esperando a Meta" : "Cargando…"}
+              placeholder={campanas ? (campanas.length ? "Elige o escribe para buscar" : "Sin campañas") : destinoError ? "No llegaron de Meta" : destinoEnEspera ? "Esperando a Meta" : "Cargando…"}
             />
             <Buscador
               etiqueta={modo === "conjunto_nuevo" ? "Copiar la configuración de" : "Conjunto de anuncios"}
@@ -1371,6 +1457,20 @@ export function PublicadorView() {
               <label className={s.etiqueta}>
                 Nombre del conjunto nuevo
                 <input className={s.campo} value={nombreConjunto} maxLength={200} onChange={(e) => setNombreConjunto(e.target.value)} />
+              </label>
+            )}
+            {pidePresupuesto && (
+              <label className={s.etiqueta}>
+                Presupuesto diario{moneda ? ` (${moneda})` : ""}
+                <input
+                  className={s.campo}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder={datosCuenta?.presupuestoMinimo ? `Desde ${presupuestoEnTexto(datosCuenta.presupuestoMinimo, moneda)}` : undefined}
+                  value={presupuestoTexto}
+                  aria-invalid={Boolean(presupuestoTexto.trim() && problemaPresupuesto) || undefined}
+                  onChange={(e) => setPresupuestoTexto(e.target.value)}
+                />
               </label>
             )}
             {modo === "conjunto_nuevo" && esWhatsapp && opcionesWhatsapp.length > 0 && (
@@ -1388,6 +1488,14 @@ export function PublicadorView() {
               </label>
             )}
           </div>
+          {pidePresupuesto && presupuestoTexto.trim() && problemaPresupuesto && <p className={s.error}>{problemaPresupuesto}</p>}
+          {pidePresupuesto && (
+            <p className={s.nota}>
+              Esta campaña es ABO: el presupuesto va en cada conjunto y el nuevo lleva el suyo.
+              {conjuntoElegido?.presupuesto ? ` El que copias usa ${presupuestoEnTexto(conjuntoElegido.presupuesto, moneda)} al día.` : ""}
+              {conjuntoElegido?.presupuestoTotal ? " El que copias usa un presupuesto total y no sirve de base: elige otro con presupuesto diario." : ""}
+            </p>
+          )}
           {modo === "conjunto_nuevo" && conjunto && !esWhatsapp && (
             <p className={s.nota}>El conjunto nuevo hereda la segmentación, las exclusiones, el píxel y la puja del conjunto elegido. Queda en pausa hasta que actives sus anuncios.</p>
           )}
@@ -1545,11 +1653,11 @@ export function PublicadorView() {
             ))}
           </ul>
           <div className={s.cierre}>
-            <button type="button" className={s.botonFuerte} disabled={Boolean(falta) || enviando || !listo || enMarcha} onClick={() => setConfirmar("crear")}>
+            <button type="button" className={s.botonFuerte} disabled={Boolean(falta) || enviando || !listo} onClick={() => setConfirmar("crear")}>
               {armando ? (enPausa ? "Esperando a Meta…" : "Armando el lote…") : `Crear ${seleccion.length} ${seleccion.length === 1 ? "anuncio" : "anuncios"} en pausa`}
             </button>
             {falta && <span className={s.nota}>{falta}</span>}
-            {!falta && enMarcha && !armando && <span className={s.nota}>Espera a que termine el lote en curso para crear otro.</span>}
+            {!falta && enMarcha && !armando && <span className={s.nota}>Hay anuncios en la cola: estos se crean a continuación.</span>}
             {envioError && <span className={s.error}>{envioError}</span>}
           </div>
           {armando && (
@@ -1568,8 +1676,8 @@ export function PublicadorView() {
                 </p>
               ) : (
                 <p className={s.nota}>
-                  Kairo revisa la plantilla y {armando.total === 1 ? "el archivo" : `los ${armando.total} archivos`} en Drive
-                  {armando.conjunto ? <>, y crea el conjunto «{armando.conjunto}» en pausa en Meta</> : null}. Después verás aquí el avance de cada anuncio.
+                  Kairo revisa la plantilla y {armando.total === 1 ? "el archivo" : `los ${armando.total} archivos`} en Drive. Después crea{" "}
+                  {armando.conjunto ? `el conjunto «${armando.conjunto}» y los anuncios` : "los anuncios"} en pausa, uno a uno, y verás aquí el avance.
                 </p>
               )}
             </div>
@@ -1577,49 +1685,95 @@ export function PublicadorView() {
         </section>
       )}
 
-      {/* Lote en curso */}
-      {lote.length > 0 && (
-        <section className={s.paso}>
-          <div className={s.loteCabeza} ref={progresoLote.ref}>
-            <h3>Este lote</h3>
-            <span className={s.loteCuenta} aria-live="polite">
-              {resumen.listos} de {resumen.total} {resumen.total === 1 ? "creado" : "creados"}
-            </span>
-          </div>
-          <BarraLote r={resumen} />
-          <ul className={s.leyenda} aria-hidden="true">
-            {(
-              [
-                ["listos", resumen.listos, resumen.listos === 1 ? "creado" : "creados"],
-                ["curso", resumen.enCurso, "en curso"],
-                ["cola", resumen.enCola, "en cola"],
-                ["detenido", resumen.detenidos, resumen.detenidos === 1 ? "detenido" : "detenidos"],
-                ["error", resumen.errores, "con error"],
-              ] as const
-            )
-              .filter(([, n]) => n > 0)
-              .map(([clave, n, texto]) => (
-                <li key={clave} data-parte={clave}>
-                  {n} {texto}
-                </li>
-              ))}
-          </ul>
-          {loteAviso && <p className={s.aviso}>{loteAviso}</p>}
-          {enPausa && pausaHasta && (
-            <p className={s.aviso} role="status">
-              Meta pidió una pausa: la cuenta llegó a su límite de solicitudes. Kairo sigue solo en <span className={s.reloj}>{restante(pausaHasta - ahora)}</span>, sin
-              perder lo ya subido. No cierres esta pestaña.
-            </p>
-          )}
-          <ul className={s.filas}>{lote.map((p) => fila(p, true))}</ul>
-          <div className={s.cierre}>
-            <button type="button" className={s.botonFuerte} disabled={!porActivar.length || enviando} onClick={() => abrirActivar(porActivar)}>
-              {activando.length ? (enPausa ? "Esperando a Meta…" : "Activando…") : `Activar los ${porActivar.length} creados`}
-            </button>
-            <span className={s.nota}>{enMarcha ? "No cierres esta pestaña mientras se suben los videos. Si la cierras, puedes continuar desde «Publicados recientemente»." : "Meta revisa cada anuncio aunque esté en pausa."}</span>
-          </div>
-        </section>
-      )}
+      {/* Lotes en curso y los que se siguen desde aquí */}
+      {grupos.map((g, i) => {
+        const r = resumirLote(g.filas);
+        const info = infoLotes.find((l) => l.lote === g.id);
+        const pausa = pausaDe(g.id);
+        const enServidor = r.enCurso + r.enCola;
+        const largo = g.filas.length > FILAS_A_LA_VISTA && !desplegados.includes(g.id);
+        const aLaVista = largo ? g.filas.filter((p) => p.error || p.estado === "subiendo" || p.estado === "procesando") : g.filas;
+        const porActivar = g.filas.filter((p) => p.estado === "creado").map((p) => p.id);
+        const activandoAqui = activando.some((id) => porActivar.includes(id));
+        return (
+          <section key={g.id} className={s.paso} aria-label={`Lote de ${g.primero.creadoPor}`}>
+            <div className={s.loteCabeza} ref={i === 0 ? progresoLote.ref : undefined}>
+              <h3>
+                Lote del {fecha.format(new Date(g.primero.creado))} · {g.primero.creadoPor}
+              </h3>
+              <span className={s.loteCuenta} aria-live="polite">
+                {r.total ? `${r.listos} de ${r.total} ${r.total === 1 ? "creado" : "creados"}` : "Descartado"}
+              </span>
+            </div>
+            {r.total > 0 && <BarraLote r={r} />}
+            <ul className={s.leyenda} aria-hidden="true">
+              {(
+                [
+                  ["listos", r.listos, r.listos === 1 ? "creado" : "creados"],
+                  ["curso", r.enCurso, "en curso"],
+                  ["cola", r.enCola, "en cola"],
+                  ["detenido", r.detenidos, r.detenidos === 1 ? "detenido" : "detenidos"],
+                  ["error", r.errores, "con error"],
+                ] as const
+              )
+                .filter(([, n]) => n > 0)
+                .map(([clave, n, texto]) => (
+                  <li key={clave} data-parte={clave}>
+                    {n} {texto}
+                  </li>
+                ))}
+            </ul>
+            {info?.avisos.map((a) => (
+              <p key={a} className={s.aviso}>
+                {a}
+              </p>
+            ))}
+            {pausa && enServidor > 0 && (
+              <p className={s.aviso} role={pausa.motivo === "autenticar" ? "alert" : "status"}>
+                {pausa.motivo === "autenticar" ? (
+                  <>
+                    <strong>Meta retuvo esta cuenta y pide autenticarla.</strong> Entra al Administrador de anuncios con la cuenta de Facebook que la administra y completa el
+                    aviso «Autentica tu cuenta». Kairo vuelve a probar solo en <span className={s.reloj}>{restante(pausa.hasta - ahora)}</span>; no se pierde nada de lo hecho.
+                  </>
+                ) : (
+                  <>
+                    Meta pidió una pausa: la cuenta llegó a su límite de solicitudes. Kairo sigue solo en <span className={s.reloj}>{restante(pausa.hasta - ahora)}</span>, sin
+                    perder lo ya subido.
+                  </>
+                )}
+              </p>
+            )}
+            {aLaVista.length > 0 && <ul className={s.filas}>{aLaVista.map((p) => fila(p, true))}</ul>}
+            {g.filas.length > FILAS_A_LA_VISTA && (
+              <button
+                type="button"
+                className={s.botonPlano}
+                aria-expanded={!largo}
+                onClick={() => setDesplegados((actual) => (largo ? [...actual, g.id] : actual.filter((x) => x !== g.id)))}
+              >
+                {largo ? `Ver los ${g.filas.length} anuncios` : "Ver solo lo que pide atención"}
+              </button>
+            )}
+            {r.total > 0 && <div className={s.cierre}>
+              {porActivar.length > 0 && (
+                <button type="button" className={s.botonFuerte} disabled={enviando} onClick={() => abrirActivar(porActivar)}>
+                  {activandoAqui ? (enPausa ? "Esperando a Meta…" : "Activando…") : porActivar.length === 1 ? "Activar el creado" : `Activar los ${porActivar.length} creados`}
+                </button>
+              )}
+              {enServidor > 0 && (
+                <button type="button" className={s.botonPlano} onClick={() => setConfirmar({ detener: g.id, cuantos: enServidor })}>
+                  Detener lo que falta
+                </button>
+              )}
+              <span className={s.nota}>
+                {enServidor > 0
+                  ? `Kairo sigue aunque cierres esta pestaña.${info && info.minutosMinimos > 0 ? ` Faltan al menos ${info.minutosMinimos} min: crea los anuncios de a pocos para que Meta no frene la cuenta.` : ""}`
+                  : "Meta revisa cada anuncio aunque esté en pausa."}
+              </span>
+            </div>}
+          </section>
+        );
+      })}
 
       {/* Recientes */}
       <section className={s.paso}>
@@ -1648,12 +1802,7 @@ export function PublicadorView() {
               <BarraLote r={resumen} chica />
               <span className={s.muelleTexto}>
                 {textoResumen(resumen)}
-                {enPausa && pausaHasta && (
-                  <>
-                    {" "}
-                    · pausa de Meta, sigue en <span className={s.reloj}>{restante(pausaHasta - ahora)}</span>
-                  </>
-                )}
+                {grupos.some((g) => pausaDe(g.id)) && " · cuenta en pausa"}
               </span>
             </>
           )}
@@ -1712,6 +1861,12 @@ export function PublicadorView() {
                     <dt>Conjunto</dt>
                     <dd>{modo === "conjunto_nuevo" ? `Nuevo: «${nombreConjunto.trim()}», copiado de «${(conjuntos ?? []).find((c) => c.id === conjunto)?.nombre}»` : (conjuntos ?? []).find((c) => c.id === conjunto)?.nombre}</dd>
                   </div>
+                  {presupuesto != null && (
+                    <div>
+                      <dt>Presupuesto diario</dt>
+                      <dd>{presupuestoEnTexto(presupuesto, moneda)} para el conjunto nuevo (campaña ABO)</dd>
+                    </div>
+                  )}
                   {esWhatsapp && (modo === "conjunto_nuevo" ? whatsapp || whatsappDelOrigen : whatsappDelOrigen) && (
                     <div>
                       <dt>WhatsApp</dt>
@@ -1744,12 +1899,27 @@ export function PublicadorView() {
                   </button>
                 </div>
               </>
+            ) : "detener" in confirmar ? (
+              <>
+                <h4>
+                  Descartar {confirmar.cuantos} {confirmar.cuantos === 1 ? "anuncio que falta" : "anuncios que faltan"}
+                </h4>
+                <p className={s.nota}>Los que ya se crearon en Meta se quedan como están. El que se esté creando ahora mismo puede terminar. Para publicar los demás tendrás que armar otro lote.</p>
+                <div className={s.dialogoPie}>
+                  <button type="button" className={s.botonPlano} onClick={() => setConfirmar(null)}>
+                    Volver
+                  </button>
+                  <button type="button" className={s.botonFuerte} onClick={() => detenerLote(confirmar.detener)}>
+                    Descartar lo que falta
+                  </button>
+                </div>
+              </>
             ) : (
               <>
                 <h4>
                   Activar {confirmar.activar.length} {confirmar.activar.length === 1 ? "anuncio" : "anuncios"}
                 </h4>
-                <p className={s.nota}>Empiezan a correr en cuanto Meta los apruebe y usan el presupuesto de su campaña. Si el conjunto es nuevo, también se activa.</p>
+                <p className={s.nota}>Empiezan a correr en cuanto Meta los apruebe y gastan el presupuesto de su campaña (CBO) o de su conjunto (ABO). Si el conjunto es nuevo, también se activa.</p>
                 <VolumenDePaginas volumen={volumen} nuevos={confirmar.activar.length} />
                 <div className={s.dialogoPie}>
                   <button type="button" className={s.botonPlano} onClick={() => setConfirmar(null)}>
