@@ -24,7 +24,7 @@ service role. No guarda datos del cliente ni el texto de sus mensajes.
 Re-ejecutable.
 
 Cola del Publicador y claves MCP que publican: `20261230120000_marketing_publicador_cola.sql`.
-PENDIENTE de aplicar: va ANTES de publicar el código (la pantalla de antes sigue
+Aplicada el 30/12/2026, antes de publicar el código (la pantalla de antes seguía
 funcionando con ella). Sin ella, Marketing › Publicar dice que falta la migración,
 el cron `marketing-publicador` no hace nada y las claves MCP siguen, todas de solo
 lectura. Crea `marketing_publicador_conjuntos` (los conjuntos nuevos que arma cada
