@@ -165,10 +165,10 @@ describe("seguir un lote", () => {
       fila({ error: "Meta no respondió.", siguiente_intento: proximo }),
     ];
     m.db.leerLote.mockResolvedValue(filas);
-    m.cola.estadoDeLotes.mockResolvedValue([{ lote: LOTE, cuenta: "9", campana: { id: "112", nombre: "ABO" }, publicaciones: filas, conjuntos: [], pausa: { cuenta: "9", motivo: "autenticar", hasta: proximo }, minutosMinimos: 5 }]);
+    m.cola.estadoDeLotes.mockResolvedValue([{ lote: LOTE, cuenta: "9", campana: { id: "112", nombre: "ABO" }, publicaciones: filas, conjuntos: [], avisos: ["Revisa «X»."], pausa: { cuenta: "9", motivo: "autenticar", hasta: proximo }, minutosMinimos: 5 }]);
     const { datos } = await llamar("marketing_pub_estado_lote", { lote_id: LOTE });
     expect(m.db.leerLote).toHaveBeenCalledWith(2, LOTE);
-    expect(datos).toMatchObject({ terminado: false, total: 3, totales: { creado_en_pausa: 1, fallido: 1, pendiente: 1 } });
+    expect(datos).toMatchObject({ terminado: false, avisos: ["Revisa «X»."], total: 3, totales: { creado_en_pausa: 1, fallido: 1, pendiente: 1 } });
     expect(datos.alerta).toMatch(/Autentica tu cuenta/);
     expect(datos.anuncios).toMatchObject([{ estado: "creado_en_pausa", adset_id: "80", ad_id: "70" }, { estado: "fallido", error: "Meta rechazó la solicitud." }, { ultimo_error: "Meta no respondió.", proximo_intento: proximo }]);
     expect((await llamar("marketing_pub_estado_lote", { lote_id: LOTE, detalle: "problemas" })).datos.anuncios).toHaveLength(2);
@@ -183,8 +183,8 @@ describe("seguir un lote", () => {
   });
 
   it("reintenta solo los fallidos", async () => {
-    m.cola.reintentarFallidos.mockResolvedValue({ reencolados: 2, ocupados: 0 });
-    expect((await llamar("marketing_pub_reintentar_fallidos", { lote_id: LOTE })).datos).toMatchObject({ reencolados: 2 });
+    m.cola.reintentarFallidos.mockResolvedValue({ reencolados: 2, ocupados: 0, repuestos: 1 });
+    expect((await llamar("marketing_pub_reintentar_fallidos", { lote_id: LOTE })).datos).toMatchObject({ reencolados: 2, omitidos_por_repetidos: 1 });
     expect(m.cola.reintentarFallidos).toHaveBeenCalledWith(2, LOTE);
   });
 });

@@ -48,6 +48,8 @@ import {
   type PublicacionNueva,
 } from "./marketing-publicador";
 import {
+  anunciosDeRenglones,
+  conjuntosCreadosEn,
   aplicarAConjunto,
   conjuntosDeLotes,
   cuentasConTrabajo,
@@ -57,6 +59,7 @@ import {
   leerConjunto,
   leerLote,
   lotesDeArchivos,
+  mismosArchivos,
   pausarCuenta,
   pausasDeCuentas,
   pendientesEnConjunto,
@@ -134,11 +137,15 @@ export async function crearLote(
     repetir: boolean;
     /** La campaña que dijo quien pide: si el conjunto es de otra, no se sigue. */
     campana?: string;
+    /** El id del lote, si lo pone quien pide: repetir el pedido con el mismo id devuelve el lote ya guardado. */
+    lote?: string;
   },
   deps: PublicadorDeps,
 ): Promise<LoteCreado> {
   const { storeId, autor, pedido } = entrada;
   if (!(await tablaLista())) throw new PublicadorSinTabla();
+  const guardadas = entrada.lote ? await leerLote(storeId, entrada.lote) : [];
+  if (entrada.lote && guardadas.length) return { lote: entrada.lote, publicaciones: guardadas, conjuntos: [], moneda: null };
   const cuenta = (await cuentasDelPublicador(deps)).find((c) => c.id === pedido.cuenta);
   if (!cuenta) return no("Esa cuenta publicitaria no es de esta tienda.", 400);
   if (!cuenta.activa) return no("Esa cuenta publicitaria no está activa en Meta. El Publicador solo trabaja en cuentas activas.");
@@ -175,7 +182,7 @@ export async function crearLote(
   });
   const nombres = nombresUnicos(archivos.map((a) => a.nombre));
 
-  const lote = randomUUID();
+  const lote = entrada.lote ?? randomUUID();
   const conjuntos: ConjuntoNuevo[] = (nuevo ? conjuntosDelLote(nuevo.nombre, archivos.length) : []).map((nombre) => ({
     lote,
     account_id: pedido.cuenta,
@@ -252,7 +259,22 @@ async function reabrirConjunto(storeId: number, conjuntoId: number | null): Prom
   if (c?.estado === "error") await guardarConjunto(c.id, { estado: c.adset_id ? "copiado" : "pendiente", error: null });
 }
 
-export type Reintento = { publicacion: Publicacion } | { ocupado: true };
+/**
+ * Los fallidos cuyo archivo volvió a pedirse DESPUÉS en esa campaña (en otro
+ * lote, en curso o ya creado): reintentarlos lo publicaría dos veces.
+ */
+async function yaRepuestos(storeId: number, fallidas: Publicacion[]): Promise<Map<number, string>> {
+  const salida = new Map<number, string>();
+  if (!fallidas.length) return salida;
+  const otros = await mismosArchivos(storeId, fallidas[0].campaign_id, Array.from(new Set(fallidas.map((p) => p.drive_file_id))));
+  for (const p of fallidas) {
+    const otro = otros.find((o) => o.drive_file_id === p.drive_file_id && o.id > p.id && o.lote !== p.lote);
+    if (otro) salida.set(p.id, otro.lote);
+  }
+  return salida;
+}
+
+export type Reintento = { publicacion: Publicacion } | { ocupado: true } | { repuesto: true };
 
 /**
  * Devuelve UN anuncio a la cola: uno con error, o uno que quedó a medias de
@@ -262,6 +284,10 @@ export async function reintentar(storeId: number, id: number, simple: boolean): 
   const tomada = await tomarPublicacion(storeId, id);
   if (!tomada) return { ocupado: true };
   if (tomada.estado === "error") {
+    if ((await yaRepuestos(storeId, [tomada])).size) {
+      await guardarPublicacion(storeId, id, {});
+      return { repuesto: true };
+    }
     await reabrirConjunto(storeId, tomada.conjunto_id);
     return { publicacion: await guardarPublicacion(storeId, id, devolverALaCola(tomada, simple)) };
   }
@@ -270,10 +296,12 @@ export async function reintentar(storeId: number, id: number, simple: boolean): 
 }
 
 /** Devuelve a la cola SOLO los anuncios con error del lote. null = ese lote no existe en la tienda. */
-export async function reintentarFallidos(storeId: number, lote: string): Promise<{ reencolados: number; ocupados: number } | null> {
+export async function reintentarFallidos(storeId: number, lote: string): Promise<{ reencolados: number; ocupados: number; repuestos: number } | null> {
   const filas = await leerLote(storeId, lote);
   if (!filas.length) return null;
-  const fallidas = filas.filter((p) => p.estado === "error" && !p.ad_id);
+  const conError = filas.filter((p) => p.estado === "error" && !p.ad_id);
+  const repuestos = await yaRepuestos(storeId, conError);
+  const fallidas = conError.filter((p) => !repuestos.has(p.id));
   for (const conjunto of Array.from(new Set(fallidas.map((p) => p.conjunto_id)))) await reabrirConjunto(storeId, conjunto);
   const hechos = await deAVarios(fallidas, 6, async (p) => {
     const tomada = await tomarPublicacion(storeId, p.id);
@@ -284,7 +312,7 @@ export async function reintentarFallidos(storeId: number, lote: string): Promise
     return vuelve;
   });
   const reencolados = hechos.filter(Boolean).length;
-  return { reencolados, ocupados: fallidas.length - reencolados };
+  return { reencolados, ocupados: fallidas.length - reencolados, repuestos: repuestos.size };
 }
 
 /* -------------------------------------------------------------- Cómo va un lote */
@@ -295,6 +323,8 @@ export interface EstadoDeLote {
   campana: { id: string; nombre: string };
   publicaciones: Publicacion[];
   conjuntos: ConjuntoPorCrear[];
+  /** Lo que una persona tiene que revisar en Ads Manager. */
+  avisos: string[];
   /** La cuenta está en pausa: por el límite de solicitudes o porque Meta pide autenticarla. */
   pausa: PausaDeCuenta | null;
   /** Lo mínimo que falta al ritmo de creaciones de Kairo (sin contar las subidas). */
@@ -304,6 +334,13 @@ export interface EstadoDeLote {
 /** Cuántas creaciones le faltan a esos anuncios y conjuntos. */
 const creacionesQueFaltan = (filas: Publicacion[], conjuntos: ConjuntoPorCrear[]) =>
   filas.filter(enMarcha).reduce((n, p) => n + (p.creative_id ? 1 : 2), 0) + conjuntos.filter((c) => c.estado === "pendiente" && filas.some((p) => p.conjunto_id === c.id && enMarcha(p))).length;
+
+/** El conjunto se creó en Meta pero sus anuncios se descartaron: queda ahí, vacío, y quizá con el presupuesto del original. */
+const avisoDeSuelto = (c: ConjuntoPorCrear, filas: Publicacion[]): string | null =>
+  c.adset_id && !filas.some((p) => p.conjunto_id === c.id && p.estado !== "cancelado")
+    ? `El conjunto «${c.estado === "listo" ? c.nombre : c.adset_origen_nombre || c.nombre}» (${c.adset_id}) ya se había creado en Meta: quedó en pausa y sin anuncios` +
+      `${c.estado !== "listo" && c.daily_budget != null ? ", todavía con el presupuesto del conjunto original" : ""}. Bórralo en Ads Manager si no lo vas a usar.`
+    : null;
 
 export async function estadoDeLotes(storeId: number, filas: Publicacion[]): Promise<EstadoDeLote[]> {
   const porLote = new Map<string, Publicacion[]>();
@@ -320,6 +357,7 @@ export async function estadoDeLotes(storeId: number, filas: Publicacion[]): Prom
       campana: { id: suyas[0].campaign_id, nombre: suyas[0].campaign_name },
       publicaciones: suyas,
       conjuntos: propios,
+      avisos: propios.flatMap((c) => [c.aviso, avisoDeSuelto(c, suyas)].filter((a): a is string => Boolean(a))),
       pausa: suyas.some(enMarcha) ? (pausas.find((x) => x.cuenta === suyas[0].account_id) ?? null) : null,
       minutosMinimos: minutosAlRitmo(creacionesQueFaltan(suyas, propios)),
     };
@@ -393,9 +431,17 @@ async function prepararConjunto(storeId: number, id: number, deps: PublicadorDep
     if (c.estado === "pendiente") {
       // Un intento anterior no supo si Meta lo creó: primero se busca.
       if (c.intentado_en && !c.adset_id) {
-        const excluir = (await conjuntosDeLotes(storeId, [c.lote])).flatMap((x) => (x.adset_id ? [x.adset_id] : []));
         c.adset_id = await buscarConjuntoCreado(
-          { cuenta: c.account_id, campana: c.campaign_id, origen: c.adset_origen, nombre: c.nombre, desde: c.intentado_en, excluir },
+          {
+            cuenta: c.account_id,
+            campana: c.campaign_id,
+            desde: c.intentado_en,
+            excluir: await conjuntosCreadosEn(c.campaign_id),
+            busca:
+              c.destino === "WHATSAPP"
+                ? { deWhatsapp: true, nombre: c.nombre, numero: c.whatsapp, presupuesto: c.daily_budget }
+                : { copiaDe: c.adset_origen, nombre: c.adset_origen_nombre },
+          },
           deps,
         );
         if (!c.adset_id) c.intentado_en = null;
@@ -537,7 +583,7 @@ export async function trabajarCuenta(
   if (!(await tomarCuenta(cuenta, quien, TURNO_SEG))) return corrida;
   corrida.cuentas += 1;
   const uso = new Map<string, CupoCuenta>();
-  const deps: PublicadorDeps = { ...base, store: store.code, uso, plantillas: new Map<string, PlantillaCreativo>(), reservar: reservarCreacion };
+  const deps: PublicadorDeps = { ...base, store: store.code, uso, plantillas: new Map<string, PlantillaCreativo>(), reservar: reservarCreacion, anunciosDeOtros: anunciosDeRenglones };
   /** Los que otro proceso tomó justo antes: no se insiste con ellos en esta corrida. */
   const saltar = new Set<number>();
   try {

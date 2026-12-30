@@ -129,7 +129,7 @@ function loteParaPantalla(l: EstadoDeLote) {
     lote: l.lote,
     cuenta: l.cuenta,
     pausa: l.pausa ? { motivo: l.pausa.motivo, espera: Math.max(1, Math.ceil((Date.parse(l.pausa.hasta) - Date.now()) / 1000)) } : null,
-    avisos: l.conjuntos.flatMap((c) => (c.aviso ? [c.aviso] : [])),
+    avisos: l.avisos,
     minutosMinimos: l.minutosMinimos,
   };
 }
@@ -289,13 +289,16 @@ export async function POST(req: NextRequest) {
       const validado = validarPedido(body);
       if ("error" in validado) return reply({ error: validado.error }, 400);
       const { pedido } = validado;
+      // El id lo pone la pantalla: si se pierde la respuesta, repetir el pedido no crea otro lote.
+      if (body.lote !== undefined && (typeof body.lote !== "string" || !UUID.test(body.lote))) return reply({ error: "Lote no válido." }, 400);
+      const idDelLote = body.lote as string | undefined;
       enJuego = pedido.cuenta;
       const clave = `lote:${storeId}:${autor}`;
       if (enCurso.has(clave)) return reply({ error: "Ya se está armando un lote. Espera a que termine." }, 409);
       enCurso.add(clave);
       try {
         // La pantalla marca «Ya publicado» en cada archivo: si igual lo eligieron, se repite.
-        const { lote, publicaciones } = await crearLote({ storeId, autor, pedido, repetir: true }, deps);
+        const { lote, publicaciones } = await crearLote({ storeId, autor, pedido, repetir: true, lote: idDelLote }, deps);
         return reply({ lote, publicaciones: publicaciones.map((p) => paraPantalla(p)), aviso: null });
       } finally {
         enCurso.delete(clave);
@@ -338,9 +341,13 @@ export async function POST(req: NextRequest) {
 
       // «paso»: una pestaña abierta antes del 30/12/2026. Ya no trabaja el
       // anuncio: si estaba suelto lo deja en la cola, y le dice que siga mirando.
-      if (body.accion === "paso" && (actual.en_cola || !enMarcha(actual)))
+      if (body.accion === "paso" && (actual.en_cola || !enMarcha(actual))) {
+        // Esa pestaña pide «con un solo texto» aquí, no al reintentar.
+        if (body.simple === true && !actual.simple && actual.estado === "pendiente") await guardarPublicacion(storeId, id, { simple: true }, false);
         return reply({ publicacion: paraPantalla(actual), ocupado: true, seguir: enMarcha(actual) });
+      }
       const r = await reintentar(storeId, id, body.simple === true);
+      if ("repuesto" in r) return reply({ error: "Ese archivo ya se volvió a pedir después en esta campaña: reintentarlo lo publicaría dos veces. Descarta este." }, 409);
       if ("ocupado" in r) return body.accion === "paso" ? reply({ publicacion: paraPantalla(actual), ocupado: true, seguir: true }) : reply({ error: SE_ESTA_TRABAJANDO }, 409);
       return reply({ publicacion: paraPantalla(r.publicacion), seguir: enMarcha(r.publicacion), ...(body.accion === "paso" ? { ocupado: true } : {}) });
     }

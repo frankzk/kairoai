@@ -100,6 +100,8 @@ export interface PublicadorDeps {
   reservar?: (cuenta: string, tipo: TipoCreacion) => Promise<number>;
   /** Plantillas ya leídas en esta corrida: un lote usa la misma para todos sus anuncios. */
   plantillas?: Map<string, PlantillaCreativo>;
+  /** Los anuncios de ese conjunto que ya son de otro renglón: nunca se toman por propios. */
+  anunciosDeOtros?: (conjunto: string) => Promise<string[]>;
 }
 
 interface Graph {
@@ -807,34 +809,55 @@ export async function configurarConjunto(
 
 /**
  * ¿Un intento anterior, del que no se supo el resultado, sí creó el conjunto?
- * Se busca en la campaña uno en pausa, nacido desde ese intento, que sea copia
- * de `origen` o tenga el nombre pedido, y que no sea de otro renglón.
+ * Se busca en la campaña uno en pausa, nacido en los minutos de ese intento y
+ * que no sea de otro lote (`excluir`), tal como sale de crearlo: una copia sin
+ * configurar conserva el nombre del original; uno de WhatsApp nace con el
+ * nombre, el número y el presupuesto pedidos. Ante la duda, ninguno: crear otro
+ * vacío y en pausa es menos grave que tocar un conjunto ajeno.
  */
 export async function buscarConjuntoCreado(
-  entrada: { cuenta: string; campana: string; origen: string; nombre: string; desde: string; excluir: string[] },
+  entrada: {
+    cuenta: string;
+    campana: string;
+    desde: string;
+    excluir: string[];
+    busca: { copiaDe: string; nombre: string } | { deWhatsapp: true; nombre: string; numero: string | null; presupuesto: number | null };
+  },
   deps: PublicadorDeps,
 ): Promise<string | null> {
   const graph = graphOf(deps, entrada.cuenta);
   const url = new URL(`${cuentaDe(graph, entrada.cuenta)}/adsets`);
-  url.searchParams.set("fields", "id,name,status,created_time,source_adset_id");
+  url.searchParams.set("fields", "id,name,status,created_time,source_adset_id,daily_budget,destination_type,promoted_object");
   url.searchParams.set("filtering", filtroIn("campaign.id", [entrada.campana]));
   url.searchParams.set("limit", "200");
   // El reloj de Meta y el de Kairo pueden diferir unos segundos.
-  const desde = Date.parse(entrada.desde) - 30_000;
+  const intento = Date.parse(entrada.desde);
+  const [desde, hasta] = [intento - 30_000, intento + 10 * 60_000];
+  const { busca } = entrada;
+  const esElPedido = (f: Json) => {
+    if (str(f.name) !== busca.nombre) return false;
+    if ("copiaDe" in busca) return str(f.source_adset_id) === busca.copiaDe;
+    return (
+      str(f.destination_type) === "WHATSAPP" &&
+      (!busca.numero || numeroWhatsapp(obj(f.promoted_object).whatsapp_phone_number) === busca.numero) &&
+      (busca.presupuesto == null || Number(f.daily_budget) === busca.presupuesto)
+    );
+  };
   const hallado = (await paginas(graph, "conjunto de un intento anterior", url)).find(
     (f) =>
       ID.test(str(f.id)) &&
       !entrada.excluir.includes(str(f.id)) &&
       str(f.status) === "PAUSED" &&
       Date.parse(str(f.created_time)) >= desde &&
-      (str(f.source_adset_id) === entrada.origen || str(f.name) === entrada.nombre),
+      Date.parse(str(f.created_time)) <= hasta &&
+      esElPedido(f),
   );
   return hallado ? str(hallado.id) : null;
 }
 
 /** Lo que se copia del conjunto original al crear uno de WhatsApp desde cero. */
 const CAMPOS_COPIA_WHATSAPP =
-  "optimization_goal,billing_event,destination_type,targeting,promoted_object,attribution_spec,bid_amount,bid_constraints,daily_min_spend_target,daily_spend_cap,is_dynamic_creative";
+  "optimization_goal,billing_event,destination_type,targeting,promoted_object,attribution_spec,bid_amount,bid_strategy,bid_constraints,daily_min_spend_target,daily_spend_cap,is_dynamic_creative";
 
 /** ¿Meta rechazó la ventana de atribución (y nada más)? */
 const rechazoDeAtribucion = (fallo: unknown) =>
@@ -892,7 +915,11 @@ export async function crearConjuntoWhatsapp(
   for (const campo of ["bid_amount", "daily_min_spend_target", "daily_spend_cap"] as const)
     if (Number(o[campo]) > 0) params[campo] = str(o[campo]);
   if (Object.keys(obj(o.bid_constraints)).length) params.bid_constraints = JSON.stringify(o.bid_constraints);
-  if (entrada.presupuesto != null) params.daily_budget = String(entrada.presupuesto);
+  if (entrada.presupuesto != null) {
+    params.daily_budget = String(entrada.presupuesto);
+    // En una CBO la estrategia de puja es de la campaña; en una ABO, de cada conjunto.
+    if (str(o.bid_strategy)) params.bid_strategy = str(o.bid_strategy);
+  }
   if (o.is_dynamic_creative === true) params.is_dynamic_creative = "true";
 
   const destino = `${cuentaDe(graph, entrada.cuenta)}/adsets`;
@@ -1186,15 +1213,18 @@ export async function avanzarPublicacion(
     // 4. El anuncio, EN PAUSA. Si un intento anterior no supo si Meta lo creó,
     //    primero se mira si ya está en el conjunto.
     //    Se reconoce por su creativo o, si Meta le cambió el id al creativo, por
-    //    su nombre (único en el lote) y por haber nacido después que el renglón.
+    //    su nombre (único en el lote) y por haber nacido después que el renglón,
+    //    siempre que no sea ya el anuncio de otro renglón.
     //    Si el creativo se creó recién en esta misma llamada, no puede haber ninguno.
     const nombreAnuncio = limpiarNombre(pub.ad_name);
     const nacido = Date.parse(pub.created_at);
-    const yaEsta = (pub.creative_id ? await anunciosPor(graph, pub.account_id, "adset.id", [conjunto]) : []).find(
-      (f) =>
-        str(obj(f.creative).id) === creativeId ||
-        (str(f.name) === nombreAnuncio && Number.isFinite(nacido) && Date.parse(str(f.created_time)) >= nacido),
-    );
+    const enElConjunto = pub.creative_id ? await anunciosPor(graph, pub.account_id, "adset.id", [conjunto]) : [];
+    let yaEsta = enElConjunto.find((f) => str(obj(f.creative).id) === creativeId);
+    if (!yaEsta) {
+      const parecidos = enElConjunto.filter((f) => str(f.name) === nombreAnuncio && Number.isFinite(nacido) && Date.parse(str(f.created_time)) >= nacido);
+      const ajenos = parecidos.length ? ((await deps.anunciosDeOtros?.(conjunto)) ?? []) : [];
+      yaEsta = parecidos.find((f) => !ajenos.includes(str(f.id)));
+    }
     const adId = yaEsta
       ? str(yaEsta.id)
       : await crear(

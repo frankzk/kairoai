@@ -52,6 +52,10 @@ vi.mock("../lib/marketing-publicador-db", async (original) => {
       return { publicaciones: creadas };
     },
     leerLote: async (_s: number, lote: string) => f().filter((p) => p.lote === lote).map((p) => ({ ...p })),
+    conjuntosCreadosEn: async (campana: string) => c().filter((x) => x.campaign_id === campana && x.adset_id).map((x) => x.adset_id as string),
+    anunciosDeRenglones: async (adset: string) => f().filter((p) => p.adset_id === adset && p.ad_id).map((p) => p.ad_id as string),
+    mismosArchivos: async (_s: number, campana: string, archivos: string[]) =>
+      f().filter((p) => p.campaign_id === campana && archivos.includes(p.drive_file_id) && [...MARCHA, "creado", "activo"].includes(p.estado)).map((p) => ({ id: p.id, lote: p.lote, drive_file_id: p.drive_file_id })),
     porTrabajar: async (storeId: number, cuenta: string, ahora: number) =>
       f().filter((p) => p.store_id === storeId && p.account_id === cuenta && p.en_cola && MARCHA.includes(p.estado) && !tomado(p) && (!p.siguiente_intento || Date.parse(p.siguiente_intento) <= ahora)).map((p) => ({ id: p.id, estado: p.estado })),
     proximoTurno: async (_s: number, cuenta: string) => {
@@ -158,7 +162,7 @@ const fetcher = (async (entrada: string | URL, init?: RequestInit) => {
     }
     if (/\/copies$/.test(ruta)) {
       const id = String(8_000_000 + ++siguienteId);
-      enMeta.conjuntos.push({ id, name: "Base - copia", campaign_id: params.campaign_id, status: "PAUSED", effective_status: "PAUSED", source_adset_id: ruta.split("/")[1], created_time: new Date(m.reloj.t).toISOString() });
+      enMeta.conjuntos.push({ id, name: ruta.includes("223") ? "Base ABO" : "Base", campaign_id: params.campaign_id, status: "PAUSED", effective_status: "PAUSED", source_adset_id: ruta.split("/")[1], created_time: new Date(m.reloj.t).toISOString() });
       return { copied_adset_id: id };
     }
     if (/^POST \/8\d{6}$/.test(ruta)) {
@@ -296,7 +300,7 @@ describe("crear en Meta, siempre en pausa", () => {
     expect(filas()[0].error).toMatch(/se creó en pausa.*no lo actives/);
     // Reintentar retoma ESE conjunto: no copia otro.
     trampa = null;
-    expect(await reintentarFallidos(1, filas()[0].lote)).toEqual({ reencolados: 2, ocupados: 0 });
+    expect(await reintentarFallidos(1, filas()[0].lote)).toEqual({ reencolados: 2, ocupados: 0, repuestos: 0 });
     await correr();
     expect(enMeta.conjuntos).toHaveLength(1);
     expect(enMeta.conjuntos[0].daily_budget).toBe("1500");
@@ -321,6 +325,85 @@ describe("crear en Meta, siempre en pausa", () => {
     expect(enMeta.anuncios).toHaveLength(1);
     expect(filas()[0]).toMatchObject({ estado: "creado", ad_id: enMeta.anuncios[0].id });
   });
+});
+
+describe("nunca toma por propio lo de otro lote", () => {
+  it("si la copia se perdió sin crearse, no adopta el conjunto que otro lote acaba de crear del mismo original", async () => {
+    await armar(pedido(1, NUEVO_ABO));
+    await correr();
+    const deA = enMeta.conjuntos[0].id;
+    await armar(pedido(1, { ...NUEVO_ABO, presupuesto: 9900 }, 50));
+    let cortes = 1;
+    trampa = (ruta) => (ruta.endsWith("/copies") && cortes-- > 0 ? "corte" : null);
+    await correr();
+    expect(enMeta.conjuntos).toHaveLength(2);
+    expect(enMeta.conjuntos.map((a) => a.daily_budget)).toEqual(["1500", "9900"]);
+    expect(filas()[0].adset_id).toBe(deA);
+    expect(filas()[1].adset_id).toBe(enMeta.conjuntos[1].id);
+  });
+
+  it("tampoco un conjunto ajeno a Kairo: ni con otro nombre ni nacido mucho después", async () => {
+    await armar(pedido(1, NUEVO_CBO));
+    let cortes = 1;
+    trampa = (ruta) => {
+      if (!ruta.endsWith("/copies") || cortes-- <= 0) return null;
+      const ajeno = { campaign_id: "111", status: "PAUSED", source_adset_id: "222" };
+      enMeta.conjuntos.push({ ...ajeno, id: "9000001", name: "Base - Copy", created_time: new Date(m.reloj.t).toISOString() });
+      enMeta.conjuntos.push({ ...ajeno, id: "9000002", name: "Base", created_time: new Date(m.reloj.t + 3_600_000).toISOString() });
+      return "corte";
+    };
+    await correr();
+    expect(filas()[0].adset_id).toMatch(/^8/);
+    expect(filas()[0].estado).toBe("creado");
+  });
+
+  it("dos lotes con el mismo nombre de anuncio en un conjunto: cada renglón queda con el suyo", async () => {
+    const conNombre = (i: number) => ({ ...pedido(1, undefined, i), archivos: [{ id: archivo(i), nombre: "Video 1" }] });
+    await armar(conNombre(0));
+    await armar(conNombre(1));
+    // El segundo crea su creativo y se corta antes del anuncio: al volver, en el conjunto ya está el del primero.
+    let anuncios = 0;
+    trampa = (ruta) => (/^POST \/act_\d+\/ads$/.test(ruta) && ++anuncios === 2 ? "corte" : null);
+    await correr();
+    expect(enMeta.anuncios).toHaveLength(2);
+    expect(new Set(filas().map((p) => p.ad_id)).size).toBe(2);
+  });
+});
+
+describe("pedidos repetidos", () => {
+  it("el mismo pedido con el mismo id devuelve el lote guardado, aunque ya haya terminado", async () => {
+    const lote = "0f0f0f0f-0000-4000-8000-0000000000aa";
+    const pedir = () => crearLote({ storeId: 1, autor: "1:Persona A", pedido: pedido(2) as unknown as Parameters<typeof crearLote>[0]["pedido"], repetir: true, lote }, deps());
+    await pedir();
+    await correr();
+    const otra = await pedir();
+    expect(otra).toMatchObject({ lote, publicaciones: [{ id: 1, estado: "creado" }, { id: 2, estado: "creado" }] });
+    expect(filas()).toHaveLength(2);
+  });
+
+  it("no reintenta un fallido cuyo archivo ya se volvió a pedir en otro lote", async () => {
+    const { lote } = await armar(pedido(2));
+    trampa = (ruta) => (ruta.endsWith("/adcreatives") ? { json: { error: { code: 100, message: "no" } } } : null);
+    await correr();
+    trampa = null;
+    await armar(pedido(1));
+    await correr();
+    expect(await reintentar(1, 1, false)).toEqual({ repuesto: true });
+    expect(filas()[0].tomado_hasta).toBeNull();
+    expect(await reintentarFallidos(1, lote)).toEqual({ reencolados: 1, ocupados: 0, repuestos: 1 });
+    await correr();
+    expect(enMeta.anuncios).toHaveLength(2);
+  });
+});
+
+it("si se descarta el lote con el conjunto ya creado, avisa que quedó en Meta con el presupuesto del original", async () => {
+  await armar(pedido(2, NUEVO_ABO));
+  trampa = (ruta) => (/^POST \/8\d+$/.test(ruta) ? { status: 500, json: { error: { code: 2, is_transient: true } } } : null);
+  await corrida();
+  expect((await estadoDeLotes(1, filas()))[0].avisos).toEqual([]);
+  filas().forEach((p) => (p.estado = "cancelado"));
+  const [{ avisos }] = await estadoDeLotes(1, filas());
+  expect(avisos).toEqual([expect.stringMatching(/«Base ABO» \(8\d+\).*sin anuncios, todavía con el presupuesto del conjunto original/)]);
 });
 
 describe("ritmo por cuenta", () => {
@@ -400,11 +483,11 @@ describe("fallos y reintentos", () => {
 
     // Reintentar solo toca el fallido.
     trampa = null;
-    expect(await reintentarFallidos(1, filas()[0].lote)).toEqual({ reencolados: 1, ocupados: 0 });
+    expect(await reintentarFallidos(1, filas()[0].lote)).toEqual({ reencolados: 1, ocupados: 0, repuestos: 0 });
     await correr();
     expect(filas().every((p) => p.estado === "creado")).toBe(true);
     expect(enMeta.anuncios).toHaveLength(2);
-    expect(await reintentarFallidos(1, filas()[0].lote)).toEqual({ reencolados: 0, ocupados: 0 });
+    expect(await reintentarFallidos(1, filas()[0].lote)).toEqual({ reencolados: 0, ocupados: 0, repuestos: 0 });
     expect(await reintentarFallidos(1, "0f0f0f0f-0000-4000-8000-000000000001")).toBeNull();
   });
 

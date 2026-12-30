@@ -26,6 +26,7 @@ import {
   permisoDeEscritura,
   tokensIncompletos,
   conjuntosDestino,
+  buscarConjuntoCreado,
   configurarConjunto,
   copiarConjunto,
   crearConjuntoWhatsapp,
@@ -656,6 +657,19 @@ describe("conjunto nuevo, destino y activación", () => {
     expect(g.llamadas).toHaveLength(0);
   });
 
+  it("de WhatsApp, tras un corte: solo reconoce el que tiene su nombre, su número y su presupuesto", async () => {
+    const uno = { status: "PAUSED", name: "WSP", destination_type: "WHATSAPP", created_time: "2026-12-30T10:00:20+0000" };
+    const g = graph([[/^GET \/act_\d+\/adsets$/, () => ({ json: { data: [
+      { ...uno, id: "1", daily_budget: "900", promoted_object: { whatsapp_phone_number: "50433773645" } },
+      { ...uno, id: "2", daily_budget: "1500", promoted_object: { whatsapp_phone_number: "51918201844" } },
+      { ...uno, id: "3", daily_budget: "1500", promoted_object: { whatsapp_phone_number: "+504 3377-3645" } },
+    ] } })]]);
+    const buscar = (excluir: string[]) =>
+      buscarConjuntoCreado({ cuenta: CUENTA, campana: "111", desde: "2026-12-30T10:00:00Z", excluir, busca: { deWhatsapp: true, nombre: "WSP", numero: "50433773645", presupuesto: 1500 } }, depsDe(g));
+    expect(await buscar([])).toBe("3");
+    expect(await buscar(["3"])).toBeNull();
+  });
+
   describe("conjunto nuevo de WhatsApp", () => {
     const ORIGEN = {
       id: "222",
@@ -707,6 +721,19 @@ describe("conjunto nuevo, destino y activación", () => {
       expect(p).not.toHaveProperty("daily_min_spend_target");
       expect(p).not.toHaveProperty("daily_budget");
       expect(g.llamadas.every((l) => !l.url.includes(TOKEN))).toBe(true);
+    });
+
+    it("en una ABO lleva su presupuesto y la estrategia de puja del original; en una CBO, ninguno de los dos", async () => {
+      const g = graph([
+        [/^GET \/222$/, () => ({ json: { ...ORIGEN, bid_strategy: "COST_CAP", bid_amount: 700 } })],
+        [/^POST \/act_\d+\/adsets$/, () => ({ json: { id: "2220003" } })],
+        [/^GET \/2220003$/, () => ({ json: { id: "2220003" } })],
+      ]);
+      const entrada = { cuenta: CUENTA, origen: "222", campana: "111", nombre: "x", numero: null };
+      await crearConjuntoWhatsapp({ ...entrada, presupuesto: 1500 }, deps(g.fetcher));
+      expect(g.llamadas[1].params).toMatchObject({ daily_budget: "1500", bid_strategy: "COST_CAP", bid_amount: "700", status: "PAUSED" });
+      await crearConjuntoWhatsapp(entrada, deps(g.fetcher));
+      expect(g.llamadas[4].params).not.toHaveProperty("bid_strategy");
     });
 
     it("con el mismo número del original, deja el promoted_object como estaba", async () => {

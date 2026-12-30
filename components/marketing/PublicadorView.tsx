@@ -952,12 +952,14 @@ export function PublicadorView() {
                 ? "Cada anuncio necesita un nombre."
                 : "";
 
+  /** El último lote que falló, con su id: repetir el mismo pedido no puede crear otro. */
+  const loteFallido = useRef<{ huella: string; lote: string } | null>(null);
   const crearLote = async () => {
     setConfirmar(null);
     setEnviando(true);
     setEnvioError("");
     setArmando({ desde: Date.now(), total: seleccion.length, conjunto: modo === "conjunto_nuevo" ? nombreConjunto.trim() : null });
-    const pedido = {
+    const datos = {
       accion: "lote",
       cuenta,
       destino:
@@ -975,6 +977,9 @@ export function PublicadorView() {
       archivos: seleccion.map((c) => ({ id: c.id, nombre: nombreDe(c).trim() })),
       textos: textosCambiados,
     };
+    const huella = JSON.stringify(datos);
+    if (loteFallido.current?.huella !== huella) loteFallido.current = { huella, lote: crypto.randomUUID() };
+    const pedido = { ...datos, lote: loteFallido.current.lote };
     // Si Meta frena, el lote espera la pausa y se arma solo: con el límite, Meta todavía no creó nada.
     let r = await api<{ lote: string; publicaciones: Publicacion[] }>("", pedido);
     for (let pausas = 0; !r.ok && r.espera && pausas < PAUSAS_MAX; pausas++) {
@@ -986,12 +991,15 @@ export function PublicadorView() {
     setArmando(null);
     if (!r.ok) {
       setEnvioError(r.error);
+      // Pudo guardarse y perderse solo la respuesta: si está en la cola, aparece.
+      verLote(pedido.lote);
       return;
     }
+    loteFallido.current = null;
     const nuevos = r.datos.publicaciones;
     cambios.current += 1;
-    seguidos.current = [r.datos.lote, ...seguidos.current].slice(0, 8);
-    setLote((actual) => [...actual, ...nuevos]);
+    seguidos.current = [r.datos.lote, ...seguidos.current.filter((x) => x !== r.datos.lote)].slice(0, 8);
+    setLote((actual) => [...actual.filter((p) => p.lote !== r.datos.lote), ...nuevos]);
     setElegidos([]);
     impulsar(cuenta);
   };
@@ -1072,6 +1080,7 @@ export function PublicadorView() {
   };
   const detenerLote = async (id: string) => {
     setConfirmar(null);
+    loteFallido.current = null;
     setEnvioError("");
     const r = await api<{ publicaciones: Publicacion[] }>("", { accion: "cancelar_lote", lote: id });
     if (!r.ok) return setEnvioError(r.error);
@@ -1094,9 +1103,10 @@ export function PublicadorView() {
     for (const p of lote) porLote.set(p.lote, [...(porLote.get(p.lote) ?? []), p]);
     return Array.from(porLote.entries())
       .map(([id, filas]) => ({ id, filas: filas.filter((p) => p.estado !== "cancelado"), primero: filas[0] }))
-      .filter((g) => g.filas.length)
+      // Uno descartado entero se sigue mostrando si dejó algo que revisar en Meta.
+      .filter((g) => g.filas.length || infoLotes.some((l) => l.lote === g.id && l.avisos.length))
       .sort((a, b) => b.primero.creado.localeCompare(a.primero.creado));
-  }, [lote]);
+  }, [lote, infoLotes]);
   const [desplegados, setDesplegados] = useState<string[]>([]);
   const pausaDe = (id: string) => {
     const pausa = infoLotes.find((l) => l.lote === id)?.pausa;
@@ -1692,10 +1702,10 @@ export function PublicadorView() {
                 Lote del {fecha.format(new Date(g.primero.creado))} · {g.primero.creadoPor}
               </h3>
               <span className={s.loteCuenta} aria-live="polite">
-                {r.listos} de {r.total} {r.total === 1 ? "creado" : "creados"}
+                {r.total ? `${r.listos} de ${r.total} ${r.total === 1 ? "creado" : "creados"}` : "Descartado"}
               </span>
             </div>
-            <BarraLote r={r} />
+            {r.total > 0 && <BarraLote r={r} />}
             <ul className={s.leyenda} aria-hidden="true">
               {(
                 [
@@ -1744,7 +1754,7 @@ export function PublicadorView() {
                 {largo ? `Ver los ${g.filas.length} anuncios` : "Ver solo lo que pide atención"}
               </button>
             )}
-            <div className={s.cierre}>
+            {r.total > 0 && <div className={s.cierre}>
               {porActivar.length > 0 && (
                 <button type="button" className={s.botonFuerte} disabled={enviando} onClick={() => abrirActivar(porActivar)}>
                   {activandoAqui ? (enPausa ? "Esperando a Meta…" : "Activando…") : porActivar.length === 1 ? "Activar el creado" : `Activar los ${porActivar.length} creados`}
@@ -1760,7 +1770,7 @@ export function PublicadorView() {
                   ? `Kairo sigue aunque cierres esta pestaña.${info && info.minutosMinimos > 0 ? ` Faltan al menos ${info.minutosMinimos} min: crea los anuncios de a pocos para que Meta no frene la cuenta.` : ""}`
                   : "Meta revisa cada anuncio aunque esté en pausa."}
               </span>
-            </div>
+            </div>}
           </section>
         );
       })}

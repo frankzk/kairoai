@@ -207,6 +207,12 @@ begin
   end if;
   perform pg_advisory_xact_lock(hashtextextended('publicador:' || v_store || ':' || v_campana, 0));
 
+  -- El mismo lote otra vez (se perdió la respuesta): es el que ya está guardado.
+  select jsonb_agg(p.id order by p.id) into v_ids
+    from public.marketing_publicaciones p
+   where p.store_id = v_store and p.lote = (p_filas->0->>'lote')::uuid;
+  if v_ids is not null then return jsonb_build_object('ids', v_ids); end if;
+
   select jsonb_agg(distinct p.drive_file_name) into v_nombres
     from public.marketing_publicaciones p
     join jsonb_array_elements(p_filas) f on f->>'drive_file_id' = p.drive_file_id

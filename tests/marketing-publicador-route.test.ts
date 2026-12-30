@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     guardarLote: vi.fn(),
     pendientesEnConjunto: vi.fn(),
     lotesDeArchivos: vi.fn(),
+    mismosArchivos: vi.fn(),
     leerConjunto: vi.fn(),
     conjuntosDeLotes: vi.fn(),
     pausasDeCuentas: vi.fn(),
@@ -112,6 +113,7 @@ beforeEach(() => {
   mocks.db.tablaLista.mockResolvedValue(true);
   mocks.db.pendientesEnConjunto.mockResolvedValue(0);
   mocks.db.lotesDeArchivos.mockResolvedValue([]);
+  mocks.db.mismosArchivos.mockResolvedValue([]);
   mocks.db.conjuntosDeLotes.mockResolvedValue([]);
   mocks.db.pausasDeCuentas.mockResolvedValue([]);
   mocks.db.porTrabajar.mockResolvedValue([]);
@@ -358,6 +360,21 @@ describe("avanzar, reintentar y activar", () => {
     expect(mocks.db.guardarPublicacion).toHaveBeenLastCalledWith(1, 7, { en_cola: true, simple: true, error: null });
     expect(mocks.meta.avanzarPublicacion).not.toHaveBeenCalled();
     expect(json).toMatchObject({ ocupado: true });
+  });
+
+  it("esa pestaña también puede pedir «con un solo texto» para uno que ya espera en la cola", async () => {
+    mocks.db.leerPublicaciones.mockResolvedValue([fila({ estado: "pendiente" })]);
+    await POST(post({ accion: "paso", id: 7, simple: true }));
+    expect(mocks.db.guardarPublicacion).toHaveBeenLastCalledWith(1, 7, { simple: true }, false);
+  });
+
+  it("repetir el pedido con el mismo id de lote devuelve el que ya está, sin mirar Meta", async () => {
+    const id = "0f0f0f0f-0000-4000-8000-000000000001";
+    mocks.db.leerLote.mockResolvedValue([fila({ estado: "creado", ad_id: "7" })]);
+    const json = await (await POST(post(lote({ lote: id })))).json();
+    expect(json).toMatchObject({ lote: id, publicaciones: [{ estado: "creado" }] });
+    expect(mocks.db.guardarLote).not.toHaveBeenCalled();
+    expect((await POST(post(lote({ lote: "x" })))).status).toBe(400);
   });
 
   it("el progreso sale de la base, con la pausa de la cuenta y sin consultar a Meta", async () => {

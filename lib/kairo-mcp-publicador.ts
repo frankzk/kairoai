@@ -280,13 +280,13 @@ function resumenDe(l: EstadoDeLote, detalle: string) {
     total: l.publicaciones.length,
     totales,
     alerta: alertaDe(l),
+    ...(l.avisos.length ? { avisos: l.avisos } : {}),
     ...(pendientes ? { minutos_minimos_que_faltan: l.minutosMinimos } : {}),
     conjuntos_nuevos: l.conjuntos.map((c) => ({
       nombre: c.nombre,
       estado: c.estado === "listo" ? "creado_en_pausa" : c.estado === "error" ? "fallido" : "pendiente",
       adset_id: c.adset_id,
       ...(c.error ? { error: c.error } : {}),
-      ...(c.aviso ? { aviso: c.aviso } : {}),
     })),
     ...(detalle === "resumen" ? {} : { anuncios: visibles.map(anuncioDe) }),
   };
@@ -322,6 +322,7 @@ async function reintentar(args: Args, ctx: McpPublicadorContext) {
     lote_id: lote,
     reencolados: r.reencolados,
     ...(r.ocupados ? { sin_tocar: r.ocupados } : {}),
+    ...(r.repuestos ? { omitidos_por_repetidos: r.repuestos, motivo_omitidos: "Ese archivo ya se volvió a pedir después en la misma campaña, en otro lote." } : {}),
     nota: r.reencolados ? "Los ya creados no se tocaron. Kairo retoma en menos de un minuto." : "No había anuncios fallidos para reintentar.",
   };
 }

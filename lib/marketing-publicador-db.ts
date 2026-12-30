@@ -107,6 +107,36 @@ export async function lotesDeArchivos(storeId: number, campana: string, archivos
   return Array.from(new Set(((data ?? []) as unknown as Array<{ lote: string }>).map((r) => r.lote)));
 }
 
+/** Los conjuntos de Meta que Kairo ya creó en esa campaña, de cualquier lote. */
+export async function conjuntosCreadosEn(campana: string): Promise<string[]> {
+  const { data, error } = await getDB().from(CONJUNTOS).select("adset_id").eq("campaign_id", campana).not("adset_id", "is", null).order("id", { ascending: false }).limit(1000);
+  if (error) fallo(error, "conjuntos creados");
+  return ((data ?? []) as unknown as Array<{ adset_id: string }>).map((r) => r.adset_id);
+}
+
+/** Los anuncios de Meta que ya son de algún renglón en ese conjunto. */
+export async function anunciosDeRenglones(adsetId: string): Promise<string[]> {
+  const { data, error } = await getDB().from(TABLA).select("ad_id").eq("adset_id", adsetId).not("ad_id", "is", null).limit(1000);
+  if (error) fallo(error, "anuncios de renglones");
+  return ((data ?? []) as unknown as Array<{ ad_id: string }>).map((r) => r.ad_id);
+}
+
+/** Lo que otros lotes tienen en curso o ya creado con esos archivos en esa campaña. */
+export async function mismosArchivos(storeId: number, campana: string, archivos: string[]): Promise<Array<Pick<Publicacion, "id" | "lote" | "drive_file_id">>> {
+  if (!archivos.length) return [];
+  const { data, error } = await getDB()
+    .from(TABLA)
+    .select("id,lote,drive_file_id")
+    .eq("store_id", storeId)
+    .eq("campaign_id", campana)
+    .in("drive_file_id", archivos)
+    .in("estado", [...EN_MARCHA, "creado", "activo"])
+    .order("id", { ascending: false })
+    .limit(1000);
+  if (error) fallo(error, "mismos archivos");
+  return (data ?? []) as unknown as Array<Pick<Publicacion, "id" | "lote" | "drive_file_id">>;
+}
+
 /** Cuántos anuncios de la cola van a ese conjunto y todavía no existen en Meta. */
 export async function pendientesEnConjunto(storeId: number, adsetId: string): Promise<number> {
   const { count, error } = await getDB()
