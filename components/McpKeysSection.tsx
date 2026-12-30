@@ -7,7 +7,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 
-// Claves para asistentes (conector MCP de solo lectura, lib/kairo-mcp.ts).
+// Claves para asistentes (conector MCP, lib/kairo-mcp.ts). Todas leen Marketing;
+// crear anuncios en pausa es un permiso aparte, por tienda, apagado de entrada.
 // Vive en Usuarios y accesos: una clave es el acceso de un asistente, como un
 // usuario es el de una persona. Cada clave se muestra UNA vez, al crearla, y se
 // apaga desde aquí cuando haga falta.
@@ -17,6 +18,8 @@ interface Clave {
   nombre: string;
   key_prefix: string;
   tiendas: string[];
+  /** Tiendas donde además puede crear anuncios en pausa. */
+  tiendas_publicar?: string[];
   created_by: string;
   created_at: string;
   last_used_at: string | null;
@@ -53,12 +56,15 @@ async function copiarTexto(texto: string): Promise<boolean> {
 export default function McpKeysSection() {
   const [claves, setClaves] = useState<Clave[] | null>(null);
   const [tiendas, setTiendas] = useState<Tienda[]>([]);
+  /** Tiendas donde quien mira puede dar el permiso de publicar (porque también lo tiene). */
+  const [puedeDar, setPuedeDar] = useState<string[]>([]);
   const [pendiente, setPendiente] = useState(false);
   const [error, setError] = useState("");
   // Formulario de clave nueva (en la misma tarjeta, sin ventana).
   const [creando, setCreando] = useState(false);
   const [nombre, setNombre] = useState("");
   const [elegidas, setElegidas] = useState<string[]>([]);
+  const [publica, setPublica] = useState<string[]>([]);
   const [guardando, setGuardando] = useState(false);
   const [errorForm, setErrorForm] = useState("");
   // Clave recién creada: se muestra UNA vez para copiarla.
@@ -82,10 +88,12 @@ export default function McpKeysSection() {
         available?: boolean;
         keys?: Clave[];
         tiendas?: Tienda[];
+        publicar?: string[];
       };
       if (!res.ok) throw new Error(j.error ?? "No se pudieron leer las claves.");
       setClaves(j.keys ?? []);
       setTiendas(j.tiendas ?? []);
+      setPuedeDar(j.publicar ?? []);
       setPendiente(j.available === false);
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudieron leer las claves.");
@@ -100,9 +108,13 @@ export default function McpKeysSection() {
   function abrirFormulario() {
     setNombre("");
     setElegidas(tiendas.map((t) => t.code));
+    setPublica([]);
     setErrorForm("");
     setCreando(true);
   }
+
+  /** Solo se publica en tiendas que la clave también lee. */
+  const publicables = tiendas.filter((t) => puedeDar.includes(t.code) && elegidas.includes(t.code));
 
   async function crear(e: FormEvent) {
     e.preventDefault();
@@ -112,7 +124,7 @@ export default function McpKeysSection() {
       const res = await fetch("/api/mcp-keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ nombre, tiendas: elegidas }),
+        body: JSON.stringify({ nombre, tiendas: elegidas, publicar: publicables.map((t) => t.code).filter((c) => publica.includes(c)) }),
       });
       const j = (await res.json().catch(() => ({}))) as { error?: string; key?: Clave; clave?: string };
       if (!res.ok || !j.key || !j.clave) throw new Error(j.error ?? "No se pudo crear la clave.");
@@ -136,7 +148,7 @@ export default function McpKeysSection() {
       if (!res.ok || !j.key) throw new Error(j.error ?? "No se pudo apagar la clave.");
       setClaves((prev) => {
         const resto = (prev ?? []).filter((k) => k.id !== clave.id);
-        return [...resto.filter((k) => !k.revoked_at), j.key!, ...resto.filter((k) => k.revoked_at)];
+        return [...resto.filter((k) => !k.revoked_at), { ...clave, ...j.key!, tiendas_publicar: clave.tiendas_publicar }, ...resto.filter((k) => k.revoked_at)];
       });
       setPorApagar(null);
     } catch (err) {
@@ -158,7 +170,8 @@ export default function McpKeysSection() {
           </h2>
           <p className="text-sm text-muted-foreground">
             Con una clave, un asistente externo (tu bot, por ejemplo) lee los datos de Marketing de las tiendas que
-            elijas. Solo lee: no puede cambiar nada ni ve datos de clientes.
+            elijas. Nunca ve datos de clientes. Si se lo permites, también crea anuncios en pausa; activarlos lo hace
+            siempre una persona.
           </p>
           <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             Dirección del conector:
@@ -264,6 +277,29 @@ export default function McpKeysSection() {
                     ))}
                   </div>
                 </fieldset>
+                {puedeDar.length > 0 && (
+                  <fieldset className="min-w-0 text-sm">
+                    <legend className="mb-1 text-muted-foreground">Puede crear anuncios en pausa en (opcional)</legend>
+                    <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-1">
+                      {publicables.map((t) => (
+                        <label key={t.code} className="flex cursor-pointer items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            className={`h-3.5 w-3.5 accent-primary ${FOCO}`}
+                            checked={publica.includes(t.code)}
+                            onChange={(e) =>
+                              setPublica((prev) => (e.target.checked ? [...prev, t.code] : prev.filter((c) => c !== t.code)))
+                            }
+                          />
+                          {t.label}
+                        </label>
+                      ))}
+                      {publicables.length === 0 && (
+                        <span className="text-xs text-muted-foreground">Elige primero una tienda que pueda leer.</span>
+                      )}
+                    </div>
+                  </fieldset>
+                )}
                 <div className="ml-auto flex gap-2">
                   <Button type="button" variant="ghost" size="sm" onClick={() => setCreando(false)}>
                     Cancelar
@@ -299,11 +335,12 @@ export default function McpKeysSection() {
             )
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] text-sm">
+              <table className="w-full min-w-[880px] text-sm">
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-muted-foreground">
                     <th className="whitespace-nowrap px-4 py-2 font-medium">Clave</th>
                     <th className="whitespace-nowrap px-4 py-2 font-medium">Tiendas</th>
+                    <th className="whitespace-nowrap px-4 py-2 font-medium">Permiso</th>
                     <th className="whitespace-nowrap px-4 py-2 font-medium">Estado</th>
                     <th className="whitespace-nowrap px-4 py-2 font-medium">Último uso</th>
                     <th className="whitespace-nowrap px-4 py-2 font-medium">Creada</th>
@@ -321,6 +358,18 @@ export default function McpKeysSection() {
                         </td>
                         <td className="min-w-[11rem] max-w-[16rem] px-4 py-3 text-xs">
                           {k.tiendas.map((c) => etiqueta.get(c) ?? c).join(", ")}
+                        </td>
+                        <td className="min-w-[9rem] max-w-[14rem] px-4 py-3 text-xs">
+                          {k.tiendas_publicar?.length ? (
+                            <>
+                              Lee y crea anuncios en pausa
+                              <div className="text-muted-foreground">
+                                {k.tiendas_publicar.map((c) => etiqueta.get(c) ?? c).join(", ")}
+                              </div>
+                            </>
+                          ) : (
+                            <span className="text-muted-foreground">Solo lectura</span>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-xs">
                           {apagada ? (
@@ -351,7 +400,7 @@ export default function McpKeysSection() {
                                   size="sm"
                                   onClick={() => void apagar(k)}
                                   disabled={apagando}
-                                  aria-label={`Sí, apagar la clave ${k.nombre}: el asistente deja de leer`}
+                                  aria-label={`Sí, apagar la clave ${k.nombre}: el asistente deja de funcionar`}
                                 >
                                   {apagando ? "Apagando..." : "Sí, apagar"}
                                 </Button>

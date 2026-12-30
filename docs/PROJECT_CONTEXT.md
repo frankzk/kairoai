@@ -1700,7 +1700,7 @@ y que el original siga siendo reemplazable; archiva el intento con `abandoned_at
 y muestra un formulario nuevo sin crear otro pedido todavía. Índices únicos
 parciales conservan un solo intento activo por original y mantienen el historial.
 
-## Conector MCP de solo lectura: Marketing (2026-12-04)
+## Conector MCP: Marketing (2026-12-04; publicar en pausa desde 2026-12-30)
 
 Para que un asistente externo (el Grok Bot del dueño) lea los datos de Marketing
 sin entrar a la pantalla. Es un servidor MCP por HTTP: `POST /api/mcp` con
@@ -1739,9 +1739,21 @@ JSON-RPC 2.0 y respuesta JSON, sin sesiones ni streaming (`GET` responde 405).
   sale de la configuración (`NEXT_PUBLIC_APP_URL` o `VERCEL_PROJECT_PRODUCTION_URL`
   en producción, `VERCEL_URL` en una vista previa), nunca de la petición.
   Lo leído se guarda 2 minutos por instancia.
-- **Reglas:** el conector no escribe en Kairo, Meta ni iComfly. Una herramienta
-  nueva debe ser de lectura y devolver solo agregados; si necesita otra ruta, se
-  agrega a `MCP_READ_ROUTES` (solo `GET`) con su prueba en `tests/kairo-mcp.test.ts`.
+- **Reglas:** una clave es de solo lectura salvo que se le dé el permiso de
+  publicar. Una herramienta de lectura nueva devuelve solo agregados; si necesita
+  otra ruta, se agrega a `MCP_READ_ROUTES` (solo `GET`) con su prueba en
+  `tests/kairo-mcp.test.ts`.
+- **Publicar en pausa (30/12/2026):** `kairo_mcp_keys.tiendas_publicar` dice en qué
+  tiendas la clave crea anuncios (vacío = solo lectura, como todas las anteriores y
+  como `KAIRO_MCP_TOKEN`, que nunca publica). Lo da, al crear la clave, quien tiene
+  `usuarios`, `marketing` y `marketing_publicar` y no es solo lectura; siempre dentro
+  de las tiendas que la clave lee. Suma cuatro herramientas
+  (`lib/kairo-mcp-publicador.ts`): `marketing_pub_listar_recursos`,
+  `marketing_pub_crear_lote` (hasta 200 archivos), `marketing_pub_estado_lote` y
+  `marketing_pub_reintentar_fallidos`. Pasan por la misma cola que la pantalla.
+  **Activar no existe en el conector**, a propósito: todo queda en `PAUSED` y lo
+  enciende una persona. `tests/kairo-mcp-publicador.test.ts` falla si alguien
+  importa `activarPublicacion` ahí.
 
 ## Gestión: guías detrás de cada cifra de «Efectividad por paquetería» (2026-12-05)
 
@@ -2107,20 +2119,21 @@ Pestaña nueva **Publicar** en Marketing. Toma los videos e imágenes de una car
 Para replicarlo en otro sistema: `docs/marketing-publicador-meta.md` explica las llamadas a la Marketing API de Meta paso a paso, sin depender del stack, con los errores que ya nos pasaron (al 23/12/2026).
 
 **Qué hace esta primera entrega**
-- Destino: anuncios en un **conjunto existente**, o un **conjunto nuevo dentro de una CBO existente** (por defecto). El conjunto nuevo es una copia en pausa de uno que la persona elige (`POST /<conjunto>/copies`): hereda segmentación, exclusiones, píxel o WhatsApp y puja, y usa el presupuesto de la campaña.
+- Destino: anuncios en un **conjunto existente**, o un **conjunto nuevo dentro de una campaña existente** (por defecto). El conjunto nuevo es una copia en pausa de uno que la persona elige (`POST /<conjunto>/copies`): hereda segmentación, exclusiones, píxel o WhatsApp y puja. En una **CBO** usa el presupuesto de la campaña y no puede llevar uno propio; en una **ABO** (desde el 30/12/2026) lleva su `daily_budget`, obligatorio y no menor que el mínimo de la cuenta.
 - **Campaña nueva: todavía no.** La opción aparece deshabilitada.
 - Textos, botón, enlace, UTM, página, Instagram y dominio de conversión se **copian de un anuncio plantilla** del conjunto elegido; los textos y el enlace del sitio se pueden editar antes de publicar. Nunca se copia el video ni la imagen de la plantilla.
 
 **Reglas que el código hace cumplir**
-- Todo nace en `PAUSED` (anuncio y conjunto nuevo). Nada es automático: no hay cron, no hay carpeta vigilada, no hay reintentos solos.
-- Tope de **20 anuncios por lote** y de los **50 por conjunto** de Meta. La pantalla trabaja de a dos anuncios a la vez.
+- Todo nace en `PAUSED` (anuncio y conjunto nuevo). No hay carpeta vigilada: cada lote lo pide una persona, o un asistente con una clave que tiene el permiso. Activar siempre es de una persona.
+- Tope de **20 anuncios por lote** en la pantalla y **200** desde el conector; **50 por conjunto** (Meta): un lote más grande se reparte en varios conjuntos nuevos.
+- El trabajo lo hace el **servidor**, no la pestaña (30/12/2026, ver «La cola»).
 - Solo cuentas publicitarias **activas** de la tienda. Solo la Marketing API oficial, con el token de la tienda.
 - Permiso propio **`marketing_publicar`** («Marketing: publicar anuncios»), además de Marketing, la tienda y no ser solo lectura. Sin él no se ve ni la carpeta.
 - **Sin filtros de contenido**, por decisión del dueño (15/12/2026): Kairo no revisa textos ni videos contra las políticas. La revisión es la de Meta; la pantalla muestra su resultado y el motivo de un rechazo.
 
 **Cómo viaja el video** (`lib/marketing-publicador-server.ts`)
 1. Kairo lee el archivo de Drive **por tramos** (`Range`) y lo pasa a Meta con la subida por partes de `POST /act_X/advideos` (`upload_phase` start → transfer → finish). Nunca está entero en memoria.
-2. Una llamada trabaja hasta 90 s (más el tramo en curso) y devuelve el control; la pantalla vuelve a llamar y la subida **retoma** donde quedó (la sesión y el byte van en `marketing_publicaciones.avance`).
+2. Una llamada trabaja hasta 90 s (más el tramo en curso) y devuelve el control; la cola vuelve a llamar y la subida **retoma** donde quedó (la sesión y el byte van en `marketing_publicaciones.avance`).
 3. Cuando Meta termina de procesarlo, la **portada** (la miniatura que eligió Meta; si no se puede leer, la de Drive) se sube como imagen a la cuenta y se usa su `image_hash`: la referencia pide no pasar direcciones del CDN de Meta en `image_url`.
 4. Se crea el creativo y el anuncio. Cada id que devuelve Meta se guarda antes del paso siguiente, y antes de crear el anuncio se mira si ya está en el conjunto: un corte a mitad no crea nada dos veces.
 
@@ -2128,16 +2141,25 @@ Para replicarlo en otro sistema: `docs/marketing-publicador-meta.md` explica las
 
 **Drive** (`lib/drive.ts`, `lib/drive-server.ts`): cuenta de servicio de solo lectura; la clave va en `GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON` (el JSON de Google Cloud, sensible) y la carpeta se comparte como lector con su correo. Sin librería de Google: el token se firma con `node:crypto`. La cuadrícula usa la miniatura que Drive ya generó (`/api/marketing/publicador/miniatura`), no baja videos; al abrir uno se reproduce reenviando el `Range` del navegador (`/video`). «Ya publicado» se decide por contenido (md5), no por nombre.
 
+**La cola** (30/12/2026; `lib/marketing-publicador-cola.ts`, migración `20261230120000`)
+- La usan por igual la pantalla, el conector MCP y el cron `/api/cron/marketing-publicador` (cada minuto). La pantalla la empuja al crear el lote (`impulsar`) y después solo lee el progreso de la base cada 5 s: se puede cerrar.
+- **Un anuncio a la vez por cuenta publicitaria** (turno en `marketing_publicador_cuentas`), y hasta 4 cuentas en paralelo.
+- **Como mucho 25 creaciones por cuenta en cualquier ventana de 5 minutos** (conjunto, creativo y anuncio cuentan uno cada uno; `publicador_reservar_creacion` lo decide dentro de la base). Un anuncio son 2 creaciones: 200 anuncios piden al menos 80 minutos por cuenta.
+- **Pausas de cuenta sin gastar intentos:** el límite de solicitudes de Meta y el código 31 / subcódigo 3858385 («Autentica tu cuenta»). Este último empieza en 30 minutos y se duplica hasta 4 horas si se repite; el lote lo muestra en grande, porque puede pedir que una persona complete la verificación en Ads Manager.
+- Un fallo pasajero se reintenta solo hasta 5 veces, con espera creciente. Un rechazo de Meta queda con error hasta que alguien lo reintenta.
+- El conjunto nuevo lo crea la cola, una sola vez por conjunto (`marketing_publicador_conjuntos`): si la respuesta de Meta se pierde, primero lo busca antes de copiar otra vez. En una ABO la copia nace con el presupuesto del original y en pausa; ningún anuncio entra hasta que Meta acepta el presupuesto pedido.
+- Los renglones de antes de la migración quedan con `en_cola = false`: la cola no los toca sola.
+
 **Tabla** `marketing_publicaciones` (migración `20261215120000`, aplicada en producción el 15/12/2026 con aprobación del dueño): cola y registro, un renglón por anuncio (archivo de origen, destino, plantilla, paso, ids de Meta, quién lo publicó y quién lo activó). `tomado_hasta` evita que dos clics o dos pestañas trabajen el mismo renglón.
 
-**Rutas**: `GET/POST /api/marketing/publicador` (estado, destinos, lote, paso, reintentar, cancelar, activar), `/carpeta`, `/miniatura`, `/video`.
+**Rutas**: `GET/POST /api/marketing/publicador` (estado, destinos, progreso, lote, impulsar, reintentar, cancelar, cancelar_lote, activar; `paso` queda para pestañas abiertas de antes y solo encola), `/carpeta`, `/miniatura`, `/video`.
 
 **Sin probar contra Meta ni Drive reales.** Lo que se envía está fijado por pruebas con un Graph de mentira (`tests/marketing-publicador*.test.ts`, `tests/drive.test.ts`), armado con la documentación oficial y con la forma de un anuncio real de la tienda. Puntos que solo confirma la primera publicación real: las respuestas de la subida por partes (la referencia lista los parámetros pero ya no describe el protocolo), el `asset_feed_spec` de solo textos, si el token puede leer las miniaturas del video, y si Meta revisa un anuncio en pausa dentro de un conjunto en pausa.
 
 **Revisión independiente antes de abrir el PR (15/12/2026)** — una segunda lectura del código encontró y se corrigió:
 - **Seguridad:** `/video` servía cualquier `image/*` o `video/*` de Drive desde el dominio de Kairo, incluido un SVG (que puede llevar código). A la cuenta de servicio le puede compartir archivos cualquiera que conozca su correo, así que «solo ve lo que le compartieron» no es una frontera. Ahora hay lista cerrada (mp4, mov, jpeg, png), `nosniff` y `Content-Security-Policy: … sandbox`; la miniatura igual (`tests/marketing-publicador-archivos.test.ts`).
 - **Tiempo:** el presupuesto por llamada bajó a 90 s y cada tramo está acotado (75 s Drive + 90 s Meta), así que una llamada no pasa de los 300 s de la función; tras el `finish` y entre portada, creativo y anuncio se devuelve el control si el tiempo se acabó.
-- **Duplicados:** no se arma un lote con un archivo que ya tiene un anuncio sin terminar en la misma campaña (`archivosEnCurso`); el anuncio propio se reconoce por su creativo o por nombre + fecha; si el conjunto copiado no se puede renombrar, el lote sigue en él y avisa, en vez de dejarlo suelto en Meta.
+- **Duplicados:** no se arma un lote con un archivo que ya tiene un anuncio sin terminar en la misma campaña (hoy lo decide `publicador_crear_lote` dentro de la base); el anuncio propio se reconoce por su creativo o por nombre + fecha; si el conjunto copiado no se puede renombrar, el lote sigue en él y avisa, en vez de dejarlo suelto en Meta.
 - **Pantalla:** un renglón cuyo paso se cortó (504, red) ofrece «Continuar» y «Descartar» en vez de quedar atascado; descartar o reintentar algo que se está trabajando avisa.
 - **Plantilla:** también se copia `page_welcome_message` (el saludo o texto prellenado del chat de WhatsApp) y el enlace visible.
 - `leerDestino` comprueba que el conjunto devuelto sea el pedido; el conjunto que se copia tiene que ser de la campaña de destino; si Drive ignora el `Range`, se corta sin leer el archivo entero; un video que Meta no pudo procesar se suelta para subirlo de nuevo.

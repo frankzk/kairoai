@@ -7,15 +7,27 @@
 // cero. Reglas que no se negocian (y que estas funciones hacen cumplir):
 //   · Un anuncio por archivo; cada anuncio es UN video o UNA imagen.
 //   · Todo nace EN PAUSA. Activar es otro clic, de una persona.
-//   · Nada es automático: sin cron, sin reintentos solos, sin carpeta vigilada.
+//   · Un lote lo pide una persona (o un asistente con permiso de publicar) y lo
+//     avanza el servidor (lib/marketing-publicador-cola.ts, 30/12/2026). No hay
+//     carpeta vigilada: nadie sube nada que no se haya pedido.
 //   · Un lote tiene tope, y un conjunto no pasa de los 50 anuncios de Meta.
+//   · Un conjunto nuevo lleva presupuesto propio solo si la campaña es ABO.
 //
 // Lo que habla con Meta está en lib/marketing-publicador-server.ts.
 // Pruebas: tests/marketing-publicador.test.ts.
 import { sinExtension, type TipoCreativo } from "./drive";
 
-/** Anuncios por lote. Motion pone 50; aquí menos, y siempre en pausa. */
+/** Anuncios por lote desde la pantalla. Motion pone 50; aquí menos, y siempre en pausa. */
 export const LOTE_MAX = 20;
+/** Anuncios por lote desde el servidor (conector MCP): se reparten en conjuntos de hasta 50. */
+export const LOTE_MAX_SERVIDOR = 200;
+/**
+ * Ritmo preventivo: como mucho tantas creaciones (conjuntos, creativos y
+ * anuncios) por cuenta publicitaria en una ventana móvil de cinco minutos.
+ */
+export const CREACIONES_MAX = 25;
+export const VENTANA_CREACIONES_SEG = 300;
+export type TipoCreacion = "conjunto" | "creativo" | "anuncio";
 /** Tope de Meta de anuncios por conjunto (sin contar los borrados). */
 export const ANUNCIOS_POR_CONJUNTO = 50;
 export const NOMBRE_MAX = 200;
@@ -62,7 +74,8 @@ export interface Publicacion {
   account_id: string;
   campaign_id: string;
   campaign_name: string;
-  adset_id: string;
+  /** null = el conjunto nuevo del lote todavía no existe en Meta (ver `conjunto_id`). */
+  adset_id: string | null;
   adset_name: string;
   adset_nuevo: boolean;
   adset_origen: string | null;
@@ -87,7 +100,42 @@ export interface Publicacion {
   updated_at: string;
   activated_by: string | null;
   activated_at: string | null;
+  /** El renglón de marketing_publicador_conjuntos, si el lote pidió conjuntos nuevos. */
+  conjunto_id: number | null;
+  /** true = lo avanza el servidor (cron marketing-publicador). */
+  en_cola: boolean;
+  /** Un solo texto y sin mejoras de Advantage+. */
+  simple: boolean;
+  /** Fallos pasajeros seguidos. */
+  intentos: number;
+  siguiente_intento: string | null;
 }
+
+/** Un conjunto nuevo que pidió un lote (marketing_publicador_conjuntos). */
+export interface ConjuntoPorCrear {
+  id: number;
+  store_id: number;
+  lote: string;
+  account_id: string;
+  campaign_id: string;
+  adset_origen: string;
+  adset_origen_nombre: string;
+  nombre: string;
+  /** En la unidad mínima de la moneda de la cuenta. null = campaña CBO. */
+  daily_budget: number | null;
+  destino: string;
+  whatsapp: string | null;
+  adset_id: string | null;
+  /** copiado = ya existe en Meta y le falta el nombre o el presupuesto. */
+  estado: "pendiente" | "copiado" | "listo" | "error";
+  intentado_en: string | null;
+  error: string | null;
+  aviso: string | null;
+}
+export type ConjuntoNuevo = Pick<
+  ConjuntoPorCrear,
+  "lote" | "account_id" | "campaign_id" | "adset_origen" | "adset_origen_nombre" | "nombre" | "daily_budget" | "destino" | "whatsapp"
+>;
 
 export type PublicacionNueva = Pick<
   Publicacion,
@@ -109,7 +157,10 @@ export type PublicacionNueva = Pick<
   | "ad_name"
   | "textos"
   | "created_by"
->;
+> & {
+  /** La posición de su conjunto nuevo en la lista de conjuntos del lote. */
+  conjunto: number | null;
+};
 
 /* ------------------------------------------------------------- Pedido */
 
@@ -117,16 +168,20 @@ export type DestinoPedido =
   /** Anuncios nuevos en un conjunto que ya existe. */
   | { tipo: "conjunto"; adsetId: string }
   /**
-   * Un conjunto nuevo dentro de una campaña CBO que ya existe, copiado de
-   * `adsetOrigen`. Si el original es de mensajes a WhatsApp, `whatsapp` es el
-   * número al que llegan los chats (solo dígitos); sin él, el del original.
+   * Un conjunto nuevo dentro de una campaña que ya existe, copiado de
+   * `adsetOrigen`. `presupuesto` es el diario del conjunto, en la unidad mínima
+   * de la moneda de la cuenta: obligatorio en una campaña ABO y prohibido en
+   * una CBO (se comprueba al leer la campaña). Si el original es de mensajes a
+   * WhatsApp, `whatsapp` es el número al que llegan los chats (solo dígitos);
+   * sin él, el del original.
    */
-  | { tipo: "conjunto_nuevo"; campaignId: string; adsetOrigen: string; nombre: string; whatsapp?: string };
+  | { tipo: "conjunto_nuevo"; campaignId: string; adsetOrigen: string; nombre: string; whatsapp?: string; presupuesto?: number };
 
 export interface PedidoLote {
   cuenta: string;
   destino: DestinoPedido;
   plantillaAd: string;
+  /** `nombre` vacío = el del archivo en Drive. */
   archivos: Array<{ id: string; nombre: string }>;
   textos: TextosAnuncio;
 }
@@ -195,8 +250,12 @@ export function validarTextos(valor: unknown): { textos: TextosAnuncio } | { err
   return { textos };
 }
 
-/** Valida lo que pide la pantalla. Todo se vuelve a comprobar contra Meta y Drive en el servidor. */
-export function validarPedido(cuerpo: Record<string, unknown>): { pedido: PedidoLote } | { error: string } {
+/**
+ * Valida lo que pide la pantalla o el conector (que admite más archivos y no
+ * manda nombres: salen de Drive). Todo se vuelve a comprobar contra Meta y
+ * Drive en el servidor.
+ */
+export function validarPedido(cuerpo: Record<string, unknown>, { maximo = LOTE_MAX, sinNombres = false }: { maximo?: number; sinNombres?: boolean } = {}): { pedido: PedidoLote } | { error: string } {
   const cuenta = idMeta(cuerpo.cuenta);
   const plantillaAd = idMeta(cuerpo.plantillaAd);
   if (!cuenta) return { error: "Falta la cuenta publicitaria." };
@@ -221,10 +280,15 @@ export function validarPedido(cuerpo: Record<string, unknown>): { pedido: Pedido
       if (!whatsapp) return { error: "El número de WhatsApp no es válido." };
       destino.whatsapp = whatsapp;
     }
+    if (d.presupuesto !== undefined && d.presupuesto !== null && d.presupuesto !== "") {
+      const presupuesto = presupuestoMinimo(d.presupuesto);
+      if (presupuesto == null) return { error: PRESUPUESTO_INVALIDO };
+      destino.presupuesto = presupuesto;
+    }
   } else return { error: "Destino no reconocido." };
 
   if (!Array.isArray(cuerpo.archivos) || cuerpo.archivos.length === 0) return { error: "Elige al menos un archivo." };
-  if (cuerpo.archivos.length > LOTE_MAX) return { error: `Un lote admite hasta ${LOTE_MAX} anuncios. Publica el resto en otro lote.` };
+  if (cuerpo.archivos.length > maximo) return { error: `Un lote admite hasta ${maximo} anuncios. Publica el resto en otro lote.` };
   const archivos: PedidoLote["archivos"] = [];
   const vistos = new Set<string>();
   const nombres = new Set<string>();
@@ -233,9 +297,9 @@ export function validarPedido(cuerpo: Record<string, unknown>): { pedido: Pedido
     const id = typeof a.id === "string" && ID_DRIVE.test(a.id) ? a.id : null;
     const nombre = limpiarNombre(a.nombre);
     if (!id) return { error: "Un archivo no tiene un id de Drive válido." };
-    if (!nombre) return { error: "Cada anuncio necesita un nombre." };
+    if (!nombre && !sinNombres) return { error: "Cada anuncio necesita un nombre." };
     if (vistos.has(id)) return { error: "El mismo archivo está dos veces en el lote." };
-    if (nombres.has(nombre.toLowerCase())) return { error: `Dos anuncios se llaman «${nombre}». Cambia uno.` };
+    if (nombre && nombres.has(nombre.toLowerCase())) return { error: `Dos anuncios se llaman «${nombre}». Cambia uno.` };
     vistos.add(id);
     nombres.add(nombre.toLowerCase());
     archivos.push({ id, nombre });
@@ -245,6 +309,103 @@ export function validarPedido(cuerpo: Record<string, unknown>): { pedido: Pedido
   if ("error" in textos) return textos;
   return { pedido: { cuenta, destino, plantillaAd, archivos, textos: textos.textos } };
 }
+
+/* ------------------------------------------------ Presupuesto del conjunto */
+
+export const PRESUPUESTO_INVALIDO =
+  "El presupuesto diario debe ser un número entero mayor a 0, en la unidad mínima de la moneda de la cuenta (en USD, centavos: 1500 son USD 15,00).";
+
+/** Un monto en la unidad mínima de la moneda, o null si no lo es. */
+function presupuestoMinimo(valor: unknown): number | null {
+  const n = typeof valor === "number" ? valor : typeof valor === "string" && /^\d{1,12}$/.test(valor.trim()) ? Number(valor) : NaN;
+  return Number.isSafeInteger(n) && n > 0 && n < 1e12 ? n : null;
+}
+
+/** Monedas que Meta maneja sin centavos (tabla «currencies» de la Marketing API, 30/12/2026). */
+const SIN_CENTAVOS = new Set(["CLP", "COP", "CRC", "HUF", "IDR", "ISK", "JPY", "KRW", "PYG", "TWD", "VND"]);
+/** Cuántas unidades mínimas tiene una unidad de la moneda: 100 en USD, 1 en CRC. */
+export const factorDeMoneda = (moneda: string | null | undefined): number => (SIN_CENTAVOS.has((moneda ?? "").toUpperCase()) ? 1 : 100);
+
+/** 1500 en USD → «USD 15,00»; 5000 en CRC → «CRC 5.000». */
+export function presupuestoEnTexto(minimo: number, moneda: string | null | undefined): string {
+  const factor = factorDeMoneda(moneda);
+  const entero = String(Math.floor(minimo / factor)).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return `${moneda ? `${moneda} ` : ""}${entero}${factor === 100 ? `,${String(minimo % 100).padStart(2, "0")}` : ""}`;
+}
+
+/** Lo que la persona escribe («15», «15,50») en unidades de la moneda → unidad mínima, o null. */
+export function presupuestoDeTexto(texto: string, moneda: string | null | undefined): number | null {
+  const m = /^(\d{1,9})(?:[.,](\d{1,2}))?$/.exec(texto.trim());
+  if (!m) return null;
+  const factor = factorDeMoneda(moneda);
+  if (factor === 1) return m[2] ? null : presupuestoMinimo(Number(m[1]));
+  return presupuestoMinimo(Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0")));
+}
+
+/**
+ * ¿El presupuesto pedido va con la campaña? ABO (el presupuesto está en los
+ * conjuntos): obligatorio y no menor al mínimo de la cuenta. CBO: prohibido.
+ * null = está bien.
+ */
+export function problemaDePresupuesto(datos: {
+  cbo: boolean;
+  presupuesto: number | undefined;
+  /** Mínimo diario de la cuenta en Meta (unidad mínima); null si no lo dijo. */
+  minimo: number | null;
+  moneda: string | null;
+}): string | null {
+  const { cbo, presupuesto, minimo, moneda } = datos;
+  if (cbo)
+    return presupuesto === undefined
+      ? null
+      : "Esa campaña tiene el presupuesto en la campaña (CBO): un conjunto nuevo ahí no lleva presupuesto propio.";
+  if (presupuesto === undefined)
+    return "Esa campaña tiene el presupuesto en los conjuntos (ABO): falta el presupuesto diario del conjunto nuevo.";
+  // Sin dato de Meta, al menos una unidad de la moneda.
+  const piso = Math.max(minimo ?? 0, factorDeMoneda(moneda));
+  return presupuesto < piso ? `El presupuesto diario mínimo de esta cuenta es ${presupuestoEnTexto(piso, moneda)}; pediste ${presupuestoEnTexto(presupuesto, moneda)}.` : null;
+}
+
+/* ---------------------------------------------------- Lotes grandes */
+
+/**
+ * Los conjuntos nuevos de un lote: uno por cada 50 archivos (el tope de Meta).
+ * Con uno solo queda el nombre pedido; con varios, «Nombre 1/4», «Nombre 2/4»…
+ */
+export function conjuntosDelLote(nombre: string, archivos: number): string[] {
+  const cuantos = Math.max(1, Math.ceil(archivos / ANUNCIOS_POR_CONJUNTO));
+  if (cuantos === 1) return [nombre];
+  return Array.from({ length: cuantos }, (_, i) => {
+    const marca = ` ${i + 1}/${cuantos}`;
+    return `${nombre.slice(0, NOMBRE_MAX - marca.length).trimEnd()}${marca}`;
+  });
+}
+
+/** Nombres sin repetir para un lote: «Video», «Video (2)». */
+export function nombresUnicos(nombres: string[]): string[] {
+  const usados = new Set<string>();
+  return nombres.map((nombre) => {
+    let final = nombre;
+    for (let i = 2; usados.has(final.toLowerCase()); i++) {
+      const marca = ` (${i})`;
+      final = `${nombre.slice(0, NOMBRE_MAX - marca.length)}${marca}`;
+    }
+    usados.add(final.toLowerCase());
+    return final;
+  });
+}
+
+/** Con `n` creaciones por hacer, los minutos que pide como mínimo el ritmo por cuenta. */
+export const minutosAlRitmo = (n: number): number => (n <= 0 ? 0 : Math.floor((n - 1) / CREACIONES_MAX) * (VENTANA_CREACIONES_SEG / 60));
+export const minutosAlRitmoTexto = (n: number): string =>
+  `Hasta ${CREACIONES_MAX} creaciones en Meta cada ${VENTANA_CREACIONES_SEG / 60} minutos por cuenta: este lote necesita ${n} y tarda al menos ${Math.max(1, minutosAlRitmo(n))} min, más lo que demore subir los archivos.`;
+
+/** Cuántas veces se pregunta por un video en proceso antes de rendirse (más de una hora). */
+export const CONSULTAS_MAX = 90;
+/** Un fallo pasajero (red, Meta o Drive caídos) se reintenta solo hasta tantas veces. */
+export const INTENTOS_MAX = 5;
+/** Segundos antes del intento siguiente: 1, 2, 5, 10 y 20 minutos. */
+export const esperaDeReintento = (intentos: number): number => [60, 120, 300, 600, 1200][Math.max(0, Math.min(intentos, INTENTOS_MAX) - 1)];
 
 /* ------------------------------------------------ WhatsApp del conjunto */
 
@@ -649,12 +810,36 @@ export function formasDeMejoras(plantilla: PlantillaCreativo): PlantillaCreativo
 
 /* ------------------------------------------------------- Errores de Meta */
 
-export type FalloPublicador = "token" | "permiso" | "limite" | "temporal" | "rechazado";
+export type FalloPublicador =
+  | "token"
+  | "permiso"
+  | "limite"
+  /** Meta retuvo la cuenta por muchas creaciones seguidas y pide autenticarla (31 / 3858385). */
+  | "autenticar"
+  /** El ritmo propio de Kairo: esta cuenta ya llegó a CREACIONES_MAX en la ventana. */
+  | "ritmo"
+  | "temporal"
+  | "rechazado";
+
+/** Hay que esperar; el anuncio no tiene ningún error y no se le cuenta como intento. */
+export const esFreno = (fallo: string): boolean => fallo === "limite" || fallo === "autenticar" || fallo === "ritmo";
+
+/**
+ * Cuánto se pausa la cuenta tras 31 / 3858385. Se duplica en cada retención
+ * seguida, hasta 4 horas (publicador_pausar_cuenta en la base).
+ */
+export const ESPERA_AUTENTICAR_SEG = 30 * 60;
+export const CODIGO_AUTENTICAR = 31;
+export const SUBCODIGO_AUTENTICAR = 3858385;
 
 const TEXTO_FALLO: Record<FalloPublicador, string> = {
   token: "El token de Meta de esta tienda venció o no es válido.",
   permiso: "El token de Meta no tiene permiso para esto en esa cuenta o página.",
   limite: "Meta está limitando las solicitudes de esta cuenta. Espera unos minutos antes de seguir.",
+  autenticar:
+    "Meta retuvo esta cuenta publicitaria y pide autenticarla: suele pasar tras muchas creaciones seguidas. " +
+    "Entra al Administrador de anuncios con la cuenta de Facebook que la administra y completa el aviso «Autentica tu cuenta».",
+  ritmo: "Kairo espera un momento para no crear demasiados anuncios seguidos en esta cuenta.",
   temporal: "Meta no respondió a tiempo. No se sabe si lo creó: revisa antes de reintentar.",
   rechazado: "Meta rechazó la solicitud.",
 };
@@ -678,13 +863,17 @@ const paraPersona = (valor: unknown): string =>
 export function falloDeMeta(error: {
   http: number;
   code?: number | null;
+  subcode?: number | null;
   transient?: boolean;
   userTitle?: unknown;
   userMsg?: unknown;
 }): { fallo: FalloPublicador; texto: string } {
   const { http, code } = error;
   const fallo: FalloPublicador =
-    code === 190 || http === 401
+    // Antes que todo: llega con http 400 y, a veces, marcado como pasajero.
+    code === CODIGO_AUTENTICAR || error.subcode === SUBCODIGO_AUTENTICAR
+      ? "autenticar"
+      : code === 190 || http === 401
       ? "token"
       : code === 10 || code === 3 || code === 294 || (code != null && code >= 200 && code <= 299) || http === 403
         ? "permiso"

@@ -1,17 +1,21 @@
-// Conector MCP de Kairo, de SOLO LECTURA (04/12/2026).
+// Conector MCP de Kairo (04/12/2026). De solo lectura, salvo para las claves a
+// las que se les dio permiso de publicar (30/12/2026).
 //
 // Pedido del dueño: que su asistente (Grok Bot) pueda entrar a leer los datos
 // de Marketing. Kairo expone un servidor MCP (Model Context Protocol) por HTTP
 // en /api/mcp: un POST con JSON-RPC 2.0 y la respuesta en JSON, sin sesiones
 // ni streaming. Aquí vive el protocolo y la comprobación de la clave; las
-// herramientas están en lib/kairo-mcp-marketing.ts.
+// herramientas están en lib/kairo-mcp-marketing.ts (lectura) y
+// lib/kairo-mcp-publicador.ts (crear anuncios en pausa).
 //
 // Reglas de seguridad:
 //   - Entra solo quien trae una clave encendida: las que se crean en Kairo
 //     (Usuarios y accesos › Claves para asistentes, lib/kairo-mcp-claves.ts) o la
 //     de la variable KAIRO_MCP_TOKEN (≥ 32 caracteres). Sin ninguna, nadie entra.
 //   - La clave se compara en tiempo constante. Nunca se registra ni se devuelve.
-//   - Solo hay herramientas de lectura: ninguna escribe en Kairo, Meta ni iComfly.
+//   - Las herramientas de Marketing solo leen. Las del Publicador, que dejan
+//     anuncios EN PAUSA en la cola, solo existen para una clave con ese permiso y
+//     en sus tiendas. Ninguna activa anuncios, cambia presupuestos ni borra.
 //   - Solo agregados: ningún nombre, teléfono ni pedido de un cliente.
 //
 // Sin red ni base: se prueba en tests/kairo-mcp.test.ts.
@@ -56,6 +60,8 @@ export interface McpTool<Ctx> {
   title: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  /** Solo las que escriben. `idempotente`: repetirla con lo mismo no cambia nada más. */
+  escribe?: { idempotente: boolean };
   run: (args: Record<string, unknown>, ctx: Ctx) => Promise<unknown>;
 }
 
@@ -80,6 +86,8 @@ export async function handleMcpMessage<Ctx>(
   message: unknown,
   tools: McpTool<Ctx>[],
   ctx: Ctx,
+  /** Lo que se suma a las instrucciones según lo que puede hacer la clave. */
+  extra = "",
 ): Promise<Json | null> {
   if (!isObj(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string")
     return rpcError(isObj(message) ? message.id : null, -32600, "Petición JSON-RPC inválida.");
@@ -94,8 +102,8 @@ export async function handleMcpMessage<Ctx>(
       return rpcResult(id, {
         protocolVersion: (MCP_VERSIONS as readonly string[]).includes(pedida) ? pedida : MCP_VERSIONS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: MCP_SERVER_INFO,
-        instructions: MCP_INSTRUCTIONS,
+        serverInfo: extra ? { ...MCP_SERVER_INFO, title: "Kairo · Marketing" } : MCP_SERVER_INFO,
+        instructions: extra ? MCP_INSTRUCTIONS.replace(", de solo lectura.", ".") + extra : MCP_INSTRUCTIONS,
       });
     }
     case "ping":
@@ -109,10 +117,10 @@ export async function handleMcpMessage<Ctx>(
           inputSchema: tool.inputSchema,
           annotations: {
             title: tool.title,
-            readOnlyHint: true,
+            readOnlyHint: !tool.escribe,
             destructiveHint: false,
-            idempotentHint: true,
-            openWorldHint: false,
+            idempotentHint: tool.escribe?.idempotente ?? true,
+            openWorldHint: Boolean(tool.escribe),
           },
         })),
       });
@@ -153,6 +161,7 @@ export async function handleMcpBody<Ctx>(
   body: unknown,
   tools: McpTool<Ctx>[],
   ctx: Ctx,
+  extra = "",
 ): Promise<Json | Json[] | null> {
   if (Array.isArray(body)) {
     if (!body.length) return rpcError(null, -32600, "Lote vacío.");
@@ -160,10 +169,10 @@ export async function handleMcpBody<Ctx>(
     const out: Json[] = [];
     // De a uno: cada herramienta lee de Meta y de la base; en paralelo se pisan.
     for (const message of body) {
-      const reply = await handleMcpMessage(message, tools, ctx);
+      const reply = await handleMcpMessage(message, tools, ctx, extra);
       if (reply) out.push(reply);
     }
     return out.length ? out : null;
   }
-  return handleMcpMessage(body, tools, ctx);
+  return handleMcpMessage(body, tools, ctx, extra);
 }

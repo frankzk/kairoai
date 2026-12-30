@@ -9,6 +9,7 @@ import { mcpBaseUrl, mcpClaims, mcpPuedeLeer, mcpStores, mcpStoresDe, MCP_SESSIO
 import { esClaveMcp } from "./kairo-mcp-claves";
 import { findActiveMcpKey, touchMcpKey } from "./kairo-mcp-claves-db";
 import { MARKETING_TOOLS, type MarketingReader, type McpStore } from "./kairo-mcp-marketing";
+import { instruccionesDePublicar, PUBLICADOR_TOOLS } from "./kairo-mcp-publicador";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 const MAX_BODY_CHARS = 64_000;
@@ -104,26 +105,44 @@ const metodos = (body: unknown): string =>
     .join(",");
 
 type Acceso =
-  | { ok: true; stores: McpStore[]; quien: string; keyId: number | null }
+  | {
+      ok: true;
+      stores: McpStore[];
+      /** Tiendas donde además puede crear anuncios en pausa (permiso marketing_publicar). Vacío = solo lectura. */
+      publicar: McpStore[];
+      quien: string;
+      /** Quién queda anotado en lo que crea. */
+      autor: string;
+      keyId: number | null;
+    }
   | { ok: false; status: 401 | 503 };
 
 /**
  * Quién llama. Dos clases de clave:
  *  - las creadas en Kairo (Usuarios y accesos › Claves para asistentes), cada
  *    una con sus tiendas, que se apagan desde la misma pantalla;
- *  - la de la variable KAIRO_MCP_TOKEN (32 caracteres o más), si existe.
+ *  - la de la variable KAIRO_MCP_TOKEN (32 caracteres o más), si existe:
+ *    siempre de solo lectura.
+ * Publicar (crear anuncios en pausa) es aparte: solo las claves a las que se
+ * les marcó, y nunca en una tienda que la clave no lee.
  */
 export async function mcpAcceso(provided: string | null, env: Record<string, string | undefined> = process.env): Promise<Acceso> {
   if (!provided) return { ok: false, status: 401 };
   if (mcpTokenOk(provided, env.KAIRO_MCP_TOKEN))
-    return { ok: true, stores: mcpStores(env.KAIRO_MCP_STORES), quien: "variable", keyId: null };
+    return { ok: true, stores: mcpStores(env.KAIRO_MCP_STORES), publicar: [], quien: "variable", autor: "mcp-0:variable", keyId: null };
   if (!esClaveMcp(provided)) return { ok: false, status: 401 };
   try {
     const key = await findActiveMcpKey(provided);
     const stores = key ? mcpStoresDe(key.tiendas) : [];
-    return key && stores.length
-      ? { ok: true, stores, quien: `clave#${key.id}`, keyId: key.id }
-      : { ok: false, status: 401 };
+    if (!key || !stores.length) return { ok: false, status: 401 };
+    return {
+      ok: true,
+      stores,
+      publicar: mcpStoresDe(key.publicar.filter((c) => key.tiendas.includes(c))),
+      quien: `clave#${key.id}`,
+      autor: `mcp-${key.id}:${key.nombre}`.slice(0, 200),
+      keyId: key.id,
+    };
   } catch {
     // La base no respondió: no es una clave mala.
     return { ok: false, status: 503 };
@@ -148,12 +167,13 @@ export async function handleMcpRequest(req: Request, pathToken?: string | null):
     return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "JSON inválido." } }, 400);
   }
 
-  const { stores } = acceso;
+  const { stores, publicar, autor } = acceso;
   const started = Date.now();
-  const reply = await handleMcpBody(body, MARKETING_TOOLS, {
-    stores,
-    read: marketingReader(stores.map((s) => s.code)),
-  });
+  const ctx = { stores, publicar, autor, read: marketingReader(stores.map((s) => s.code)) };
+  // Sin el permiso, las herramientas de publicar no existen: ni se listan ni se pueden llamar.
+  const reply = publicar.length
+    ? await handleMcpBody(body, [...MARKETING_TOOLS, ...PUBLICADOR_TOOLS], ctx, instruccionesDePublicar(publicar))
+    : await handleMcpBody(body, MARKETING_TOOLS, ctx);
   // Auditoría mínima: quién, qué pidió y cuánto tardó. Nunca la clave ni los datos.
   console.info(`[mcp] ${acceso.quien} ${metodos(body)} ${Date.now() - started}ms`);
   if (acceso.keyId != null) await touchMcpKey(acceso.keyId);

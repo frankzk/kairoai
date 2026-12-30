@@ -7,11 +7,16 @@
 //   POST /act_X/adimages              → sube UNA imagen.
 //   POST /act_X/adcreatives           → UN creativo con ese video o imagen.
 //   POST /act_X/ads                   → UN anuncio EN PAUSA en un conjunto que existe.
-//   POST /<conjunto>/copies           → UN conjunto EN PAUSA, copia de otro, en una CBO que existe.
-//   POST /<conjunto> name=…           → el nombre de ese conjunto recién copiado.
+//   POST /act_X/adsets                → UN conjunto de WhatsApp EN PAUSA (crearConjuntoWhatsapp).
+//   POST /<conjunto>/copies           → UN conjunto EN PAUSA, copia de otro, en una campaña que existe.
+//   POST /<conjunto> name=…           → el nombre (y, en una ABO, el presupuesto diario que se pidió)
+//                                       de ese conjunto recién copiado, que sigue en pausa.
 //   POST /<anuncio|conjunto> status=ACTIVE → activar lo que este módulo creó, con otro clic.
-// Nunca toca presupuestos ni pujas, nunca borra, nunca crea campañas (eso es
-// otra entrega) y nada es automático: no hay cron, cada paso sale de un clic.
+// Nunca toca el presupuesto ni la puja de algo que ya existía, nunca borra y
+// nunca crea campañas (eso es otra entrega). Quién lo llama: la cola del
+// servidor (lib/marketing-publicador-cola.ts), con lo que pidió una persona o
+// un asistente con permiso. Antes de cada creación pregunta `deps.reservar`:
+// el ritmo por cuenta publicitaria (CREACIONES_MAX cada 5 minutos).
 //
 // Lecturas, siempre por los bordes de la cuenta (NUNCA `?ids=`: Meta rechazó
 // esa consulta en estas cuentas, ver lib/marketing-publicidad-server.ts).
@@ -34,9 +39,12 @@ import {
 } from "./marketing-meta-config";
 import {
   anuncioNuevo,
+  CONSULTAS_MAX,
   creativoNuevo,
   cupoDeCabeceras,
+  ESPERA_AUTENTICAR_SEG,
   ESPERA_SIN_DATO_SEG,
+  esFreno,
   esperaDeMeta,
   estadoEnMeta,
   falloDeMeta,
@@ -55,6 +63,7 @@ import {
   type MedioNuevo,
   type PlantillaCreativo,
   type Publicacion,
+  type TipoCreacion,
   type VolumenPagina,
 } from "./marketing-publicador";
 import type { FinanceStoreCode } from "./store-config";
@@ -65,6 +74,7 @@ const obj = (value: unknown): Json => (value && typeof value === "object" && !Ar
 const str = (value: unknown): string => (typeof value === "string" ? value : typeof value === "number" ? String(value) : "");
 const arr = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const ID = /^\d{1,40}$/;
+const positivo = (value: unknown): number | null => (Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : null);
 
 const READ_TIMEOUT_MS = 20_000;
 const WRITE_TIMEOUT_MS = 30_000;
@@ -83,6 +93,13 @@ export interface PublicadorDeps {
   drive?: DriveDeps;
   /** Si viene, aquí se anota el cupo de Meta de cada cuenta tras cada respuesta (lo último gana). */
   uso?: Map<string, CupoCuenta>;
+  /**
+   * El ritmo de creaciones por cuenta: 0 = adelante; si no, cuántos segundos
+   * esperar. Se llama justo antes de cada conjunto, creativo o anuncio.
+   */
+  reservar?: (cuenta: string, tipo: TipoCreacion) => Promise<number>;
+  /** Plantillas ya leídas en esta corrida: un lote usa la misma para todos sus anuncios. */
+  plantillas?: Map<string, PlantillaCreativo>;
 }
 
 interface Graph {
@@ -95,6 +112,7 @@ interface Graph {
   /** Nombre (nunca valor) de la variable con el token: META_HN_ACCESS_TOKEN, META_CR_2_ACCESS_TOKEN. */
   variable: string;
   uso?: Map<string, CupoCuenta>;
+  reservar?: PublicadorDeps["reservar"];
 }
 
 export class PublicadorError extends Error {
@@ -136,7 +154,7 @@ function graphsOf(deps: PublicadorDeps): Graph[] {
   const fetcher = deps.fetcher ?? fetch;
   return grupos
     .filter((g) => g.ids.length)
-    .map((g) => ({ version: config.version, token: g.token, headers: metaAuthHeaders(g), fetcher, ids: g.ids, variable: g.variable, uso: deps.uso }));
+    .map((g) => ({ version: config.version, token: g.token, headers: metaAuthHeaders(g), fetcher, ids: g.ids, variable: g.variable, uso: deps.uso, reservar: deps.reservar }));
 }
 
 /** El Graph con el token del portafolio de la cuenta (sin cuenta: el primero). */
@@ -169,10 +187,12 @@ function avisar(graph: Pick<Graph, "token">, paso: string, detalle: Json) {
 function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json, cabeceras?: Headers): PublicadorError {
   const error = obj(cuerpo.error);
   const code = Number.isInteger(Number(error.code)) ? Number(error.code) : null;
+  const subcode = Number.isInteger(Number(error.error_subcode)) ? Number(error.error_subcode) : null;
   const f = falloDeMeta({
     // Un 200 sin lo esperado no se entiende: no se sabe si creó algo.
     http: http >= 200 && http < 300 ? 0 : http,
     code,
+    subcode,
     transient: error.is_transient === true,
     userTitle: error.error_user_title,
     userMsg: error.error_user_msg,
@@ -186,7 +206,7 @@ function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json, c
   // (16/12/2026: código 613, subcódigo 4841018); no son «unos minutos».
   const cada30 = code === 613 && paso.startsWith("activar") && /30 seconds/i.test(String(error.message ?? ""));
   // Sin dato de Meta se espera un rato fijo: la pantalla vuelve a intentar sola al terminar.
-  const esperaSeg = f.fallo !== "limite" ? null : cada30 ? 30 : (uso?.segundos ?? ESPERA_SIN_DATO_SEG);
+  const esperaSeg = f.fallo === "autenticar" ? ESPERA_AUTENTICAR_SEG : f.fallo !== "limite" ? null : cada30 ? 30 : (uso?.segundos ?? ESPERA_SIN_DATO_SEG);
   avisar(graph, paso, {
     http,
     code,
@@ -212,7 +232,7 @@ function errorDeCuerpo(graph: Graph, paso: string, http: number, cuerpo: Json, c
   return new PublicadorError(
     f.fallo,
     texto,
-    f.fallo === "limite" ? 429 : f.fallo === "rechazado" ? 422 : 502,
+    esFreno(f.fallo) ? 429 : f.fallo === "rechazado" ? 422 : 502,
     esperaSeg,
     typeof error.message === "string" ? error.message : null,
   );
@@ -268,6 +288,13 @@ const escribir = (graph: Graph, paso: string, url: string, params: Record<string
     timeout,
   });
 
+/** Pide lugar en el ritmo de la cuenta antes de crear algo en Meta. Sin lugar no se crea nada. */
+async function pedirTurno(graph: Graph, cuenta: string, tipo: TipoCreacion): Promise<void> {
+  const espera = graph.reservar ? await graph.reservar(cuenta, tipo) : 0;
+  if (espera > 0) throw new PublicadorError("ritmo", falloDeRitmo, 429, espera);
+}
+const falloDeRitmo = "Kairo espera un momento para no crear demasiados anuncios seguidos en esta cuenta.";
+
 /** Todas las páginas de un borde de la cuenta (con tope). */
 async function paginas(graph: Graph, paso: string, primera: URL): Promise<Json[]> {
   const filas: Json[] = [];
@@ -290,6 +317,8 @@ export interface CuentaPublicador {
   nombre: string;
   activa: boolean;
   moneda: string | null;
+  /** Presupuesto diario mínimo de un conjunto, en la unidad mínima de la moneda. null si Meta no lo dijo. */
+  presupuestoMinimo: number | null;
 }
 
 /** Las cuentas de la tienda y si están activas (una caída no tumba a las demás). */
@@ -298,11 +327,11 @@ export async function cuentasDelPublicador(deps: PublicadorDeps): Promise<Cuenta
     graphsOf(deps).flatMap((graph) => graph.ids.map((id) => ({ graph, id }))).map(async ({ graph, id }) => {
       try {
         const url = new URL(`${raiz(graph)}/act_${id}`);
-        url.searchParams.set("fields", "id,name,account_status,currency");
+        url.searchParams.set("fields", "id,name,account_status,currency,min_daily_budget");
         const cuerpo = await leer(graph, "cuenta", url);
-        return { id, nombre: str(cuerpo.name) || id, activa: Number(cuerpo.account_status) === 1, moneda: str(cuerpo.currency) || null };
+        return { id, nombre: str(cuerpo.name) || id, activa: Number(cuerpo.account_status) === 1, moneda: str(cuerpo.currency) || null, presupuestoMinimo: positivo(cuerpo.min_daily_budget) };
       } catch {
-        return { id, nombre: id, activa: false, moneda: null };
+        return { id, nombre: id, activa: false, moneda: null, presupuestoMinimo: null };
       }
     }),
   );
@@ -377,9 +406,13 @@ export interface ConjuntoDestino {
   destino: string;
   /** El número de WhatsApp al que llegan los chats (solo dígitos), si el conjunto lo dice. */
   whatsapp: string | null;
+  /** Presupuesto diario del conjunto (unidad mínima de la moneda). null en una CBO. */
+  presupuesto: number | null;
+  /** Usa un presupuesto TOTAL: Meta no deja pasar su copia a uno diario. */
+  presupuestoTotal: boolean;
 }
 
-const CAMPOS_CONJUNTO = "id,name,campaign_id,effective_status,optimization_goal,destination_type,promoted_object";
+const CAMPOS_CONJUNTO = "id,name,campaign_id,effective_status,optimization_goal,destination_type,promoted_object,daily_budget,lifetime_budget";
 
 function conjuntoDe(f: Json): ConjuntoDestino {
   return {
@@ -390,6 +423,8 @@ function conjuntoDe(f: Json): ConjuntoDestino {
     meta: str(f.optimization_goal),
     destino: str(f.destination_type),
     whatsapp: numeroWhatsapp(obj(f.promoted_object).whatsapp_phone_number),
+    presupuesto: positivo(f.daily_budget),
+    presupuestoTotal: positivo(f.lifetime_budget) != null,
   };
 }
 
@@ -725,15 +760,15 @@ export async function volumenDeAnuncios(cuenta: string, deps: PublicadorDeps): P
 /* --------------------------------------------------------------- Escrituras */
 
 /**
- * Copia un conjunto dentro de una campaña (CBO) que ya existe: hereda la
- * segmentación, las exclusiones, el píxel o el WhatsApp y la puja del
- * original, y usa el presupuesto de la campaña. Queda EN PAUSA y sin anuncios.
+ * Copia un conjunto dentro de una campaña que ya existe: hereda la
+ * segmentación, las exclusiones, el píxel o el WhatsApp y la puja del original.
+ * Queda EN PAUSA y sin anuncios, todavía con el nombre del original y, en una
+ * ABO, con su presupuesto: `/copies` no recibe ninguno de los dos
+ * (configurarConjunto los pone enseguida). Quien llama guarda el id antes.
  */
-export async function copiarConjunto(
-  entrada: { cuenta: string; origen: string; campana: string; nombre: string },
-  deps: PublicadorDeps,
-): Promise<{ id: string; renombrado: boolean }> {
+export async function copiarConjunto(entrada: { cuenta: string; origen: string; campana: string }, deps: PublicadorDeps): Promise<{ id: string }> {
   const graph = graphOf(deps, entrada.cuenta);
+  await pedirTurno(graph, entrada.cuenta, "conjunto");
   const copia = await escribir(graph, "copiar conjunto", `${raiz(graph)}/${entrada.origen}/copies`, {
     campaign_id: entrada.campana,
     deep_copy: "false",
@@ -742,15 +777,59 @@ export async function copiarConjunto(
   });
   const id = str(copia.copied_adset_id);
   if (!ID.test(id)) throw errorDeCuerpo(graph, "copiar conjunto", 200, copia);
-  // El conjunto YA existe en Meta: si el nombre no se pudo poner, se sigue con
-  // él (queda con el nombre del original) en vez de dejarlo suelto y sin registro.
-  let renombrado = true;
-  try {
-    await escribir(graph, "nombrar conjunto", `${raiz(graph)}/${id}`, { name: entrada.nombre });
-  } catch {
-    renombrado = false;
+  return { id };
+}
+
+/**
+ * El nombre y, en una ABO, el presupuesto diario del conjunto recién copiado.
+ * Sin presupuesto (CBO) solo cambia el nombre: si Meta no lo acepta se sigue
+ * con el del original (`renombrado: false`). Con presupuesto, un fallo corta:
+ * nadie debe encender un conjunto con el presupuesto de otro.
+ */
+export async function configurarConjunto(
+  entrada: { cuenta: string; id: string; nombre: string; presupuesto: number | null },
+  deps: PublicadorDeps,
+): Promise<{ renombrado: boolean }> {
+  const graph = graphOf(deps, entrada.cuenta);
+  const url = `${raiz(graph)}/${entrada.id}`;
+  if (entrada.presupuesto != null) {
+    await escribir(graph, "presupuesto del conjunto", url, { name: entrada.nombre, daily_budget: String(entrada.presupuesto), status: "PAUSED" });
+    return { renombrado: true };
   }
-  return { id, renombrado };
+  try {
+    await escribir(graph, "nombrar conjunto", url, { name: entrada.nombre });
+    return { renombrado: true };
+  } catch (fallo) {
+    if (fallo instanceof PublicadorError && esFreno(fallo.fallo)) throw fallo;
+    return { renombrado: false };
+  }
+}
+
+/**
+ * ¿Un intento anterior, del que no se supo el resultado, sí creó el conjunto?
+ * Se busca en la campaña uno en pausa, nacido desde ese intento, que sea copia
+ * de `origen` o tenga el nombre pedido, y que no sea de otro renglón.
+ */
+export async function buscarConjuntoCreado(
+  entrada: { cuenta: string; campana: string; origen: string; nombre: string; desde: string; excluir: string[] },
+  deps: PublicadorDeps,
+): Promise<string | null> {
+  const graph = graphOf(deps, entrada.cuenta);
+  const url = new URL(`${cuentaDe(graph, entrada.cuenta)}/adsets`);
+  url.searchParams.set("fields", "id,name,status,created_time,source_adset_id");
+  url.searchParams.set("filtering", filtroIn("campaign.id", [entrada.campana]));
+  url.searchParams.set("limit", "200");
+  // El reloj de Meta y el de Kairo pueden diferir unos segundos.
+  const desde = Date.parse(entrada.desde) - 30_000;
+  const hallado = (await paginas(graph, "conjunto de un intento anterior", url)).find(
+    (f) =>
+      ID.test(str(f.id)) &&
+      !entrada.excluir.includes(str(f.id)) &&
+      str(f.status) === "PAUSED" &&
+      Date.parse(str(f.created_time)) >= desde &&
+      (str(f.source_adset_id) === entrada.origen || str(f.name) === entrada.nombre),
+  );
+  return hallado ? str(hallado.id) : null;
 }
 
 /** Lo que se copia del conjunto original al crear uno de WhatsApp desde cero. */
@@ -774,7 +853,8 @@ export interface ConjuntoWhatsappCreado {
 /**
  * Un conjunto de mensajes a WhatsApp, creado desde cero con la configuración
  * del original (segmentación, exclusiones, meta, puja) dentro de una campaña
- * CBO que ya existe, EN PAUSA y sin anuncios, y con el número elegido.
+ * que ya existe, EN PAUSA y sin anuncios, y con el número elegido. En una ABO
+ * lleva `presupuesto` (diario); en una CBO, ninguno.
  *
  * No se usa `/copies`: Meta no deja cambiar el número de un conjunto que ya
  * existe, y el 17/12/2026 rechazó la copia de un conjunto de WhatsApp de
@@ -786,7 +866,7 @@ export interface ConjuntoWhatsappCreado {
  * intento no duplica.
  */
 export async function crearConjuntoWhatsapp(
-  entrada: { cuenta: string; origen: string; campana: string; nombre: string; numero: string | null },
+  entrada: { cuenta: string; origen: string; campana: string; nombre: string; numero: string | null; presupuesto?: number | null },
   deps: PublicadorDeps,
 ): Promise<ConjuntoWhatsappCreado> {
   const graph = graphOf(deps, entrada.cuenta);
@@ -812,6 +892,7 @@ export async function crearConjuntoWhatsapp(
   for (const campo of ["bid_amount", "daily_min_spend_target", "daily_spend_cap"] as const)
     if (Number(o[campo]) > 0) params[campo] = str(o[campo]);
   if (Object.keys(obj(o.bid_constraints)).length) params.bid_constraints = JSON.stringify(o.bid_constraints);
+  if (entrada.presupuesto != null) params.daily_budget = String(entrada.presupuesto);
   if (o.is_dynamic_creative === true) params.is_dynamic_creative = "true";
 
   const destino = `${cuentaDe(graph, entrada.cuenta)}/adsets`;
@@ -820,13 +901,13 @@ export async function crearConjuntoWhatsapp(
   let sinAtribucionDelOrigen = false;
   if (atribucion.length) {
     try {
-      id = await crear(graph, "crear conjunto", destino, { ...params, attribution_spec: JSON.stringify(atribucion) });
+      id = await crear(graph, entrada.cuenta, "crear conjunto", destino, { ...params, attribution_spec: JSON.stringify(atribucion) });
     } catch (fallo) {
       if (!rechazoDeAtribucion(fallo)) throw fallo;
-      id = await crear(graph, "crear conjunto sin atribución", destino, params);
+      id = await crear(graph, entrada.cuenta, "crear conjunto sin atribución", destino, params);
       sinAtribucionDelOrigen = true;
     }
-  } else id = await crear(graph, "crear conjunto", destino, params);
+  } else id = await crear(graph, entrada.cuenta, "crear conjunto", destino, params);
 
   // El conjunto YA existe: si no se puede leer la atribución que quedó, se sigue sin el dato.
   let quedo: string | null = null;
@@ -840,7 +921,8 @@ export async function crearConjuntoWhatsapp(
   return { id, atribucionOrigen: textoDeAtribucion(atribucion), atribucion: quedo, sinAtribucionDelOrigen };
 }
 
-async function crear(graph: Graph, paso: string, url: string, params: Record<string, string>): Promise<string> {
+async function crear(graph: Graph, cuenta: string, paso: string, url: string, params: Record<string, string>): Promise<string> {
+  await pedirTurno(graph, cuenta, paso === "creativo" || paso === "anuncio" ? paso : "conjunto");
   const cuerpo = await escribir(graph, paso, url, params);
   const id = str(cuerpo.id);
   if (!ID.test(id)) throw errorDeCuerpo(graph, paso, 200, cuerpo);
@@ -865,7 +947,7 @@ async function crearCreativo(
   for (let i = 0; i < formas.length; i++) {
     const forma = formas[i];
     try {
-      return await crear(graph, "creativo", url, creativoNuevo(forma, medio, { nombre: pub.ad_name, textos: pub.textos, simple }));
+      return await crear(graph, pub.account_id, "creativo", url, creativoNuevo(forma, medio, { nombre: pub.ad_name, textos: pub.textos, simple }));
     } catch (fallo) {
       const siguiente = formas[i + 1];
       if (!siguiente || !(fallo instanceof PublicadorError) || fallo.fallo !== "rechazado") throw fallo;
@@ -974,8 +1056,11 @@ async function portadaDeVideo(graph: Graph, pub: Publicacion, video: string, dep
 export interface ResultadoPaso {
   cambios: Partial<Pick<Publicacion, "estado" | "avance" | "video_id" | "image_hash" | "creative_id" | "ad_id" | "error">>;
   seguir: boolean;
-  /** Meta limitó las solicitudes: seguir después de tantos segundos, sin marcar error. */
+  /** Hay que esperar tantos segundos y seguir, sin marcar error. `freno` dice por qué. */
   esperaSeg?: number;
+  freno?: "limite" | "autenticar" | "ritmo";
+  /** El error es pasajero (red, Meta o Drive caídos): vale la pena reintentarlo solo. */
+  pasajero?: boolean;
 }
 
 /** Guarda el avance a mitad de un paso (la subida de un video dura varias llamadas). */
@@ -993,12 +1078,14 @@ const error = (texto: string): ResultadoPaso => ({ cambios: { estado: "error", e
  */
 export async function avanzarPublicacion(
   pub: Publicacion,
-  opciones: { simple?: boolean },
+  opciones: { simple?: boolean; presupuestoMs?: number },
   guardar: GuardarAvance,
   deps: PublicadorDeps,
 ): Promise<ResultadoPaso> {
   const ahora = deps.now ?? Date.now;
-  const limite = ahora() + PRESUPUESTO_MS;
+  const limite = ahora() + (opciones.presupuestoMs ?? PRESUPUESTO_MS);
+  const conjunto = pub.adset_id;
+  if (!conjunto) return error("El conjunto de anuncios nuevo todavía no se creó en Meta.");
   try {
     const graph = graphOf(deps, pub.account_id);
     let videoId = pub.video_id;
@@ -1074,7 +1161,10 @@ export async function avanzarPublicacion(
             cambios: { estado: "error", error: "Meta no pudo procesar el video. Revisa el archivo (formato, códec, duración).", video_id: null, avance: {} },
             seguir: false,
           };
-        if (estado === "procesando") return espera();
+        if (estado === "procesando") {
+          if ((avance.consultas ?? 0) >= CONSULTAS_MAX) return error("Meta lleva demasiado tiempo procesando el video. Pulsa «Reintentar» para volver a consultarlo.");
+          return espera();
+        }
         // La portada se guarda en `image_hash` del renglón: si el paso se corta, no se sube dos veces.
         if (!imageHash) {
           imageHash = await portadaDeVideo(graph, pub, videoId as string, deps);
@@ -1087,7 +1177,7 @@ export async function avanzarPublicacion(
       } else medio = { tipo: "imagen", imageHash: imageHash as string };
 
       // 3. El creativo, con lo que se copia del anuncio plantilla.
-      plantilla = await leerPlantilla(pub.account_id, pub.plantilla_ad_id, deps);
+      plantilla = await plantillaDe(pub, deps);
       creativeId = await crearCreativo(graph, pub, plantilla, medio, opciones.simple);
       await guardar({ creative_id: creativeId });
       if (sinTiempo()) return pausa();
@@ -1097,9 +1187,10 @@ export async function avanzarPublicacion(
     //    primero se mira si ya está en el conjunto.
     //    Se reconoce por su creativo o, si Meta le cambió el id al creativo, por
     //    su nombre (único en el lote) y por haber nacido después que el renglón.
+    //    Si el creativo se creó recién en esta misma llamada, no puede haber ninguno.
     const nombreAnuncio = limpiarNombre(pub.ad_name);
     const nacido = Date.parse(pub.created_at);
-    const yaEsta = (await anunciosPor(graph, pub.account_id, "adset.id", [pub.adset_id])).find(
+    const yaEsta = (pub.creative_id ? await anunciosPor(graph, pub.account_id, "adset.id", [conjunto]) : []).find(
       (f) =>
         str(obj(f.creative).id) === creativeId ||
         (str(f.name) === nombreAnuncio && Number.isFinite(nacido) && Date.parse(str(f.created_time)) >= nacido),
@@ -1108,24 +1199,36 @@ export async function avanzarPublicacion(
       ? str(yaEsta.id)
       : await crear(
           graph,
+          pub.account_id,
           "anuncio",
           `${cuentaDe(graph, pub.account_id)}/ads`,
-          anuncioNuevo(plantilla ?? (await leerPlantilla(pub.account_id, pub.plantilla_ad_id, deps)), {
+          anuncioNuevo(plantilla ?? (await plantillaDe(pub, deps)), {
             nombre: pub.ad_name,
-            adsetId: pub.adset_id,
+            adsetId: conjunto,
             creativeId,
           }),
         );
     return { cambios: { estado: "creado", ad_id: adId, creative_id: creativeId, error: null }, seguir: false };
   } catch (fallo) {
-    // Límite de solicitudes: lo ya subido quedó guardado y nada se creó a medias.
-    // El anuncio no queda en error: la pantalla espera lo que pidió Meta y sigue sola.
-    if (fallo instanceof PublicadorError && fallo.fallo === "limite") return { cambios: {}, seguir: true, esperaSeg: fallo.esperaSeg ?? ESPERA_SIN_DATO_SEG };
-    if (fallo instanceof PublicadorError) return error(fallo.texto);
-    if (fallo instanceof DriveError) return error(textoDeFalloDrive(fallo));
+    // Un freno (límite de Meta, cuenta retenida o el ritmo de Kairo): lo ya subido
+    // quedó guardado y nada se creó a medias. El anuncio no queda en error.
+    if (fallo instanceof PublicadorError && esFreno(fallo.fallo))
+      return { cambios: {}, seguir: true, esperaSeg: fallo.esperaSeg ?? ESPERA_SIN_DATO_SEG, freno: fallo.fallo as ResultadoPaso["freno"] };
+    if (fallo instanceof PublicadorError) return { ...error(fallo.texto), ...(fallo.fallo === "temporal" ? { pasajero: true } : {}) };
+    if (fallo instanceof DriveError)
+      return { ...error(textoDeFalloDrive(fallo)), ...(fallo.fallo === "temporal" || fallo.fallo === "limite" ? { pasajero: true } : {}) };
     console.warn("[publicador] paso:", fallo instanceof Error ? fallo.message : fallo);
-    return error("Algo falló al publicar este anuncio. Vuelve a intentarlo.");
+    return { ...error("Algo falló al publicar este anuncio. Vuelve a intentarlo."), pasajero: true };
   }
+}
+
+/** La plantilla del anuncio; en un lote se lee de Meta una sola vez. */
+async function plantillaDe(pub: Pick<Publicacion, "account_id" | "plantilla_ad_id">, deps: PublicadorDeps): Promise<PlantillaCreativo> {
+  const guardada = deps.plantillas?.get(pub.plantilla_ad_id);
+  if (guardada) return guardada;
+  const plantilla = await leerPlantilla(pub.account_id, pub.plantilla_ad_id, deps);
+  deps.plantillas?.set(pub.plantilla_ad_id, plantilla);
+  return plantilla;
 }
 
 /** ¿El conjunto ya está encendido en Meta? Si no se puede leer, se enciende igual. */
@@ -1158,7 +1261,7 @@ export async function activarPublicacion(
     const graph = graphOf(deps, pub.account_id);
     cuentaDe(graph, pub.account_id);
     if (!pub.ad_id) return { ok: false, texto: "Este anuncio todavía no se creó en Meta." };
-    if (pub.adset_nuevo && !encendidos.has(pub.adset_id)) {
+    if (pub.adset_nuevo && pub.adset_id && !encendidos.has(pub.adset_id)) {
       if (!(await conjuntoEncendido(graph, pub.account_id, pub.adset_id))) await escribir(graph, "activar conjunto", `${raiz(graph)}/${pub.adset_id}`, { status: "ACTIVE" });
       encendidos.add(pub.adset_id);
     }
@@ -1166,7 +1269,7 @@ export async function activarPublicacion(
     return { ok: true };
   } catch (fallo) {
     // Con el límite de Meta no es un error del anuncio: la ruta corta ahí y la pantalla reintenta sola.
-    if (fallo instanceof PublicadorError && fallo.fallo === "limite")
+    if (fallo instanceof PublicadorError && esFreno(fallo.fallo))
       return { ok: false, texto: fallo.texto, esperaSeg: fallo.esperaSeg ?? ESPERA_SIN_DATO_SEG };
     return { ok: false, texto: fallo instanceof PublicadorError ? fallo.texto : "No se pudo activar. Vuelve a intentarlo." };
   }

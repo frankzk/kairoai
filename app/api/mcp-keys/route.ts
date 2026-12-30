@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { Identidad } from "@/lib/auth";
 import { identidadActual } from "@/lib/identidad";
 import { mcpStoresDe } from "@/lib/kairo-mcp-acceso";
-import { nombreDeClave, tiendasDeClave } from "@/lib/kairo-mcp-claves";
+import { nombreDeClave, publicarDeClave, tiendasDeClave } from "@/lib/kairo-mcp-claves";
 import { createMcpKey, listMcpKeys, McpKeysPendientes } from "@/lib/kairo-mcp-claves-db";
 import { registrarEvento } from "@/lib/usuarios";
 
@@ -23,6 +23,12 @@ function quien(): { yo: Identidad } | { error: NextResponse } {
   return { yo };
 }
 
+/** Las tiendas donde quien llama puede publicar: las únicas en las que puede dar ese permiso. */
+const dondePublica = (yo: Identidad): string[] => {
+  const permisos = yo.permisos as string[];
+  return permisos.includes("marketing") && permisos.includes("marketing_publicar") && !permisos.includes("solo_lectura") ? yo.tiendas : [];
+};
+
 // GET: las claves (sin su valor) y las tiendas que quien llama puede dar.
 export async function GET() {
   const acceso = quien();
@@ -33,6 +39,7 @@ export async function GET() {
       available,
       keys,
       tiendas: mcpStoresDe(acceso.yo.tiendas).map((s) => ({ code: s.code, label: s.label })),
+      publicar: mcpStoresDe(dondePublica(acceso.yo)).map((s) => s.code),
     });
   } catch (err) {
     console.error("[mcp-keys GET]", err instanceof Error ? err.message : err);
@@ -40,7 +47,8 @@ export async function GET() {
   }
 }
 
-// POST { nombre, tiendas: string[] } → { key, clave }
+// POST { nombre, tiendas: string[], publicar?: string[] } → { key, clave }
+// `publicar`: tiendas donde la clave además puede crear anuncios en pausa.
 export async function POST(req: NextRequest) {
   const acceso = quien();
   if ("error" in acceso) return acceso.error;
@@ -52,14 +60,17 @@ export async function POST(req: NextRequest) {
   if ("error" in nombre) return reply({ error: nombre.error }, 400);
   const tiendas = tiendasDeClave(body.tiendas, acceso.yo.tiendas);
   if ("error" in tiendas) return reply({ error: tiendas.error }, 400);
+  const publicar = publicarDeClave(body.publicar, tiendas.tiendas, dondePublica(acceso.yo));
+  if ("error" in publicar) return reply({ error: publicar.error }, 403);
   const by = acceso.yo.nombre || `usuario ${acceso.yo.id}`;
   try {
-    const creada = await createMcpKey({ nombre: nombre.nombre, tiendas: tiendas.tiendas, by });
+    const creada = await createMcpKey({ nombre: nombre.nombre, tiendas: tiendas.tiendas, publicar: publicar.publicar, by });
     if ("error" in creada) return reply({ error: creada.error }, 409);
     await registrarEvento(null, by, "clave_mcp_creada", {
       clave_id: creada.key.id,
       nombre: creada.key.nombre,
       tiendas: creada.key.tiendas,
+      ...(creada.key.tiendas_publicar.length ? { publicar: creada.key.tiendas_publicar } : {}),
     });
     return reply(creada, 201);
   } catch (err) {

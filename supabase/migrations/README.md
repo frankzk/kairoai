@@ -23,6 +23,19 @@ primer mensaje; PK `(store_id, icomfly_order_id)`, índice
 service role. No guarda datos del cliente ni el texto de sus mensajes.
 Re-ejecutable.
 
+Cola del Publicador y claves MCP que publican: `20261230120000_marketing_publicador_cola.sql`.
+PENDIENTE de aplicar: va ANTES de publicar el código (la pantalla de antes sigue
+funcionando con ella). Sin ella, Marketing › Publicar dice que falta la migración,
+el cron `marketing-publicador` no hace nada y las claves MCP siguen, todas de solo
+lectura. Crea `marketing_publicador_conjuntos` (los conjuntos nuevos que arma cada
+lote), `marketing_publicador_cuentas` (turno y pausa por cuenta publicitaria) y
+`marketing_publicador_creaciones` (para las 25 creaciones cada 5 minutos); agrega a
+`marketing_publicaciones` `conjunto_id`, `en_cola` (falso en lo anterior: la cola no
+lo toca), `simple`, `intentos` y `siguiente_intento`, y deja `adset_id` sin valor
+hasta que exista el conjunto; agrega `kairo_mcp_keys.tiendas_publicar` (vacío = solo
+lectura) y las funciones `publicador_*`. RLS sin políticas y funciones solo para
+service role. Re-ejecutable.
+
 Claves del conector MCP: `20261204120000_kairo_mcp_keys.sql`.
 Aplicada el 04/12/2026. Sin ella, Usuarios y accesos › Claves para asistentes dice
 "pendiente" y no deja crear claves; el conector MCP sigue funcionando solo con la

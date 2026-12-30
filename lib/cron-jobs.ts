@@ -74,6 +74,8 @@ export const CRON_JOBS: CronJob[] = [
   { name: "finance-index", label: "Índice de Finanzas", everyMinutes: 60 },
   // Reconstrucciones del dataset que quedaron en cola (una a la vez).
   { name: "finance-pendientes", label: "Tabla de Gestión en cola", everyMinutes: 3 },
+  // Anuncios que Marketing › Publicar (o el conector MCP) dejó en la cola.
+  { name: "marketing-publicador", label: "Publicación de anuncios en Meta", everyMinutes: 1 },
   { name: "incidencias", label: "Novedades", everyMinutes: 60 },
   { name: "moovin", label: "Tracking Moovin", everyMinutes: 60 },
   { name: "forza", label: "Tracking Forza (Honduras y El Salvador)", everyMinutes: 60 },

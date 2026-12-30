@@ -74,6 +74,10 @@
       "schedule": "1,11,21,31,41,51 * * * *"
     },
     {
+      "path": "/api/cron/marketing-publicador",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/drop",
       "schedule": "14,29,44,59 * * * *"
     },

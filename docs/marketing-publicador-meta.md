@@ -2,7 +2,7 @@
 
 Cómo replicar en otro sistema lo que hace **Kairo › Marketing › Publicar**. El Publicador toma videos o imágenes y crea en Meta **un anuncio por archivo, siempre en pausa**. Los textos, el botón y el destino se copian de un anuncio que ya existe (la «plantilla»). Activar es un paso aparte.
 
-Esta guía sale del código de Kairo al 22/12/2026 (`lib/marketing-publicador.ts`, `lib/marketing-publicador-server.ts`, `app/api/marketing/publicador/route.ts`). No depende del lenguaje: son llamadas HTTP a la Marketing API de Meta (Graph API). Al final hay una lista de los errores que ya nos pasaron y cómo se resolvieron.
+Esta guía sale del código de Kairo al 30/12/2026 (`lib/marketing-publicador.ts`, `lib/marketing-publicador-cola.ts`, `lib/marketing-publicador-server.ts`, `app/api/marketing/publicador/route.ts`). No depende del lenguaje: son llamadas HTTP a la Marketing API de Meta (Graph API). Al final hay una lista de los errores que ya nos pasaron y cómo se resolvieron.
 
 ---
 
@@ -11,8 +11,8 @@ Esta guía sale del código de Kairo al 22/12/2026 (`lib/marketing-publicador.ts
 1. **Todo nace en pausa**: el conjunto nuevo y cada anuncio (`status: PAUSED`). Activar es un clic aparte, con confirmación.
 2. **Un anuncio por archivo.** Nunca se copia el video ni la imagen de la plantilla, solo sus textos, botón, enlace, página e Instagram.
 3. **Guardar cada id que devuelve Meta antes del paso siguiente** (video, imagen, creativo, anuncio). Si el proceso se corta, se retoma sin crear nada dos veces.
-4. **Nada automático**: sin reintentos solos de cosas que crean, sin carpetas vigiladas, sin cron. Solo se espera solo cuando Meta pide pausa por límite de solicitudes.
-5. **Topes**: 20 anuncios por lote, 50 anuncios por conjunto (límite de Meta), 5 textos principales, 5 títulos y 5 descripciones por anuncio, y de a **2 anuncios a la vez**.
+4. **El trabajo lo hace una cola del servidor**, no el navegador: un cron por minuto toma lo pendiente. Un fallo pasajero se reintenta solo (hasta 5 veces), siempre mirando antes si Meta ya lo creó. Un rechazo espera a una persona.
+5. **Topes**: 20 anuncios por lote en la pantalla (200 por API), 50 anuncios por conjunto (límite de Meta), 5 textos principales, 5 títulos y 5 descripciones por anuncio, **un anuncio a la vez por cuenta** y como mucho **25 creaciones por cuenta cada 5 minutos** (sección 5).
 6. **El token nunca va en la URL ni en los registros**: va en la cabecera `Authorization: Bearer <token>`. Al registrar un error, borra el token del texto.
 
 ---
@@ -96,7 +96,12 @@ GET /act_<CUENTA>/campaigns
     &effective_status=["ACTIVE","PAUSED"]&limit=200
 ```
 
-Una campaña es **CBO** (presupuesto en la campaña) si `daily_budget` o `lifetime_budget` es mayor que 0. Un conjunto nuevo solo se crea dentro de una CBO, porque si no, necesitaría su propio presupuesto.
+Una campaña es **CBO** (presupuesto en la campaña) si `daily_budget` o `lifetime_budget` es mayor que 0. Si no, es **ABO**: cada conjunto lleva el suyo.
+
+- **Conjunto nuevo en una CBO**: no le mandes presupuesto.
+- **Conjunto nuevo en una ABO**: `daily_budget` es obligatorio. `/copies` no lo acepta (la copia nace con el del original), así que inmediatamente después va `POST /<conjunto nuevo>` con `name`, `daily_budget` y `status=PAUSED`. No metas ningún anuncio hasta que Meta lo acepte.
+- El valor va en la **unidad mínima** de la moneda: `1500` son 15,00 USD. Las monedas sin centavos (CRC, CLP, COP…) van enteras: `7500` son 7500 colones.
+- El mínimo de la cuenta se lee con `GET /act_<CUENTA>?fields=min_daily_budget`.
 
 ```
 GET /act_<CUENTA>/adsets
@@ -403,6 +408,7 @@ Lee `error.code`, `error.error_subcode`, `error.is_transient`, `error.error_user
 | **token** | código 190 o HTTP 401 | «El token venció o no es válido.» Hay que generar otro |
 | **permiso** | códigos 3, 10, 200–299, 294 o HTTP 403 | Falta acceso a la cuenta, la página o el Instagram (ver 1.2) |
 | **límite** | códigos 4, 17, 32, 613, 80000–80014 o HTTP 429 | Esperar lo que diga Meta (sección 5) y seguir solo. **No** es un error del anuncio |
+| **autenticar** | código 31 o subcódigo 3858385, aunque diga ser pasajero | Meta retuvo la cuenta. Parar **toda** la cuenta con una espera larga (Kairo: 30 min, y el doble cada vez hasta 4 h) y avisar: puede hacer falta que la persona dueña complete «Autentica tu cuenta» en Ads Manager. No está en la referencia oficial |
 | **temporal** | `is_transient`, códigos 1 y 2, HTTP 5xx o sin respuesta | «No se sabe si lo creó: revisa antes de reintentar.» Por eso el paso 3.8 mira antes de crear |
 | **rechazado** | cualquier otro | «Meta rechazó la solicitud. <error_user_title>: <error_user_msg>» |
 
@@ -425,7 +431,7 @@ Cada respuesta de Meta trae el uso en dos cabeceras:
 - Con el uso **≥ 75 %**, deja más aire entre llamadas. Con **≥ 90 %**, va al mínimo: un tramo de video por llamada y una pausa entre uno y otro.
 - Si Meta frena (error de límite), espera lo que dicen las cabeceras. Si no dicen nada, **5 minutos**: reintentar antes solo suma otro error. Después **sigue solo**, sin marcar el anuncio como error; la pantalla muestra la cuenta regresiva.
 - Al activar: el conjunto nuevo se enciende una sola vez, y si Meta pide 30 s, se esperan 30 s.
-- De a 2 anuncios a la vez y máximo 20 por lote.
+- **Ritmo preventivo por cuenta**, además de lo anterior: un anuncio a la vez y como mucho 25 creaciones (conjunto, creativo o anuncio) en cualquier ventana de 5 minutos. El turno se pide a la base **antes** de cada escritura. Con eso, 200 anuncios tardan al menos 80 minutos.
 
 ---
 
