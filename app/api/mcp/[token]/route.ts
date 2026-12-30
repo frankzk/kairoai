@@ -5,7 +5,8 @@ import { handleMcpRequest, mcpMethodNotAllowed } from "@/lib/kairo-mcp-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+// Encender un lote trabaja hasta 45 s, más lo que tarde el último paso en Meta.
+export const maxDuration = 120;
 
 export const POST = (req: Request, { params }: { params: { token: string } }) =>
   handleMcpRequest(req, params.token);

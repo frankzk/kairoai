@@ -273,11 +273,34 @@ describe("armar un lote", () => {
     expect((await res.json()).error).toMatch(/sin terminar de «a\.mp4»/);
   });
 
-  it("el conjunto que se copia tiene que ser de la campaña de destino", async () => {
-    mocks.meta.leerDestino.mockResolvedValue({ conjunto: { id: "222", nombre: "Conj", campaignId: "999" }, campana: { id: "999", nombre: "Otra", cbo: true }, anuncios: 1 });
-    const res = await POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "x" } })));
-    expect(res.status).toBe(400);
-    expect(mocks.meta.copiarConjunto).not.toHaveBeenCalled();
+  describe("el conjunto que se copia es de otra campaña de la cuenta", () => {
+    const VENTAS = "OUTCOME_SALES";
+    const de = (campana: Record<string, unknown>) =>
+      mocks.meta.leerDestino.mockResolvedValue({
+        conjunto: { id: "222", nombre: "Conj", campaignId: "999", destino: "WEBSITE", whatsapp: null, presupuestoTotal: false },
+        campana: { id: "999", nombre: "Otra", cbo: true, objetivo: VENTAS, ...campana },
+        anuncios: 1,
+      });
+    const armar = () => POST(post(lote({ destino: { tipo: "conjunto_nuevo", campaignId: "111", adsetOrigen: "222", nombre: "x" } })));
+    beforeEach(() => mocks.meta.campanasDestino.mockResolvedValue([{ id: "111", nombre: "Nueva", cbo: true, objetivo: VENTAS, estado: "PAUSED" }]));
+
+    it("vale con el mismo objetivo y el presupuesto en el mismo lugar", async () => {
+      de({});
+      expect((await armar()).status).toBe(200);
+      expect(mocks.db.guardarLote.mock.calls[0][0][0]).toMatchObject({ campaign_id: "111", adset_origen: "222" });
+    });
+
+    it("no vale con otro objetivo, ni de una ABO a una CBO", async () => {
+      de({ objetivo: "OUTCOME_LEADS" });
+      const objetivo = await armar();
+      expect(objetivo.status).toBe(400);
+      expect((await objetivo.json()).error).toMatch(/otro objetivo/);
+      de({ cbo: false });
+      const lugar = await armar();
+      expect(lugar.status).toBe(400);
+      expect((await lugar.json()).error).toMatch(/CBO/);
+      expect(mocks.db.guardarLote).not.toHaveBeenCalled();
+    });
   });
 
   it("ABO: sin presupuesto diario responde 400; con él, el conjunto lo lleva", async () => {

@@ -53,16 +53,58 @@ export function tiendasDeClave(pedidas: unknown, propias: readonly string[]): { 
 }
 
 /**
- * Tiendas donde la clave nueva podrá crear anuncios en pausa. Por defecto,
- * ninguna. Solo dentro de las que la clave lee, y solo si quien la crea
- * también puede publicar en ellas: nadie da un permiso que no tiene.
+ * Tiendas de un permiso que escribe (crear en pausa, u operar en vivo). Por
+ * defecto, ninguna. Solo dentro de las que la clave lee, y solo si quien la crea
+ * también puede hacerlo en ellas: nadie da un permiso que no tiene.
  */
-export function publicarDeClave(pedidas: unknown, tiendas: readonly string[], propias: readonly string[]): { publicar: string[] } | { error: string } {
-  if (pedidas === undefined || pedidas === null) return { publicar: [] };
-  if (!Array.isArray(pedidas) || pedidas.some((c) => typeof c !== "string")) return { error: "Las tiendas donde publica no son válidas." };
+function permisoDeClave(
+  pedidas: unknown,
+  tiendas: readonly string[],
+  propias: readonly string[],
+  textos: { invalidas: string; ajenas: string; sinPermiso: string },
+): { codigos: string[] } | { error: string } {
+  if (pedidas === undefined || pedidas === null) return { codigos: [] };
+  if (!Array.isArray(pedidas) || pedidas.some((c) => typeof c !== "string")) return { error: textos.invalidas };
   const limpias = Array.from(new Set((pedidas as string[]).map((c) => c.trim().toLowerCase())));
-  if (limpias.some((c) => !tiendas.includes(c))) return { error: "Una clave solo puede publicar en tiendas que también lee." };
-  if (limpias.some((c) => !propias.includes(c)))
-    return { error: "Para dar el permiso de publicar necesitas tenerlo tú: «Marketing: publicar anuncios» en esa tienda." };
-  return { publicar: MARKETING_STORE_CODES.filter((c) => limpias.includes(c)) };
+  if (limpias.some((c) => !tiendas.includes(c))) return { error: textos.ajenas };
+  if (limpias.some((c) => !propias.includes(c))) return { error: textos.sinPermiso };
+  return { codigos: MARKETING_STORE_CODES.filter((c) => limpias.includes(c)) };
 }
+
+/** Tiendas donde la clave nueva podrá crear anuncios en pausa. */
+export function publicarDeClave(pedidas: unknown, tiendas: readonly string[], propias: readonly string[]): { publicar: string[] } | { error: string } {
+  const r = permisoDeClave(pedidas, tiendas, propias, {
+    invalidas: "Las tiendas donde publica no son válidas.",
+    ajenas: "Una clave solo puede publicar en tiendas que también lee.",
+    sinPermiso: "Para dar el permiso de publicar necesitas tenerlo tú: «Marketing: publicar anuncios» en esa tienda.",
+  });
+  return "error" in r ? r : { publicar: r.codigos };
+}
+
+/** Tiendas donde la clave nueva podrá activar, pausar, duplicar y cambiar presupuestos en vivo. */
+export function operarDeClave(pedidas: unknown, tiendas: readonly string[], propias: readonly string[]): { operar: string[] } | { error: string } {
+  const r = permisoDeClave(pedidas, tiendas, propias, {
+    invalidas: "Las tiendas donde opera no son válidas.",
+    ajenas: "Una clave solo puede operar en tiendas que también lee.",
+    sinPermiso: "Para dar el permiso de operar en vivo necesitas tener tú «Marketing: publicar anuncios» en esa tienda.",
+  });
+  return "error" in r ? r : { operar: r.codigos };
+}
+
+/** Tope de presupuesto diario (USD) de una clave que no tiene uno propio. */
+export const MCP_TOPE_DIARIO_USD = 300;
+/** Lo más que se le puede dar a una clave. La base tiene el mismo límite. */
+export const MCP_TOPE_DIARIO_MAX_USD = 10_000;
+
+/** El tope de una clave nueva: null = el del servidor. */
+export function topeDeClave(valor: unknown): { tope: number | null } | { error: string } {
+  if (valor === undefined || valor === null || (typeof valor === "string" && !valor.trim())) return { tope: null };
+  const n = typeof valor === "number" ? valor : typeof valor === "string" && /^\d{1,6}([.,]\d{1,2})?$/.test(valor.trim()) ? Number(valor.trim().replace(",", ".")) : NaN;
+  if (!Number.isFinite(n) || n < 1 || n > MCP_TOPE_DIARIO_MAX_USD || Math.abs(n * 100 - Math.round(n * 100)) > 1e-6)
+    return { error: `El tope de presupuesto diario va de 1 a ${MCP_TOPE_DIARIO_MAX_USD} USD.` };
+  return { tope: n };
+}
+
+/** El tope que vale: el de la clave si es válido; si no, el del servidor. */
+export const topeQueVale = (tope: number | null | undefined): number =>
+  typeof tope === "number" && Number.isFinite(tope) && tope > 0 ? Math.min(tope, MCP_TOPE_DIARIO_MAX_USD) : MCP_TOPE_DIARIO_USD;

@@ -22,6 +22,7 @@ import {
   flujoDeArchivo,
   jwtDeCuenta,
   listarCreativos,
+  listarSubcarpetas,
   miniaturaDe,
   olvidarTokenDrive,
   textoDeFalloDrive,
@@ -205,6 +206,14 @@ describe("leer la carpeta", () => {
     expect(r.creativos).toHaveLength(5);
     expect(llamadas).toHaveLength(6); // un token y cinco páginas: no sigue de largo
     expect(new URL(llamadas[2].url).searchParams.get("pageToken")).toBe("p2");
+  });
+
+  it("las subcarpetas del primer nivel, la más reciente primero", async () => {
+    const { fetcher, llamadas } = respuestas([TOKEN, { json: { files: [{ id: "c1", name: "3012", modifiedTime: "2026-12-30T00:00:00Z" }, { name: "sin id" }] } }]);
+    expect(await listarSubcarpetas(CARPETA, { env: ENV, fetcher })).toEqual({ subcarpetas: [{ id: "c1", nombre: "3012", modificada: "2026-12-30T00:00:00Z" }], incompleta: false });
+    const pedido = new URL(llamadas[1].url).searchParams;
+    expect(pedido.get("q")).toBe(`'${CARPETA}' in parents and trashed = false and mimeType = 'application/vnd.google-apps.folder'`);
+    expect(pedido.get("orderBy")).toBe("modifiedTime desc");
   });
 
   it("una carpeta sin compartir avisa con el correo de la cuenta", async () => {

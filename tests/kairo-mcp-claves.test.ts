@@ -7,6 +7,8 @@ import {
   nombreDeClave,
   nuevaClaveMcp,
   tiendasDeClave,
+  topeDeClave,
+  topeQueVale,
 } from "../lib/kairo-mcp-claves";
 
 // ---- Base de mentira: una tabla kairo_mcp_keys en memoria ----
@@ -151,6 +153,16 @@ describe("claves del conector: forma", () => {
   });
 });
 
+describe("tope de presupuesto de una clave", () => {
+  it("vacío es el del servidor; entiende la coma; fuera de 1 a 10 000 no vale", () => {
+    for (const vacio of [undefined, null, "", "  "]) expect(topeDeClave(vacio)).toEqual({ tope: null });
+    expect(topeDeClave("49,50")).toEqual({ tope: 49.5 });
+    expect(topeDeClave(120)).toEqual({ tope: 120 });
+    for (const malo of [0, 0.5, -3, 10_001, "abc", "1e3", NaN, Infinity, {}, true]) expect(topeDeClave(malo)).toHaveProperty("error");
+    expect([topeQueVale(null), topeQueVale(50)]).toEqual([300, 50]);
+  });
+});
+
 describe("claves del conector: base", () => {
   it("guarda la huella, nunca la clave, y la devuelve una sola vez", async () => {
     const creada = await createMcpKey({ nombre: "Grok Bot", tiendas: ["mireva-cr"], by: "Frank" });
@@ -169,7 +181,7 @@ describe("claves del conector: base", () => {
   it("encuentra la clave encendida y deja de encontrarla al apagarla", async () => {
     const creada = await createMcpKey({ nombre: "Grok Bot", tiendas: ["mireva-cr"], by: "Frank" });
     if ("error" in creada) throw new Error(creada.error);
-    expect(await findActiveMcpKey(creada.clave)).toEqual({ id: 1, nombre: "Grok Bot", tiendas: ["mireva-cr"], publicar: [] });
+    expect(await findActiveMcpKey(creada.clave)).toEqual({ id: 1, nombre: "Grok Bot", tiendas: ["mireva-cr"], publicar: [], operar: [], tope: null });
     expect(await findActiveMcpKey(nuevaClaveMcp().clave)).toBeNull();
     const apagada = await revokeMcpKey(1, "Miriam", new Date("2026-12-05T10:00:00Z"));
     expect(apagada).toMatchObject({ revoked_at: "2026-12-05T10:00:00.000Z", revoked_by: "Miriam" });
@@ -357,6 +369,25 @@ describe("/api/mcp-keys", () => {
     expect(res.status).toBe(201);
     expect((await res.json()).key).toMatchObject({ tiendas: ["mireva-cr", "mireva-hn"], tiendas_publicar: ["mireva-cr"] });
     expect(db.events.at(-1)?.[3]).toMatchObject({ publicar: ["mireva-cr"] });
+  });
+
+  it("operar en vivo es otro permiso: no viene con el de publicar, solo lo da quien publica y queda anotado con su tope", async () => {
+    const pedir = (extra: Record<string, unknown>) => POST(req("POST", { nombre: "Grok Bot", tiendas: ["mireva-cr"], ...extra }));
+    expect((await pedir({ operar: ["mireva-cr"] })).status).toBe(403);
+    db.identity = { ...admin, permisos: [...admin.permisos, "marketing_publicar"] };
+    expect((await pedir({ operar: ["mireva-hn"] })).status).toBe(403); // la clave no lee Honduras
+    expect((await pedir({ operar: ["mireva-cr"], tope_diario_usd: 50_000 })).status).toBe(400);
+    expect(db.rows).toHaveLength(0);
+
+    const soloPublica = await (await pedir({ publicar: ["mireva-cr"] })).json();
+    expect((await findActiveMcpKey(soloPublica.clave))?.operar).toEqual([]);
+    const res = await pedir({ operar: ["mireva-cr"], tope_diario_usd: "80" });
+    expect(res.status).toBe(201);
+    const opera = await res.json();
+    expect(opera.key).toMatchObject({ tiendas_publicar: [], tiendas_operar: ["mireva-cr"], presupuesto_max_diario_usd: 80 });
+    expect(await findActiveMcpKey(opera.clave)).toMatchObject({ publicar: [], operar: ["mireva-cr"], tope: 80 });
+    expect(db.events.at(-1)?.[3]).toMatchObject({ operar: ["mireva-cr"], tope_diario_usd: 80 });
+    expect((await (await GET()).json()).tope).toEqual({ defecto: 300, maximo: 10_000 });
   });
 
   it("apaga una clave y lo deja anotado", async () => {

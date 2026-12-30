@@ -277,14 +277,18 @@ export async function proximoTurno(storeId: number, cuenta: string): Promise<num
   return iso ? Date.parse(iso) : null;
 }
 
-/** Descarta lo que falta de un lote (lo que se está trabajando ahora termina su paso). Devuelve cuántos. */
-export async function cancelarLoRestante(storeId: number, lote: string, ahora = Date.now()): Promise<number> {
+/**
+ * Descarta lo que falta de un lote (lo que se está trabajando ahora termina su
+ * paso). `estados`: cuáles; por defecto, todo lo que sigue en marcha. Lo que ya
+ * tiene anuncio en Meta no se toca. Devuelve cuántos.
+ */
+export async function cancelarLoRestante(storeId: number, lote: string, ahora = Date.now(), estados: readonly EstadoPublicacion[] = EN_MARCHA): Promise<number> {
   const { data, error } = await getDB()
     .from(TABLA)
     .update({ estado: "cancelado", error: null, updated_at: new Date(ahora).toISOString() })
     .eq("store_id", storeId)
     .eq("lote", lote)
-    .in("estado", EN_MARCHA)
+    .in("estado", [...estados])
     .is("ad_id", null)
     .or(`tomado_hasta.is.null,tomado_hasta.lt.${new Date(ahora).toISOString()}`)
     .select("id");

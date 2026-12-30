@@ -4,11 +4,12 @@
 //
 // Solo servidor (firma la sesión de servicio): no importar desde el navegador.
 import { firmarSesion, SESSION_COOKIE } from "./auth";
-import { handleMcpBody, mcpTokenFrom, mcpTokenOk } from "./kairo-mcp";
+import { handleMcpBody, mcpTokenFrom, mcpTokenOk, type McpTool } from "./kairo-mcp";
 import { mcpBaseUrl, mcpClaims, mcpPuedeLeer, mcpStores, mcpStoresDe, MCP_SESSION_S } from "./kairo-mcp-acceso";
-import { esClaveMcp } from "./kairo-mcp-claves";
+import { esClaveMcp, MCP_TOPE_DIARIO_USD, topeQueVale } from "./kairo-mcp-claves";
 import { findActiveMcpKey, touchMcpKey } from "./kairo-mcp-claves-db";
 import { MARKETING_TOOLS, type MarketingReader, type McpStore } from "./kairo-mcp-marketing";
+import { instruccionesDeOperar, OPERADOR_TOOLS, type McpOperadorContext } from "./kairo-mcp-operador";
 import { instruccionesDePublicar, PUBLICADOR_TOOLS } from "./kairo-mcp-publicador";
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -110,6 +111,10 @@ type Acceso =
       stores: McpStore[];
       /** Tiendas donde además puede crear anuncios en pausa (permiso marketing_publicar). Vacío = solo lectura. */
       publicar: McpStore[];
+      /** Tiendas donde opera en vivo: activar, pausar, duplicar y presupuestos. Vacío = no opera. */
+      operar: McpStore[];
+      /** Lo más, en USD al día, que puede poner o encender por campaña o conjunto. */
+      tope: number;
       quien: string;
       /** Quién queda anotado en lo que crea. */
       autor: string;
@@ -123,13 +128,13 @@ type Acceso =
  *    una con sus tiendas, que se apagan desde la misma pantalla;
  *  - la de la variable KAIRO_MCP_TOKEN (32 caracteres o más), si existe:
  *    siempre de solo lectura.
- * Publicar (crear anuncios en pausa) es aparte: solo las claves a las que se
- * les marcó, y nunca en una tienda que la clave no lee.
+ * Publicar (crear anuncios en pausa) y operar en vivo son dos permisos aparte:
+ * solo las claves a las que se les marcó, y nunca en una tienda que no leen.
  */
 export async function mcpAcceso(provided: string | null, env: Record<string, string | undefined> = process.env): Promise<Acceso> {
   if (!provided) return { ok: false, status: 401 };
   if (mcpTokenOk(provided, env.KAIRO_MCP_TOKEN))
-    return { ok: true, stores: mcpStores(env.KAIRO_MCP_STORES), publicar: [], quien: "variable", autor: "mcp-0:variable", keyId: null };
+    return { ok: true, stores: mcpStores(env.KAIRO_MCP_STORES), publicar: [], operar: [], tope: MCP_TOPE_DIARIO_USD, quien: "variable", autor: "mcp-0:variable", keyId: null };
   if (!esClaveMcp(provided)) return { ok: false, status: 401 };
   try {
     const key = await findActiveMcpKey(provided);
@@ -139,6 +144,8 @@ export async function mcpAcceso(provided: string | null, env: Record<string, str
       ok: true,
       stores,
       publicar: mcpStoresDe(key.publicar.filter((c) => key.tiendas.includes(c))),
+      operar: mcpStoresDe(key.operar.filter((c) => key.tiendas.includes(c))),
+      tope: topeQueVale(key.tope),
       quien: `clave#${key.id}`,
       autor: `mcp-${key.id}:${key.nombre}`.slice(0, 200),
       keyId: key.id,
@@ -167,14 +174,14 @@ export async function handleMcpRequest(req: Request, pathToken?: string | null):
     return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "JSON inválido." } }, 400);
   }
 
-  const { stores, publicar, autor } = acceso;
+  const { stores, publicar, operar, tope, autor, keyId } = acceso;
   const started = Date.now();
-  const ctx = { stores, publicar, autor, read: marketingReader(stores.map((s) => s.code)) };
-  // Sin el permiso, las herramientas de publicar no existen: ni se listan ni se pueden llamar.
-  const reply = publicar.length
-    ? await handleMcpBody(body, [...MARKETING_TOOLS, ...PUBLICADOR_TOOLS], ctx, instruccionesDePublicar(publicar))
-    : await handleMcpBody(body, MARKETING_TOOLS, ctx);
-  // Auditoría mínima: quién, qué pidió y cuánto tardó. Nunca la clave ni los datos.
+  const ctx: McpOperadorContext = { stores, publicar, operar, tope, autor, keyId, read: marketingReader(stores.map((s) => s.code)) };
+  // Sin su permiso, las herramientas de publicar o de operar no existen: ni se listan ni se pueden llamar.
+  const tools: McpTool<McpOperadorContext>[] = [...MARKETING_TOOLS, ...(publicar.length ? PUBLICADOR_TOOLS : []), ...(operar.length ? OPERADOR_TOOLS : [])];
+  const extra = (publicar.length ? instruccionesDePublicar(publicar, operar.length > 0) : "") + (operar.length ? instruccionesDeOperar(operar, tope) : "");
+  const reply = await handleMcpBody(body, tools, ctx, extra);
+  // Registro mínimo: quién, qué pidió y cuánto tardó. Nunca la clave ni los datos.
   console.info(`[mcp] ${acceso.quien} ${metodos(body)} ${Date.now() - started}ms`);
   if (acceso.keyId != null) await touchMcpKey(acceso.keyId);
   if (reply === null) return new Response(null, { status: 202, headers: NO_STORE });

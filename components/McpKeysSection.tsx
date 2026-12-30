@@ -8,7 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 
 // Claves para asistentes (conector MCP, lib/kairo-mcp.ts). Todas leen Marketing;
-// crear anuncios en pausa es un permiso aparte, por tienda, apagado de entrada.
+// crear anuncios en pausa y operar pauta en vivo son dos permisos aparte, por
+// tienda, apagados de entrada. Los que ponen presupuestos llevan un tope diario.
 // Vive en Usuarios y accesos: una clave es el acceso de un asistente, como un
 // usuario es el de una persona. Cada clave se muestra UNA vez, al crearla, y se
 // apaga desde aquí cuando haga falta.
@@ -20,6 +21,10 @@ interface Clave {
   tiendas: string[];
   /** Tiendas donde además puede crear anuncios en pausa. */
   tiendas_publicar?: string[];
+  /** Tiendas donde activa, pausa, duplica campañas y cambia presupuestos en vivo. */
+  tiendas_operar?: string[];
+  /** Tope diario propio, en USD. null = el del servidor. */
+  presupuesto_max_diario_usd?: number | null;
   created_by: string;
   created_at: string;
   last_used_at: string | null;
@@ -30,6 +35,14 @@ interface Tienda {
   code: string;
   label: string;
 }
+
+/** Los permisos y el tope vienen al crear y al listar; al apagar, la respuesta no los trae. */
+const permisosDe = ({ tiendas_publicar, tiendas_operar, presupuesto_max_diario_usd }: Clave) => ({
+  tiendas_publicar,
+  tiendas_operar,
+  presupuesto_max_diario_usd,
+});
+const usd = (n: number) => `$${n.toLocaleString("es-CR", { maximumFractionDigits: 2 })}`;
 
 const FOCO = "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/30";
 
@@ -53,6 +66,44 @@ async function copiarTexto(texto: string): Promise<boolean> {
   }
 }
 
+/** Un permiso de la clave nueva, tienda por tienda. */
+function Permiso({
+  titulo,
+  tiendas,
+  marcadas,
+  cambiar,
+  ayuda,
+}: {
+  titulo: string;
+  tiendas: Tienda[];
+  marcadas: string[];
+  cambiar: (fn: (prev: string[]) => string[]) => void;
+  ayuda?: string;
+}) {
+  return (
+    <fieldset className="min-w-0 text-sm">
+      <legend className="mb-1 text-muted-foreground">{titulo}</legend>
+      <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-1">
+        {tiendas.map((t) => (
+          <label key={t.code} className="flex cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              className={`h-3.5 w-3.5 accent-primary ${FOCO}`}
+              checked={marcadas.includes(t.code)}
+              onChange={(e) => cambiar((prev) => (e.target.checked ? [...prev, t.code] : prev.filter((c) => c !== t.code)))}
+            />
+            {t.label}
+          </label>
+        ))}
+        {tiendas.length === 0 && (
+          <span className="text-xs text-muted-foreground">Elige primero una tienda que pueda leer.</span>
+        )}
+      </div>
+      {ayuda && <p className="text-xs text-muted-foreground">{ayuda}</p>}
+    </fieldset>
+  );
+}
+
 export default function McpKeysSection() {
   const [claves, setClaves] = useState<Clave[] | null>(null);
   const [tiendas, setTiendas] = useState<Tienda[]>([]);
@@ -65,6 +116,9 @@ export default function McpKeysSection() {
   const [nombre, setNombre] = useState("");
   const [elegidas, setElegidas] = useState<string[]>([]);
   const [publica, setPublica] = useState<string[]>([]);
+  const [opera, setOpera] = useState<string[]>([]);
+  const [tope, setTope] = useState("");
+  const [limites, setLimites] = useState({ defecto: 300, maximo: 10000 });
   const [guardando, setGuardando] = useState(false);
   const [errorForm, setErrorForm] = useState("");
   // Clave recién creada: se muestra UNA vez para copiarla.
@@ -89,11 +143,13 @@ export default function McpKeysSection() {
         keys?: Clave[];
         tiendas?: Tienda[];
         publicar?: string[];
+        tope?: { defecto: number; maximo: number };
       };
       if (!res.ok) throw new Error(j.error ?? "No se pudieron leer las claves.");
       setClaves(j.keys ?? []);
       setTiendas(j.tiendas ?? []);
       setPuedeDar(j.publicar ?? []);
+      if (j.tope) setLimites(j.tope);
       setPendiente(j.available === false);
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudieron leer las claves.");
@@ -109,12 +165,16 @@ export default function McpKeysSection() {
     setNombre("");
     setElegidas(tiendas.map((t) => t.code));
     setPublica([]);
+    setOpera([]);
+    setTope("");
     setErrorForm("");
     setCreando(true);
   }
 
-  /** Solo se publica en tiendas que la clave también lee. */
+  /** Solo se publica y se opera en tiendas que la clave también lee. */
   const publicables = tiendas.filter((t) => puedeDar.includes(t.code) && elegidas.includes(t.code));
+  const marcadas = (lista: string[]) => publicables.map((t) => t.code).filter((c) => lista.includes(c));
+  const ponePresupuestos = marcadas(publica).length > 0 || marcadas(opera).length > 0;
 
   async function crear(e: FormEvent) {
     e.preventDefault();
@@ -124,7 +184,13 @@ export default function McpKeysSection() {
       const res = await fetch("/api/mcp-keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ nombre, tiendas: elegidas, publicar: publicables.map((t) => t.code).filter((c) => publica.includes(c)) }),
+        body: JSON.stringify({
+          nombre,
+          tiendas: elegidas,
+          publicar: marcadas(publica),
+          operar: marcadas(opera),
+          ...(ponePresupuestos && tope.trim() ? { tope_diario_usd: tope.trim() } : {}),
+        }),
       });
       const j = (await res.json().catch(() => ({}))) as { error?: string; key?: Clave; clave?: string };
       if (!res.ok || !j.key || !j.clave) throw new Error(j.error ?? "No se pudo crear la clave.");
@@ -148,7 +214,7 @@ export default function McpKeysSection() {
       if (!res.ok || !j.key) throw new Error(j.error ?? "No se pudo apagar la clave.");
       setClaves((prev) => {
         const resto = (prev ?? []).filter((k) => k.id !== clave.id);
-        return [...resto.filter((k) => !k.revoked_at), { ...clave, ...j.key!, tiendas_publicar: clave.tiendas_publicar }, ...resto.filter((k) => k.revoked_at)];
+        return [...resto.filter((k) => !k.revoked_at), { ...clave, ...j.key!, ...permisosDe(clave) }, ...resto.filter((k) => k.revoked_at)];
       });
       setPorApagar(null);
     } catch (err) {
@@ -170,8 +236,8 @@ export default function McpKeysSection() {
           </h2>
           <p className="text-sm text-muted-foreground">
             Con una clave, un asistente externo (tu bot, por ejemplo) lee los datos de Marketing de las tiendas que
-            elijas. Nunca ve datos de clientes. Si se lo permites, también crea anuncios en pausa; activarlos lo hace
-            siempre una persona.
+            elijas. Nunca ve datos de clientes. Aparte, y solo si se lo permites, crea anuncios en pausa u opera la pauta
+            en vivo: activar, pausar, duplicar campañas y cambiar presupuestos.
           </p>
           <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             Dirección del conector:
@@ -278,27 +344,37 @@ export default function McpKeysSection() {
                   </div>
                 </fieldset>
                 {puedeDar.length > 0 && (
-                  <fieldset className="min-w-0 text-sm">
-                    <legend className="mb-1 text-muted-foreground">Puede crear anuncios en pausa en (opcional)</legend>
-                    <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-1">
-                      {publicables.map((t) => (
-                        <label key={t.code} className="flex cursor-pointer items-center gap-1.5">
-                          <input
-                            type="checkbox"
-                            className={`h-3.5 w-3.5 accent-primary ${FOCO}`}
-                            checked={publica.includes(t.code)}
-                            onChange={(e) =>
-                              setPublica((prev) => (e.target.checked ? [...prev, t.code] : prev.filter((c) => c !== t.code)))
-                            }
-                          />
-                          {t.label}
-                        </label>
-                      ))}
-                      {publicables.length === 0 && (
-                        <span className="text-xs text-muted-foreground">Elige primero una tienda que pueda leer.</span>
-                      )}
-                    </div>
-                  </fieldset>
+                  <>
+                    <Permiso
+                      titulo="Puede crear anuncios en pausa en (opcional)"
+                      tiendas={publicables}
+                      marcadas={publica}
+                      cambiar={setPublica}
+                    />
+                    <Permiso
+                      titulo="Puede activar, pausar, duplicar campañas y cambiar presupuestos en (opcional)"
+                      tiendas={publicables}
+                      marcadas={opera}
+                      cambiar={setOpera}
+                      ayuda="En vivo: gasta dinero real. Cada cambio queda anotado con el nombre de la clave."
+                    />
+                    {ponePresupuestos && (
+                      <label className="block w-full max-w-xs space-y-1 text-sm">
+                        <span className="text-muted-foreground">Tope diario por campaña o conjunto, en USD</span>
+                        <Input
+                          value={tope}
+                          onChange={(e) => setTope(e.target.value)}
+                          inputMode="decimal"
+                          placeholder={String(limites.defecto)}
+                          maxLength={9}
+                          aria-describedby="ayuda-tope-mcp"
+                        />
+                        <span id="ayuda-tope-mcp" className="block text-xs text-muted-foreground">
+                          Vacío: {usd(limites.defecto)}. No puede poner ni encender un presupuesto mayor.
+                        </span>
+                      </label>
+                    )}
+                  </>
                 )}
                 <div className="ml-auto flex gap-2">
                   <Button type="button" variant="ghost" size="sm" onClick={() => setCreando(false)}>
@@ -360,16 +436,30 @@ export default function McpKeysSection() {
                           {k.tiendas.map((c) => etiqueta.get(c) ?? c).join(", ")}
                         </td>
                         <td className="min-w-[9rem] max-w-[14rem] px-4 py-3 text-xs">
+                          {!k.tiendas_publicar?.length && !k.tiendas_operar?.length && (
+                            <span className="text-muted-foreground">Solo lectura</span>
+                          )}
                           {k.tiendas_publicar?.length ? (
-                            <>
-                              Lee y crea anuncios en pausa
+                            <div>
+                              Crea anuncios en pausa
                               <div className="text-muted-foreground">
                                 {k.tiendas_publicar.map((c) => etiqueta.get(c) ?? c).join(", ")}
                               </div>
-                            </>
-                          ) : (
-                            <span className="text-muted-foreground">Solo lectura</span>
-                          )}
+                            </div>
+                          ) : null}
+                          {k.tiendas_operar?.length ? (
+                            <div className="mt-1.5 first:mt-0">
+                              <span className="font-medium text-amber-400">Opera en vivo</span>
+                              <div className="text-muted-foreground">
+                                {k.tiendas_operar.map((c) => etiqueta.get(c) ?? c).join(", ")}
+                              </div>
+                            </div>
+                          ) : null}
+                          {k.tiendas_publicar?.length || k.tiendas_operar?.length ? (
+                            <div className="mt-1.5 tabular-nums text-muted-foreground">
+                              Tope: {usd(k.presupuesto_max_diario_usd ?? limites.defecto)} al día
+                            </div>
+                          ) : null}
                         </td>
                         <td className="px-4 py-3 text-xs">
                           {apagada ? (

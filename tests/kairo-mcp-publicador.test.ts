@@ -4,11 +4,11 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
-  clave: null as null | { id: number; nombre: string; tiendas: string[]; publicar: string[] },
+  clave: null as null | { id: number; nombre: string; tiendas: string[]; publicar: string[]; operar: string[]; tope: number | null },
   cola: { crearLote: vi.fn(), estadoDeLotes: vi.fn(), reintentarFallidos: vi.fn() },
-  db: { leerLote: vi.fn(), publicacionesEnMarcha: vi.fn(), publicadosPorMd5: vi.fn() },
+  db: { leerLote: vi.fn(), publicacionesEnMarcha: vi.fn(), publicadosPorMd5: vi.fn(), cancelarLoRestante: vi.fn() },
   meta: { cuentasDelPublicador: vi.fn(), campanasDestino: vi.fn(), conjuntosDestino: vi.fn(), anunciosDeCampana: vi.fn(), activarPublicacion: vi.fn() },
-  drive: { listarCreativos: vi.fn(), driveConfigurado: vi.fn() },
+  drive: { listarCreativos: vi.fn(), listarSubcarpetas: vi.fn(), driveConfigurado: vi.fn() },
 }));
 vi.mock("../lib/kairo-mcp-claves-db", async (original) => ({
   ...(await original<typeof import("../lib/kairo-mcp-claves-db")>()),
@@ -25,7 +25,8 @@ import { PublicadorError } from "../lib/marketing-publicador-server";
 
 const LECTURA = 7;
 const CLAVE = `kmcp_${"a".repeat(43)}`;
-const PUBLICAR = ["marketing_pub_listar_recursos", "marketing_pub_crear_lote", "marketing_pub_estado_lote", "marketing_pub_reintentar_fallidos"];
+const PUBLICAR = ["marketing_pub_listar_recursos", "marketing_pub_crear_lote", "marketing_pub_estado_lote", "marketing_pub_reintentar_fallidos", "marketing_pub_cancelar_lote"];
+const OPERAR = ["marketing_pub_activar_lote", "marketing_ads_cambiar_estado", "marketing_ads_actualizar_presupuesto", "marketing_pub_duplicar_campana"];
 const LOTE = "0f0f0f0f-0000-4000-8000-000000000001";
 const pedir = async (method: string, params: unknown = {}) => {
   const res = await handleMcpRequest(
@@ -38,8 +39,8 @@ const llamar = async (name: string, args: unknown = {}) => {
   const texto = r.result?.content?.[0]?.text ?? r.error?.message ?? "";
   return { error: Boolean(r.error || r.result?.isError), texto, datos: texto.startsWith("{") ? JSON.parse(texto) : null };
 };
-const soloLee = { id: 2, nombre: "Lector", tiendas: ["mireva-cr", "mireva-hn"], publicar: [] };
-const publica = { id: 3, nombre: "Grok Bot", tiendas: ["mireva-cr", "mireva-hn"], publicar: ["mireva-hn"] };
+const soloLee = { id: 2, nombre: "Lector", tiendas: ["mireva-cr", "mireva-hn"], publicar: [], operar: [], tope: null };
+const publica = { id: 3, nombre: "Grok Bot", tiendas: ["mireva-cr", "mireva-hn"], publicar: ["mireva-hn"], operar: [], tope: null };
 const ARCHIVOS = ["1AbCdEfGhIjKlMnOpQrStUvWxYz012345", "1AbCdEfGhIjKlMnOpQrStUvWxYz012346"];
 const LOTE_ABO = {
   ad_account_id: "act_977543905316404",
@@ -62,18 +63,18 @@ beforeEach(() => {
 });
 
 describe("lectura contra escritura", () => {
-  it("una clave de solo lectura no ve ni puede llamar las herramientas de publicar", async () => {
+  it("una clave de solo lectura no ve ni puede llamar las de publicar ni las de operar", async () => {
     m.clave = { ...soloLee };
     const { result } = await pedir("tools/list");
     expect(result.tools).toHaveLength(LECTURA);
     expect(result.tools.every((t: { annotations: { readOnlyHint: boolean } }) => t.annotations.readOnlyHint)).toBe(true);
-    for (const nombre of PUBLICAR) expect((await llamar(nombre, LOTE_ABO)).error).toBe(true);
+    for (const nombre of [...PUBLICAR, ...OPERAR]) expect((await llamar(nombre, LOTE_ABO)).error).toBe(true);
     expect(m.cola.crearLote).not.toHaveBeenCalled();
     expect(m.meta.cuentasDelPublicador).not.toHaveBeenCalled();
     expect((await pedir("initialize", { protocolVersion: "2025-06-18" })).result.instructions).toMatch(/solo lectura/);
   });
 
-  it("una clave con el permiso ve las 7 de lectura y las 4 de publicar, marcadas como corresponde", async () => {
+  it("una clave con el permiso de publicar ve las 7 de lectura y las 5 de publicar; ninguna de operar", async () => {
     const { result } = await pedir("tools/list");
     expect(result.tools.map((t: { name: string }) => t.name).slice(LECTURA)).toEqual(PUBLICAR);
     const marca = (n: string) => result.tools.find((t: { name: string }) => t.name === n).annotations;
@@ -82,7 +83,10 @@ describe("lectura contra escritura", () => {
     expect(marca("marketing_pub_estado_lote").readOnlyHint).toBe(true);
     const { instructions } = (await pedir("initialize", { protocolVersion: "2025-06-18" })).result;
     expect(instructions).toMatch(/EN PAUSA en Mireva Honduras/);
-    expect(instructions).not.toMatch(/de solo lectura/);
+    expect(instructions).toMatch(/No puede activar/);
+    expect(instructions).not.toMatch(/de solo lectura|EN VIVO/);
+    for (const nombre of OPERAR) expect((await llamar(nombre, { lote_id: LOTE })).error).toBe(true);
+    expect(m.meta.activarPublicacion).not.toHaveBeenCalled();
   });
 
   it("el permiso es por tienda: no publica en una que solo lee", async () => {
@@ -98,9 +102,9 @@ describe("lectura contra escritura", () => {
     expect(acceso.ok && acceso.publicar).toEqual([]);
   });
 
-  it("la clave de la variable de entorno nunca publica", async () => {
+  it("la clave de la variable de entorno nunca publica ni opera", async () => {
     const acceso = await mcpAcceso("v".repeat(40), { KAIRO_MCP_TOKEN: "v".repeat(40) });
-    expect(acceso.ok && acceso.publicar).toEqual([]);
+    expect(acceso.ok && [acceso.publicar, acceso.operar]).toEqual([[], []]);
   });
 });
 
@@ -124,6 +128,18 @@ describe("crear un lote", () => {
       { store: "mireva-hn" },
     ]);
     expect(r.datos).toMatchObject({ lote_id: LOTE, encolados: 2, estado_al_crearse: "PAUSED", daily_budget_por_conjunto: "USD 15,00" });
+  });
+
+  it("el presupuesto de cada conjunto nuevo no pasa del tope de la clave (300 USD si no tiene uno)", async () => {
+    await llamar("marketing_pub_crear_lote", LOTE_ABO);
+    const deTodas = m.cola.crearLote.mock.calls[0][0].revisarPresupuesto;
+    expect(await deTodas(30_000, "USD")).toBeNull();
+    expect(await deTodas(30_001, "USD")).toMatch(/pasa del tope de esta clave: USD 300,00/);
+    m.clave = { ...publica, tope: 20 };
+    await llamar("marketing_pub_crear_lote", LOTE_ABO);
+    expect(await m.cola.crearLote.mock.calls[1][0].revisarPresupuesto(2_001, "USD")).toMatch(/USD 20,00/);
+    // Sin la moneda no se puede comparar: no pasa.
+    expect(await deTodas(100, null)).toMatch(/no se puede comprobar/);
   });
 
   it("dice qué falta o sobra, sin llegar a la cola", async () => {
@@ -189,24 +205,60 @@ describe("seguir un lote", () => {
   });
 });
 
+describe("cancelar un lote", () => {
+  const fila = (extra: Record<string, unknown>) => ({ lote: LOTE, account_id: "9", estado: "descartado", ad_id: null, ...extra });
+  beforeEach(() => {
+    m.cola.estadoDeLotes.mockResolvedValue([{ lote: LOTE, avisos: ["Quedó un conjunto vacío."] }]);
+  });
+
+  it("descarta los pendientes y con error; lo creado en Meta sigue, y repetir no rompe nada", async () => {
+    m.db.leerLote.mockResolvedValue([fila({}), fila({}), fila({ estado: "creado", ad_id: "70" }), fila({ estado: "subiendo" })]);
+    m.db.cancelarLoRestante.mockResolvedValueOnce(2).mockResolvedValue(0);
+    const { datos } = await llamar("marketing_pub_cancelar_lote", { lote_id: LOTE });
+    expect(m.db.cancelarLoRestante).toHaveBeenCalledWith(2, LOTE, expect.any(Number), ["pendiente", "error"]);
+    expect(datos).toMatchObject({ descartados: 2, siguen_en_curso: 1, ya_creados_en_meta: 1, avisos: ["Quedó un conjunto vacío."] });
+    const otra = await llamar("marketing_pub_cancelar_lote", { lote_id: LOTE });
+    expect(otra.error).toBe(false);
+    expect(otra.datos.descartados).toBe(0);
+  });
+
+  it("con solo_pendientes=false alcanza también lo que se está subiendo", async () => {
+    m.db.leerLote.mockResolvedValue([fila({})]);
+    m.db.cancelarLoRestante.mockResolvedValue(1);
+    await llamar("marketing_pub_cancelar_lote", { lote_id: LOTE, solo_pendientes: false });
+    expect(m.db.cancelarLoRestante.mock.calls[0][3]).toEqual(["pendiente", "error", "subiendo", "procesando"]);
+    expect((await llamar("marketing_pub_cancelar_lote", { lote_id: LOTE, solo_pendientes: "no" })).texto).toMatch(/true o false/);
+  });
+
+  it("un lote de otra tienda no existe", async () => {
+    m.db.leerLote.mockResolvedValue([]);
+    expect((await llamar("marketing_pub_cancelar_lote", { lote_id: LOTE })).texto).toMatch(/no existe/);
+    expect(m.db.cancelarLoRestante).not.toHaveBeenCalled();
+  });
+});
+
 describe("listar recursos", () => {
   it("cuentas; con campaña, sus conjuntos y plantillas, y si pide presupuesto; con carpeta, los archivos", async () => {
     m.meta.campanasDestino.mockResolvedValue([{ id: "112", nombre: "ABO", estado: "ACTIVE", cbo: false }]);
     m.meta.conjuntosDestino.mockResolvedValue([{ id: "223", nombre: "Base", estado: "ACTIVE", destino: "WEBSITE", whatsapp: null, presupuesto: 2000, presupuestoTotal: false }]);
-    m.meta.anunciosDeCampana.mockResolvedValue([{ id: "333", nombre: "P", estado: "ACTIVE", conjuntoId: "223", plantilla: { destino: "web" }, identidad: { acceso: "si" } }, { id: "334", nombre: "No sirve", plantilla: null }]);
+    m.meta.anunciosDeCampana.mockResolvedValue([{ id: "333", nombre: "P", estado: "ACTIVE", conjuntoId: "223", plantilla: { destino: "web", cuerpos: ["Texto"], titulos: ["Título"], descripciones: [], boton: { type: "SHOP_NOW" }, enlace: "https://tienda.test/p" }, identidad: { acceso: "si" } }, { id: "334", nombre: "No sirve", plantilla: null }]);
     m.drive.listarCreativos.mockResolvedValue({ creativos: [{ id: ARCHIVOS[0], name: "a.mp4", tipo: "video", md5: "m1", modifiedTime: "2026-12-29T00:00:00Z", proporcion: "9:16", problemas: [] }, { id: ARCHIVOS[1], name: "b.mp4", tipo: "video", md5: "m2", modifiedTime: "2026-12-30T00:00:00Z", proporcion: "9:16", problemas: [] }], incompleta: false });
     m.db.publicadosPorMd5.mockResolvedValue(new Map([["m1", { veces: 1, ultimo: { fecha: "2026-12-20T00:00:00Z" } }]]));
+    m.drive.listarSubcarpetas.mockResolvedValue({ subcarpetas: [{ id: ARCHIVOS[1], nombre: "3012", modificada: "2026-12-30T00:00:00Z" }], incompleta: false });
     const { datos } = await llamar("marketing_pub_listar_recursos", { ad_account_id: "977543905316404", campaign_id: "112", carpeta_drive: `https://drive.google.com/drive/folders/${ARCHIVOS[0]}` });
     expect(datos.campana).toMatchObject({ presupuesto_en: "conjuntos (ABO)", conjunto_nuevo: "daily_budget obligatorio." });
     expect(datos.conjuntos[0]).toMatchObject({ conjunto_id: "223", daily_budget: { valor: 2000, texto: "USD 20,00" } });
     expect(datos.anuncios_plantilla).toHaveLength(1);
+    // Lo que heredaría un anuncio nuevo, para revisarlo antes de publicar.
+    expect(datos.anuncios_plantilla[0]).toMatchObject({ textos_principales: ["Texto"], titulos: ["Título"], descripciones: [], cta: "SHOP_NOW", enlace: "https://tienda.test/p" });
+    expect(datos.subcarpetas).toEqual([{ drive_folder_id: ARCHIVOS[1], nombre: "3012", modificado: "2026-12-30T00:00:00Z" }]);
     // Los más recientes primero, con lo ya publicado marcado.
     expect(datos.archivos.map((a: { nombre: string; ya_publicado: string | null }) => [a.nombre, Boolean(a.ya_publicado)])).toEqual([["b.mp4", false], ["a.mp4", true]]);
     expect((await llamar("marketing_pub_listar_recursos", { ad_account_id: "123" })).texto).toMatch(/no es de esta tienda/);
   });
 });
 
-it("el conector no puede activar anuncios: ni una herramienta ni una importación", async () => {
+it("con el permiso de publicar no se puede activar anuncios: ni una herramienta ni una importación", async () => {
   for (const archivo of ["lib/kairo-mcp-publicador.ts", "lib/kairo-mcp-server.ts", "lib/kairo-mcp.ts"])
     expect(readFileSync(archivo, "utf8")).not.toMatch(/activarPublicacion|status:\s*"ACTIVE"/);
   const { result } = await pedir("tools/list");
