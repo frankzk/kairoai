@@ -48,11 +48,13 @@ export const idMeta = (v: unknown, campo: string): string => {
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-function tiendaDe(args: Args, ctx: McpPublicadorContext): McpStore {
+/** La tienda del pedido. Consultar también se puede en las tiendas donde la clave solo opera; crear, no. */
+function tiendaDe(args: Args, ctx: McpPublicadorContext, consulta = false): McpStore {
   const pedida = texto(args.tienda).toLowerCase();
-  if (!pedida && ctx.publicar.length === 1) return ctx.publicar[0];
-  const tienda = ctx.publicar.find((s) => s.code === pedida);
-  if (!tienda) throw new McpToolError(`Esta clave puede publicar en: ${ctx.publicar.map((s) => `"${s.code}" (${s.label})`).join(", ")}. Indica «tienda» con uno de esos códigos.`);
+  const suyas = consulta ? [...ctx.publicar, ...(ctx.operar ?? []).filter((o) => !ctx.publicar.some((p) => p.code === o.code))] : ctx.publicar;
+  if (!pedida && suyas.length === 1) return suyas[0];
+  const tienda = suyas.find((s) => s.code === pedida);
+  if (!tienda) throw new McpToolError(`Esta clave puede ${consulta ? "consultar esto" : "publicar"} en: ${suyas.map((s) => `"${s.code}" (${s.label})`).join(", ")}. Indica «tienda» con uno de esos códigos.`);
   return tienda;
 }
 
@@ -85,7 +87,7 @@ function carpetaDe(args: Args, tienda: McpStore): string | null {
 /* ------------------------------------------------------ 1. Listar recursos */
 
 async function listarRecursos(args: Args, ctx: McpPublicadorContext) {
-  const tienda = tiendaDe(args, ctx);
+  const tienda = tiendaDe(args, ctx, true);
   const deps: PublicadorDeps = { store: tienda.code };
   const cuentas = await cuentasDelPublicador(deps);
   const cuentaId = texto(args.ad_account_id) ? idMeta(args.ad_account_id, "ad_account_id") : null;
@@ -324,7 +326,7 @@ export const loteId = (args: Args): string => {
 export const NO_EXISTE = "Ese lote no existe en esta tienda.";
 
 async function estado(args: Args, ctx: McpPublicadorContext) {
-  const storeId = marketingStoreInfo(tiendaDe(args, ctx).code).id;
+  const storeId = marketingStoreInfo(tiendaDe(args, ctx, true).code).id;
   if (!texto(args.lote_id)) {
     const lotes = await estadoDeLotes(storeId, await publicacionesEnMarcha(storeId));
     return { lotes_en_curso: lotes.map((l) => resumenDe(l, "resumen")) };

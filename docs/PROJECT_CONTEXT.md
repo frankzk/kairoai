@@ -1769,11 +1769,15 @@ JSON-RPC 2.0 y respuesta JSON, sin sesiones ni streaming (`GET` responde 405).
     tipo, no se toca.
   - **Tope:** `presupuesto_max_diario_usd` por clave (vacío = 300 USD al día; máximo
     10 000), por campaña o conjunto. Vale para lo que pone (también al crear un lote)
-    y para lo que enciende: una CBO, un conjunto ABO o los conjuntos que arrancarían
-    con una campaña ABO. Un presupuesto total no se puede comparar: lo enciende una
-    persona. Otra moneda se convierte con la tasa de Marketing; sin tasa vigente se
-    rechaza (`lib/kairo-mcp-tope.ts`). Pausar no tiene tope. No limita la suma de
+    y para lo que enciende: cuenta el presupuesto que se gastaría, esté en el
+    conjunto o en la campaña (un anuncio dentro de una CBO de 2 000 USD no se enciende
+    con un tope de 300), y los conjuntos que arrancarían con una campaña ABO. Un presupuesto total no se puede comparar: lo enciende una
+    persona. Otra moneda se convierte con la tasa de Marketing; sin tasa se
+    rechaza (`lib/kairo-mcp-tope.ts`; la tasa que fijó el equipo no vence). Pausar no tiene tope. No limita la suma de
     varias campañas.
+  - **Duplicar no deja dos:** cada copia nace con la marca de su renglón de auditoría
+    en el nombre. Repetir el mismo pedido sigue con la copia que quedó a medias.
+  - Una clave que solo opera ve además las dos herramientas de consulta del Publicador.
   - **Auditoría:** `kairo_mcp_audit_log`, un renglón por escritura, guardado ANTES
     de escribir. `ok` null = no se supo el resultado. Si no se puede guardar, no se
     escribe (`lib/kairo-mcp-auditoria.ts`). No tiene pantalla. Los cambios de

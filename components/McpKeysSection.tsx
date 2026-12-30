@@ -81,7 +81,7 @@ function Permiso({
   ayuda?: string;
 }) {
   return (
-    <fieldset className="min-w-0 text-sm">
+    <fieldset className="w-full min-w-0 text-sm">
       <legend className="mb-1 text-muted-foreground">{titulo}</legend>
       <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-1">
         {tiendas.map((t) => (

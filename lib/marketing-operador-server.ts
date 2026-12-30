@@ -36,6 +36,8 @@ export interface RecursoMeta {
   efectivo: string;
   /** En un conjunto o un anuncio. */
   campaignId: string | null;
+  /** En un anuncio. */
+  adsetId: string | null;
   /** Presupuesto diario propio (unidad mínima); null si no tiene. */
   diario: number | null;
   /** Tiene un presupuesto TOTAL propio. */
@@ -46,7 +48,7 @@ export interface RecursoMeta {
 const CAMPOS: Record<TipoMeta, string> = {
   campaign: "id,name,account_id,status,effective_status,daily_budget,lifetime_budget,objective",
   adset: "id,name,account_id,campaign_id,status,effective_status,daily_budget,lifetime_budget,optimization_goal",
-  ad: "id,name,account_id,campaign_id,status,effective_status,creative{id}",
+  ad: "id,name,account_id,campaign_id,adset_id,status,effective_status,creative{id}",
 };
 const PROPIO: Record<TipoMeta, string> = { campaign: "objective", adset: "optimization_goal", ad: "creative" };
 
@@ -57,6 +59,7 @@ const recursoDe = (f: Json, tipo: TipoMeta): RecursoMeta => ({
   estado: str(f.status),
   efectivo: str(f.effective_status),
   campaignId: tipo === "campaign" ? null : str(f.campaign_id) || null,
+  adsetId: tipo === "ad" ? str(f.adset_id) || null : null,
   diario: tipo === "ad" ? null : positivo(f.daily_budget),
   total: tipo !== "ad" && positivo(f.lifetime_budget) != null,
 });
@@ -81,15 +84,21 @@ export async function leerRecurso(cuenta: string, tipo: TipoMeta, id: string, de
   return recursoDe(f, tipo);
 }
 
-/** Los conjuntos de una campaña que empiezan a gastar en cuanto ella se enciende (los que no están en pausa por sí mismos). */
-export async function conjuntosQueGastarian(cuenta: string, campana: string, deps: PublicadorDeps): Promise<RecursoMeta[]> {
+const PAGINA = 200;
+/** Las páginas que lee `paginas` como mucho, llenas: puede haber más sin leer. */
+const CONJUNTOS_MAX = PAGINA * 5;
+
+/** Los conjuntos de una campaña que empiezan a gastar en cuanto ella se enciende (los que no están en pausa por sí mismos). null = son demasiados para leerlos todos. */
+export async function conjuntosQueGastarian(cuenta: string, campana: string, deps: PublicadorDeps): Promise<RecursoMeta[] | null> {
   const graph = graphOf(deps, cuenta);
   const url = new URL(`${raiz(graph)}/${campana}/adsets`);
   url.searchParams.set("fields", CAMPOS.adset);
   // Con la campaña en pausa sus conjuntos encendidos están en CAMPAIGN_PAUSED.
   url.searchParams.set("effective_status", JSON.stringify(["ACTIVE", "PAUSED", "CAMPAIGN_PAUSED", "IN_PROCESS", "WITH_ISSUES"]));
-  url.searchParams.set("limit", "200");
-  return (await paginas(graph, "conjuntos de la campaña", url)).map((f) => recursoDe(f, "adset")).filter((c) => c.estado === "ACTIVE");
+  url.searchParams.set("limit", String(PAGINA));
+  const filas = await paginas(graph, "conjuntos de la campaña", url);
+  if (filas.length >= CONJUNTOS_MAX) return null;
+  return filas.map((f) => recursoDe(f, "adset")).filter((c) => c.estado === "ACTIVE");
 }
 
 /** Meta contesta `success: true` a un cambio. Con otra cosa no se sabe si quedó. */
@@ -110,16 +119,16 @@ export function ponerPresupuesto(cuenta: string, id: string, diario: number, dep
 /**
  * Copia una campaña SIN sus conjuntos ni anuncios (`deep_copy: false`), en pausa.
  * Hereda objetivo, categorías especiales, puja y presupuesto de la original. Sale
- * con el nombre de ella y una marca; configurarCampana pone lo pedido enseguida.
+ * con el nombre de ella y la marca del pedido; configurarCampana pone lo pedido enseguida.
  * https://developers.facebook.com/docs/marketing-api/reference/ad-campaign-group/copies/
  */
-export async function copiarCampana(cuenta: string, base: string, deps: PublicadorDeps): Promise<string> {
+export async function copiarCampana(cuenta: string, base: string, marca: string, deps: PublicadorDeps): Promise<string> {
   const graph = graphOf(deps, cuenta);
   await pedirTurno(graph, cuenta, "conjunto");
   const copia = await escribir(graph, "copiar campaña", `${raiz(graph)}/${base}/copies`, {
     deep_copy: "false",
     status_option: "PAUSED",
-    rename_options: JSON.stringify({ rename_strategy: "ONLY_TOP_LEVEL_RENAME", rename_suffix: " - copia Kairo" }),
+    rename_options: JSON.stringify({ rename_strategy: "ONLY_TOP_LEVEL_RENAME", rename_suffix: marca }),
   });
   const id = str(copia.copied_campaign_id);
   if (!ID.test(id)) throw new PublicadorError("temporal", "Meta no dijo el id de la campaña nueva.");
@@ -136,24 +145,17 @@ export function configurarCampana(entrada: { cuenta: string; id: string; nombre:
 }
 
 /**
- * Se perdió la respuesta de la copia: ¿la creó? Solo cuenta una campaña en pausa,
- * nacida en ese momento, copiada de esa misma y que antes no estaba. Con más de
- * una candidata no se adivina.
+ * Se perdió la respuesta de una copia: ¿la creó? Cada pedido pone su propia marca
+ * en el nombre, así que nunca se toma la copia de otro pedido.
  */
-export async function buscarCopia(entrada: { cuenta: string; base: string; desde: number; conocidas: ReadonlySet<string> }, deps: PublicadorDeps): Promise<string | null> {
+export async function buscarCopia(entrada: { cuenta: string; base: string; marca: string }, deps: PublicadorDeps): Promise<string | null> {
   const graph = graphOf(deps, entrada.cuenta);
   const url = new URL(`${cuentaDe(graph, entrada.cuenta)}/campaigns`);
-  url.searchParams.set("fields", "id,name,status,source_campaign_id,created_time");
+  url.searchParams.set("fields", "id,name,status,source_campaign_id");
   url.searchParams.set("effective_status", JSON.stringify(["PAUSED", "IN_PROCESS"]));
   url.searchParams.set("limit", "200");
-  const halladas = (await paginas(graph, "campaña de un intento anterior", url)).filter(
-    (f) =>
-      ID.test(str(f.id)) &&
-      !entrada.conocidas.has(str(f.id)) &&
-      str(f.source_campaign_id) === entrada.base &&
-      str(f.status) === "PAUSED" &&
-      // El reloj de Meta y el de Kairo pueden diferir unos segundos.
-      Date.parse(str(f.created_time)) >= entrada.desde - 30_000,
+  const hallada = (await paginas(graph, "campaña de un intento anterior", url)).find(
+    (f) => ID.test(str(f.id)) && str(f.source_campaign_id) === entrada.base && str(f.status) === "PAUSED" && str(f.name).endsWith(entrada.marca),
   );
-  return halladas.length === 1 ? str(halladas[0].id) : null;
+  return hallada ? str(hallada.id) : null;
 }

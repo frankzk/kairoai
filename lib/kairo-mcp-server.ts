@@ -176,9 +176,10 @@ export async function handleMcpRequest(req: Request, pathToken?: string | null):
 
   const { stores, publicar, operar, tope, autor, keyId } = acceso;
   const started = Date.now();
-  const ctx: McpOperadorContext = { stores, publicar, operar, tope, autor, keyId, read: marketingReader(stores.map((s) => s.code)) };
+  const ctx: McpOperadorContext = { stores, publicar, operar, tope, autor, keyId, inicio: started, read: marketingReader(stores.map((s) => s.code)) };
   // Sin su permiso, las herramientas de publicar o de operar no existen: ni se listan ni se pueden llamar.
-  const tools: McpTool<McpOperadorContext>[] = [...MARKETING_TOOLS, ...(publicar.length ? PUBLICADOR_TOOLS : []), ...(operar.length ? OPERADOR_TOOLS : [])];
+  // Quien solo opera necesita las dos que consultan (recursos y estado de un lote), sin poder crear.
+  const tools: McpTool<McpOperadorContext>[] = [...MARKETING_TOOLS, ...(publicar.length ? PUBLICADOR_TOOLS : operar.length ? PUBLICADOR_TOOLS.filter((t) => !t.escribe) : []), ...(operar.length ? OPERADOR_TOOLS : [])];
   const extra = (publicar.length ? instruccionesDePublicar(publicar, operar.length > 0) : "") + (operar.length ? instruccionesDeOperar(operar, tope) : "");
   const reply = await handleMcpBody(body, tools, ctx, extra);
   // Registro mínimo: quién, qué pidió y cuánto tardó. Nunca la clave ni los datos.

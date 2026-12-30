@@ -4,7 +4,7 @@
 //
 // Una cuenta en otra moneda se convierte con la misma tasa que usa Marketing:
 // Hacienda para colones y la que fijó el equipo para la moneda de la tienda. Sin
-// una tasa vigente no se adivina: el cambio se rechaza.
+// una tasa no se adivina: el cambio se rechaza.
 import { factorDeMoneda, presupuestoEnTexto } from "./marketing-publicador";
 import { readCharlieConfig, storeUsdRate } from "./marketing-charlie-settings";
 import type { UsdRate } from "./marketing-charlie-types";
@@ -29,7 +29,7 @@ export async function excedeElTope(tienda: string, minimo: number, moneda: strin
   const tope = presupuestoEnTexto(Math.round(topeUsd * 100), "USD");
   const usd = await presupuestoEnUsd(tienda, minimo, moneda).catch(() => null);
   if (usd == null)
-    return `Esta clave tiene un tope de ${tope} al día y Kairo no tiene ahora una tasa de cambio vigente para ${moneda ?? "la moneda de esa cuenta"}: no se puede comprobar. Lo tiene que hacer una persona.`;
+    return `Esta clave tiene un tope de ${tope} al día y Kairo no tiene ahora una tasa de cambio para ${moneda ?? "la moneda de esa cuenta"}: no se puede comprobar. Lo tiene que hacer una persona.`;
   if (usd <= topeUsd + 1e-9) return null;
   const pedido = presupuestoEnTexto(minimo, moneda);
   return `${pedido} al día${moneda === "USD" ? "" : ` (cerca de ${presupuestoEnTexto(Math.round(usd * 100), "USD")})`} pasa del tope de esta clave: ${tope} al día por campaña o conjunto. Más que eso lo cambia una persona.`;

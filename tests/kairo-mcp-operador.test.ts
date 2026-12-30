@@ -56,6 +56,8 @@ vi.mock("../lib/db", () => ({
         update: (c: Fila) => ((cambios = c), q),
         select: () => q,
         limit: () => q,
+        order: () => q,
+        contains: (k: string, v: Fila) => (filtros.push((f) => Object.entries(v).every(([c, x]) => (f[k] as Fila)?.[c] === x)), q),
         eq: (k: string, v: unknown) => (filtros.push((f) => f[k] === v), q),
         lt: (k: string, v: number) => (filtros.push((f) => Number(f[k]) < v), q),
         gte: (k: string, v: string) => (filtros.push((f) => String(f[k]) >= v), q),
@@ -96,7 +98,7 @@ const poner = (tipo: Objeto["tipo"], id: string, extra: Fila = {}) =>
     account_id: CUENTA,
     status: "PAUSED",
     effective_status: "PAUSED",
-    ...(tipo === "campaign" ? { objective: "OUTCOME_SALES" } : tipo === "adset" ? { campaign_id: "10", optimization_goal: "OFFSITE_CONVERSIONS" } : { campaign_id: "10", creative: { id: "1" } }),
+    ...(tipo === "campaign" ? { objective: "OUTCOME_SALES" } : tipo === "adset" ? { campaign_id: "10", optimization_goal: "OFFSITE_CONVERSIONS" } : { campaign_id: "10", adset_id: "11", creative: { id: "1" } }),
     ...extra,
   } as Objeto);
 const contesta = (json: unknown, status = 200) => new Response(JSON.stringify(json), { status, headers: { "content-type": "application/json" } });
@@ -118,7 +120,7 @@ async function meta(entrada: string | URL | Request, init?: RequestInit): Promis
     let respuesta: Fila = { success: true };
     if (borde === "copies") {
       const nueva = String(900 + objetos.size);
-      poner("campaign", nueva, { ...objetos.get(id), id: nueva, name: `${objetos.get(id)?.name} - copia Kairo`, status: "PAUSED", effective_status: "PAUSED", source_campaign_id: id, created_time: new Date().toISOString() });
+      poner("campaign", nueva, { ...objetos.get(id), id: nueva, name: `${objetos.get(id)?.name}${JSON.parse(params.rename_options).rename_suffix}`, status: "PAUSED", effective_status: "PAUSED", source_campaign_id: id, created_time: new Date().toISOString() });
       respuesta = { copied_campaign_id: nueva, ad_object_ids: [] };
     } else Object.assign(objetos.get(id) as Objeto, params);
     if (falla === "hecho") throw new TypeError("fetch failed");
@@ -198,8 +200,11 @@ describe("quién puede operar", () => {
     const propias = result.tools.filter((t: { name: string }) => OPERAR.includes(t.name));
     expect(propias.map((t: { name: string }) => t.name)).toEqual(OPERAR);
     expect(propias.every((t: { annotations: Fila }) => t.annotations.readOnlyHint === false && t.annotations.destructiveHint === true)).toBe(true);
-    // Operar no trae publicar.
-    expect(result.tools.some((t: { name: string }) => t.name === "marketing_pub_crear_lote")).toBe(false);
+    // Operar no trae publicar: solo las dos que consultan.
+    const delPublicador = result.tools.map((t: { name: string }) => t.name).filter((n: string) => n.startsWith("marketing_pub_") && !OPERAR.includes(n));
+    expect(delPublicador).toEqual(["marketing_pub_listar_recursos", "marketing_pub_estado_lote"]);
+    expect((await llamar("marketing_pub_listar_recursos")).error).toBe(false);
+    expect((await llamar("marketing_pub_crear_lote", {})).error).toBe(true);
     const { instructions } = (await pedir("initialize", { protocolVersion: "2025-06-18" })).result;
     expect(instructions).toMatch(/EN VIVO en Mireva Honduras/);
     expect(instructions).toMatch(/USD 300,00/);
@@ -249,15 +254,36 @@ describe("encender y pausar", () => {
   it("no enciende por encima del tope: CBO, conjunto y los conjuntos que arrancarían con una ABO", async () => {
     m.clave = { ...m.clave, tope: 30 };
     expect((await estado({ tipo: "campaign", ids: ["20"], estado: "ACTIVE" })).datos.resultados[0].error).toMatch(/USD 50,00 al día pasa del tope/);
+    // Lo que cuelga de ella gastaría ese mismo presupuesto.
+    expect((await estado({ tipo: "adset", ids: ["21"], estado: "ACTIVE" })).datos.resultados[0].error).toMatch(/Gasta el presupuesto de «campaign 20» \(20\).*tope/);
+    poner("ad", "22", { campaign_id: "20", adset_id: "21" });
+    expect((await estado({ tipo: "ad", ids: ["22"], estado: "ACTIVE" })).datos.resultados[0].error).toMatch(/tope/);
     // Con todos sus conjuntos en pausa, encender la ABO no gasta.
     expect((await estado({ tipo: "campaign", ids: ["10"], estado: "ACTIVE" })).datos.cambiados).toBe(1);
     poner("campaign", "10");
     poner("adset", "14", { status: "ACTIVE", effective_status: "CAMPAIGN_PAUSED", daily_budget: "4000" });
     expect((await estado({ tipo: "campaign", ids: ["10"], estado: "ACTIVE" })).datos.resultados[0].error).toMatch(/arrancaría con ella/);
-    const conjuntos = (await estado({ tipo: "adset", ids: ["11", "21"], estado: "ACTIVE" })).datos;
-    expect(conjuntos.cambiados).toBe(2);
+    poner("ad", "16", { adset_id: "14" });
+    expect((await estado({ tipo: "ad", ids: ["16", "12"], estado: "ACTIVE" })).datos).toMatchObject({ cambiados: 1, con_error: 1 });
+    expect((await estado({ tipo: "adset", ids: ["11"], estado: "ACTIVE" })).datos.cambiados).toBe(1);
     poner("adset", "15", { lifetime_budget: "900" });
     expect((await estado({ tipo: "adset", ids: ["15"], estado: "ACTIVE" })).datos.resultados[0].error).toMatch(/presupuesto total/);
+    poner("campaign", "40", { lifetime_budget: "900", status: "ACTIVE" });
+    poner("adset", "41", { campaign_id: "40" });
+    expect((await estado({ tipo: "adset", ids: ["41"], estado: "ACTIVE" })).datos.resultados[0].error).toMatch(/presupuesto total/);
+    // Sin saber qué presupuesto gastaría, no se enciende.
+    poner("adset", "42", { campaign_id: "10" });
+    expect((await estado({ tipo: "adset", ids: ["42"], estado: "ACTIVE" })).datos.resultados[0].error).toMatch(/no dice con qué presupuesto/);
+  });
+
+  it("varias llamadas en una petición comparten el tiempo: la que ya no cabe no cambia nada", async () => {
+    const reloj = vi.spyOn(Date, "now");
+    const real = Date.now();
+    reloj.mockReturnValueOnce(real - 60_000).mockReturnValue(real);
+    const r = await estado({ tipo: "ad", ids: ["12"], estado: "PAUSED" });
+    reloj.mockRestore();
+    expect(r.texto).toMatch(/demasiadas llamadas juntas/);
+    expect(escrituras).toEqual([]);
   });
 
   it("pausar se puede siempre, aunque pase del tope o la cola esté detenida", async () => {
@@ -390,20 +416,37 @@ describe("duplicar una campaña", () => {
     expect(escrituras.map((e) => e.ruta)).toEqual(["10/copies", datos.campaign_id]);
   });
 
-  it("sin confirmación no repite sola: el mismo pedido queda frenado 10 minutos", async () => {
+  it("sin confirmación, el mismo pedido se frena 10 minutos; después copia solo si de verdad no existe", async () => {
     fallas = [{ ruta: /copies$/, con: "red" }];
     expect((await duplicar()).texto).toMatch(/no confirmó la copia/);
     expect((await duplicar()).texto).toMatch(/hace menos de 10 minutos/);
     expect(escrituras).toHaveLength(1);
+    m.auditoria.forEach((a) => (a.created_at = "2026-12-01T00:00:00Z"));
+    expect((await duplicar()).error).toBe(false);
+    expect(escrituras.filter((e) => e.ruta === "10/copies")).toHaveLength(2);
     // Un rechazo claro sí se puede volver a pedir.
     fallas = [{ ruta: /copies$/, con: RECHAZO }];
     expect((await duplicar({ nombre_campana: "Dos" })).error).toBe(true);
     expect((await duplicar({ nombre_campana: "Dos" })).error).toBe(false);
   });
 
-  it("si la copia no se deja configurar, dice su id y que no se repita", async () => {
-    fallas = [{ ruta: /^9\d\d$/, con: RECHAZO }];
-    expect((await duplicar()).texto).toMatch(/campaign_id 9\d\d.*No la dupliques otra vez/);
+  it("si la copia quedó a medias, repetir el pedido sigue con ella aunque pasen días: nunca hay dos", async () => {
+    fallas = [{ ruta: /^9\d\d$/, con: LIMITE }];
+    const primera = await duplicar();
+    expect(primera.texto).toMatch(/campaign_id 9\d\d.*Repite el mismo pedido/);
+    m.auditoria.forEach((a) => (a.created_at = "2026-12-01T00:00:00Z"));
+    const { datos } = await duplicar();
+    expect(primera.texto).toContain(datos.campaign_id);
+    expect(objetos.get(datos.campaign_id)?.name).toBe("Testeo enero");
+    expect(escrituras.filter((e) => e.ruta === "10/copies")).toHaveLength(1);
+  });
+
+  it("dos pedidos a la vez de la misma base no se quedan con la copia del otro", async () => {
+    fallas = [{ ruta: /copies$/, con: "red" }];
+    const [a, b] = await Promise.all([duplicar({ nombre_campana: "A" }), duplicar({ nombre_campana: "B" })]);
+    expect([a.error, b.error].sort()).toEqual([false, true]);
+    const buena = a.error ? b : a;
+    expect(objetos.get(buena.datos.campaign_id)?.name).toBe(buena.datos.nombre);
   });
 
   it("espera su turno en el ritmo de creaciones de la cuenta", async () => {
@@ -452,6 +495,20 @@ describe("encender un lote", () => {
     const { datos } = await activar();
     expect(datos).toMatchObject({ activados: 0, ya_estaban_encendidos: 1, fallidos: [{ ad_id: "102" }] });
     expect(escrituras).toEqual([]);
+  });
+
+  it("tampoco enciende en un conjunto que ya existía si su campaña pasa del tope", async () => {
+    m.clave = { ...m.clave, tope: 30 };
+    m.lote = [fila(1, { adset_nuevo: false, adset_id: "21", campaign_id: "20" })];
+    expect((await activar()).datos.fallidos[0].error).toMatch(/tope/);
+    expect(escrituras).toEqual([]);
+  });
+
+  it("no revive lo que alguien pausó después de encenderlo: lo dice", async () => {
+    m.lote = [fila(1, { estado: "activo" }), fila(2)];
+    const { datos } = await activar();
+    expect(datos).toMatchObject({ ya_activos: 0, pausados_despues: ["101"], activados: 1 });
+    expect(escrituras.map((e) => e.ruta)).toEqual(["11", "102"]);
   });
 
   it("si Meta frena, lo que falta queda pendiente para repetir; si no se puede anotar, no enciende nada", async () => {

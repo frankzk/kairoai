@@ -12,9 +12,6 @@ import { getDB } from "./db";
 import { PublicadorError } from "./marketing-publicador-server";
 
 const TABLA = "kairo_mcp_audit_log";
-/** Dos pedidos iguales de duplicar en este tiempo son uno repetido. */
-export const REPETIDO_MS = 10 * 60_000;
-
 export type TipoMeta = "campaign" | "adset" | "ad";
 type Datos = Record<string, string | number | boolean | null>;
 
@@ -46,7 +43,7 @@ export class Auditor {
   caido = false;
   constructor(private readonly quien: QuienOpera) {}
 
-  private async abrir(e: Escritura): Promise<number> {
+  async abrir(e: Escritura): Promise<number> {
     const { quien } = this;
     try {
       const { data, error } = await getDB()
@@ -98,42 +95,40 @@ export class Auditor {
   }
 
   /**
-   * Igual, para algo que no se puede repetir (duplicar una campaña): si el mismo
-   * pedido ya se hizo o sigue en curso, no escribe y lanza `repetido`.
+   * Los pedidos anteriores de duplicar esa misma campaña con ese nombre que
+   * salieron bien o de los que no se supo el final. Si no se puede saber, no se
+   * escribe: el renglón ya abierto se cierra y lanza.
    */
-  async escribirUnaVez<T>(
-    e: Escritura & { clave: string },
-    repetido: string,
-    escritura: () => Promise<T>,
-    alTerminar?: (r: T) => { id?: string; despues?: Datos },
-  ): Promise<T> {
-    const renglon = await this.abrir(e);
-    let otro: boolean;
+  async copiasPrevias(renglon: number, base: string, nombre: string): Promise<Array<{ id: number; ok: boolean | null; campana: string; edadMs: number }>> {
     try {
       const { data, error } = await getDB()
         .from(TABLA)
-        .select("id,ok,after_json")
+        .select("id,ok,resource_id,after_json,created_at")
         .eq("store_id", this.quien.storeId)
         .eq("tool_name", this.quien.herramienta)
         .eq("meta_account_id", this.quien.cuenta)
-        .gte("created_at", new Date(Date.now() - REPETIDO_MS).toISOString())
+        .contains("before_json", { campaign_base_id: base })
         .lt("id", renglon)
+        .order("id", { ascending: false })
         .limit(200);
       if (error) throw new Error(String(error.code ?? "error"));
-      otro = ((data ?? []) as Array<{ ok: boolean | null; after_json: Datos | null }>).some((f) => f.ok !== false && f.after_json?.[e.clave] === e.despues[e.clave]);
+      return ((data ?? []) as Array<{ id: number; ok: boolean | null; resource_id: string; after_json: Datos | null; created_at: string }>)
+        .filter((f) => f.ok !== false && String(f.after_json?.nombre ?? "").toLowerCase() === nombre.toLowerCase())
+        .map((f) => ({ id: Number(f.id), ok: f.ok, campana: String(f.resource_id), edadMs: Date.now() - Date.parse(f.created_at) }));
     } catch (error) {
       console.error("[mcp] auditoría sin leer:", error instanceof Error ? error.message : "error");
-      await this.cerrar(renglon, { ok: false, error_text: "No se pudo comprobar si ya se había pedido. No se escribió en Meta." });
+      await this.descartar(renglon, "No se pudo comprobar si ya se había pedido. No se escribió en Meta.");
       throw new SinAuditoria();
     }
-    if (otro) {
-      await this.cerrar(renglon, { ok: false, error_text: "Pedido repetido. No se escribió en Meta." });
-      throw new PublicadorError("datos", repetido, 409);
-    }
-    return this.completar(renglon, escritura, alTerminar);
   }
 
-  private async completar<T>(renglon: number, escritura: () => Promise<T>, alTerminar?: (r: T) => { id?: string; despues?: Datos }): Promise<T> {
+  /** Cierra un renglón que al final no escribió nada en Meta. */
+  descartar(renglon: number, motivo: string): Promise<void> {
+    return this.cerrar(renglon, { ok: false, error_text: motivo.slice(0, 700) });
+  }
+
+  /** Hace la escritura de un renglón ya abierto y anota cómo salió. */
+  async completar<T>(renglon: number, escritura: () => Promise<T>, alTerminar?: (r: T) => { id?: string; despues?: Datos }): Promise<T> {
     let r: T;
     try {
       r = await escritura();

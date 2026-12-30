@@ -51,11 +51,13 @@ export interface McpOperadorContext extends McpPublicadorContext {
   operar: McpStore[];
   /** La clave (para la auditoría). Sin ella no se opera. */
   keyId: number | null;
+  /** Cuándo llegó la petición: varias llamadas juntas comparten el mismo tiempo. */
+  inicio: number;
 }
 
 type Args = Record<string, unknown>;
 
-/** Lo que trabaja una llamada antes de responder con lo que falta: el conector corta a los 120 s. */
+/** Lo que trabaja una petición antes de responder con lo que falta: el conector corta a los 120 s. */
 const TIEMPO_MS = 45_000;
 const IDS_MAX = 50;
 const CADA_30 = "Meta deja cambiar el mismo conjunto una vez cada 30 segundos: repite la llamada en medio minuto.";
@@ -67,6 +69,8 @@ interface Escena {
   cuenta: CuentaPublicador;
   deps: PublicadorDeps;
   auditor: Auditor;
+  /** Conjuntos y campañas ya leídos en esta llamada. */
+  leidos: Map<string, Promise<RecursoMeta | null>>;
 }
 
 function tiendaDe(args: Args, ctx: McpOperadorContext): McpStore {
@@ -80,12 +84,13 @@ function tiendaDe(args: Args, ctx: McpOperadorContext): McpStore {
 /** Tienda con permiso, cuenta de esa tienda y quién queda anotado. Nada se escribe sin pasar por aquí. */
 async function escenaDe(tienda: McpStore, cuentaId: string, herramienta: string, ctx: McpOperadorContext): Promise<Escena> {
   if (ctx.keyId == null || !ctx.operar.some((s) => s.code === tienda.code)) throw new McpToolError("Esta clave no puede operar en vivo.");
+  if (Date.now() - ctx.inicio > TIEMPO_MS) throw new McpToolError("Mandaste demasiadas llamadas juntas y se acabó el tiempo antes de esta. No se cambió nada: repítela sola.");
   const deps: PublicadorDeps = { store: tienda.code, reservar: reservarCreacion };
   const cuenta = (await cuentasDelPublicador(deps)).find((c) => c.id === cuentaId);
   if (!cuenta) throw new McpToolError("Esa cuenta publicitaria no es de esta tienda.");
   if (!cuenta.moneda) throw new McpToolError("Meta no contestó por esa cuenta publicitaria. No se cambió nada: vuelve a intentarlo en un minuto.");
   const storeId = marketingStoreInfo(tienda.code).id;
-  return { tienda, storeId, cuenta, deps, auditor: new Auditor({ keyId: ctx.keyId, autor: ctx.autor, storeId, herramienta, cuenta: cuentaId }) };
+  return { tienda, storeId, cuenta, deps, auditor: new Auditor({ keyId: ctx.keyId, autor: ctx.autor, storeId, herramienta, cuenta: cuentaId }), leidos: new Map() };
 }
 
 /** Con la cuenta retenida o en su límite no se crea, no se enciende y no se sube nada. */
@@ -107,22 +112,40 @@ async function anotarRetencion(error: unknown, cuenta: string): Promise<void> {
 
 const enTexto = (e: Escena, diario: number | null) => (diario == null ? null : { valor: diario, texto: presupuestoEnTexto(diario, e.cuenta.moneda) });
 
+const leerUnaVez = (e: Escena, tipo: TipoMeta, id: string): Promise<RecursoMeta | null> => {
+  const clave = `${tipo}:${id}`;
+  const lectura = e.leidos.get(clave) ?? leerRecurso(e.cuenta.id, tipo, id, e.deps);
+  e.leidos.set(clave, lectura);
+  return lectura;
+};
+
 /**
- * ¿Se puede encender? Lo que se enciende empieza a gastar, así que su presupuesto
- * tiene que caber en el tope de la clave. null = sí.
+ * ¿Se puede encender? Lo que se enciende gasta el presupuesto de donde esté: el
+ * suyo, el de su conjunto (ABO) o el de su campaña (CBO). Ese es el que tiene que
+ * caber en el tope de la clave. null = sí. Si no se sabe cuál es, no se enciende.
  */
 async function porQueNoEncender(r: RecursoMeta, e: Escena, tope: number): Promise<string | null> {
   const total = "usa un presupuesto total, que el tope diario de la clave no puede medir. Lo enciende una persona.";
-  if (r.tipo === "ad") return null;
-  if (r.total) return `«${r.nombre}» ${total}`;
-  if (r.diario != null) return excedeElTope(e.tienda.code, r.diario, e.cuenta.moneda, tope);
-  // Un conjunto sin presupuesto propio gasta el de su campaña (CBO), que no cambia al encenderlo.
-  if (r.tipo === "adset") return null;
+  const sinDato = `Meta no dice con qué presupuesto gastaría «${r.nombre}», así que no se puede comparar con el tope de la clave. Lo enciende una persona.`;
+  const revisar = async (duenio: RecursoMeta): Promise<string | null> => {
+    if (duenio.total) return `«${duenio.nombre}» ${total}`;
+    const excede = duenio.diario == null ? sinDato : await excedeElTope(e.tienda.code, duenio.diario, e.cuenta.moneda, tope);
+    return excede && duenio.id !== r.id && duenio.diario != null ? `Gasta el presupuesto de «${duenio.nombre}» (${duenio.id}): ${excede}` : excede;
+  };
+  if (r.tipo !== "campaign") {
+    const conjunto = r.tipo === "adset" ? r : r.adsetId ? await leerUnaVez(e, "adset", r.adsetId) : null;
+    if (!conjunto) return sinDato;
+    if (conjunto.total || conjunto.diario != null) return revisar(conjunto);
+    const campana = conjunto.campaignId ? await leerUnaVez(e, "campaign", conjunto.campaignId) : null;
+    return campana ? revisar(campana) : sinDato;
+  }
+  if (r.total || r.diario != null) return revisar(r);
   // ABO: al encender la campaña arrancan todos sus conjuntos que no están en pausa.
-  for (const c of await conjuntosQueGastarian(e.cuenta.id, r.id, e.deps)) {
-    if (c.total) return `El conjunto «${c.nombre}» (${c.id}) ${total}`;
-    const excede = c.diario == null ? null : await excedeElTope(e.tienda.code, c.diario, e.cuenta.moneda, tope);
-    if (excede) return `El conjunto «${c.nombre}» (${c.id}) arrancaría con ella: ${excede}`;
+  const arrancan = await conjuntosQueGastarian(e.cuenta.id, r.id, e.deps);
+  if (!arrancan) return `«${r.nombre}» tiene demasiados conjuntos para comprobar sus presupuestos. La enciende una persona.`;
+  for (const c of arrancan) {
+    const motivo = await revisar(c);
+    if (motivo) return `El conjunto «${c.nombre}» (${c.id}) arrancaría con ella. ${motivo}`;
   }
   return null;
 }
@@ -139,35 +162,48 @@ async function activarLote(args: Args, ctx: McpOperadorContext) {
   const e = await escenaDe(tienda, filas[0].account_id, "marketing_pub_activar_lote", ctx);
   const listos = filas.filter((p) => p.estado === "creado" && p.ad_id && p.account_id === e.cuenta.id);
   const enCola = filas.filter(enMarcha).length;
+  const inicio = ctx.inicio;
+  const enMeta = new Map<string, boolean>();
+  const mirar = async (ids: string[]) => {
+    for (let i = 0; i < ids.length; i += 50) (await estadosEnMeta(e.cuenta.id, ids.slice(i, i + 50), e.deps)).forEach((s, id) => enMeta.set(id, s.encendido));
+  };
+  // Los que ya se encendieron antes: si alguien los pausó después, fue a propósito.
+  // Se dicen, no se vuelven a encender (repetir esta llamada no puede revivirlos).
+  const activos = filas.filter((p) => p.estado === "activo" && p.ad_id && p.account_id === e.cuenta.id).map((p) => p.ad_id as string);
+  await mirar(activos);
+  const pausadosDespues = activos.filter((id) => enMeta.get(id) === false);
   const base = {
     lote_id: lote,
     ad_account_id: e.cuenta.id,
-    ya_activos: filas.filter((p) => p.estado === "activo").length,
+    ya_activos: activos.length - pausadosDespues.length,
+    ...(pausadosDespues.length
+      ? { pausados_despues: pausadosDespues, nota_pausados: "Se encendieron antes y después alguien los pausó: no se tocan. Para encenderlos otra vez, usa marketing_ads_cambiar_estado con esos ids." }
+      : {}),
     ...(enCola ? { todavia_en_cola: enCola } : {}),
   };
   if (!listos.length) return { ...base, activados: 0, fallidos: [], nota: enCola ? "Todavía no hay anuncios creados para encender: espera a que la cola termine." : "No hay anuncios en pausa para encender en este lote." };
   await exigirSinPausa(e);
 
-  const inicio = Date.now();
   // Cómo está cada anuncio ahora en Meta: pudo encenderlo o borrarlo una persona.
-  const enMeta = new Map<string, boolean>();
-  for (let i = 0; i < listos.length; i += 50)
-    (await estadosEnMeta(e.cuenta.id, listos.slice(i, i + 50).map((p) => p.ad_id as string), e.deps)).forEach((s, id) => enMeta.set(id, s.encendido));
+  await mirar(listos.map((p) => p.ad_id as string));
 
-  // Los conjuntos nuevos del lote: los que no caben en el tope no se encienden, ni sus anuncios.
+  // Los conjuntos del lote, nuevos o no: si lo que gastarían no cabe en el tope, ni ellos ni sus anuncios se encienden.
   const encendidos = new Set<string>();
   const cerrados = new Map<string, string>();
   const enPausa: string[] = [];
-  for (const id of Array.from(new Set(listos.filter((p) => p.adset_nuevo && p.adset_id).map((p) => p.adset_id as string)))) {
-    const conjunto = await leerRecurso(e.cuenta.id, "adset", id, e.deps);
-    if (!conjunto || conjunto.estado === "ARCHIVED" || conjunto.estado === "DELETED") cerrados.set(id, "Su conjunto ya no está en Meta.");
-    else if (conjunto.estado === "ACTIVE") encendidos.add(id);
-    else if (!conConjuntos) {
+  const nuevos = new Set(listos.filter((p) => p.adset_nuevo).map((p) => p.adset_id));
+  for (const id of Array.from(new Set(listos.map((p) => p.adset_id)))) {
+    if (!id) continue;
+    const conjunto = await leerUnaVez(e, "adset", id);
+    const motivo = !conjunto || conjunto.estado === "ARCHIVED" || conjunto.estado === "DELETED" ? "Su conjunto ya no está en Meta." : await porQueNoEncender(conjunto, e, ctx.tope);
+    if (motivo || !conjunto) {
+      cerrados.set(id, motivo ?? "");
+      continue;
+    }
+    if (conjunto.estado === "ACTIVE") encendidos.add(id);
+    else if (!conConjuntos || !nuevos.has(id)) {
       encendidos.add(id); // «ya resuelto»: activarPublicacion no lo toca.
       enPausa.push(id);
-    } else {
-      const motivo = await porQueNoEncender(conjunto, e, ctx.tope);
-      if (motivo) cerrados.set(id, motivo);
     }
   }
 
@@ -185,8 +221,8 @@ async function activarLote(args: Args, ctx: McpOperadorContext) {
     );
   for (let i = 0; i < listos.length; i++) {
     const p = listos[i];
-    const cerrado = p.adset_nuevo && p.adset_id ? cerrados.get(p.adset_id) : undefined;
-    if (cerrado) {
+    const cerrado = p.adset_id ? cerrados.get(p.adset_id) : "No se sabe de qué conjunto es.";
+    if (cerrado !== undefined) {
       fallar(p, cerrado);
       continue;
     }
@@ -267,7 +303,7 @@ async function cambiarEstado(args: Args, ctx: McpOperadorContext) {
   for (let i = 0; i < ids.length; i += 8)
     await Promise.all(ids.slice(i, i + 8).map(async (id) => leidos.set(id, await leerRecurso(e.cuenta.id, tipo, id, e.deps))));
 
-  const inicio = Date.now();
+  const inicio = ctx.inicio;
   const resultados: Array<Record<string, unknown>> = [];
   const sinIntentar: string[] = [];
   let esperaSeg: number | null = null;
@@ -291,12 +327,24 @@ async function cambiarEstado(args: Args, ctx: McpOperadorContext) {
       sinIntentar.push(id);
       continue;
     }
+    let motivo: string | null = null;
     try {
-      const motivo = estado === "ACTIVE" ? await porQueNoEncender(r, e, ctx.tope) : null;
-      if (motivo) {
-        resultados.push({ ...linea, despues: r.estado, error: motivo });
+      motivo = estado === "ACTIVE" ? await porQueNoEncender(r, e, ctx.tope) : null;
+    } catch (error) {
+      if (!(error instanceof PublicadorError)) throw error;
+      if (esFreno(error.fallo)) {
+        parar = true;
+        esperaSeg = error.esperaSeg;
+        sinIntentar.push(id);
         continue;
       }
+      motivo = "Meta no contestó al leer su presupuesto, así que no se encendió. Repite la llamada con este id.";
+    }
+    if (motivo) {
+      resultados.push({ ...linea, despues: r.estado, error: motivo });
+      continue;
+    }
+    try {
       await e.auditor.escribir({ tipo, id, antes: { estado: r.estado, nombre: r.nombre }, despues: { estado, nombre: r.nombre } }, () => ponerEstado(e.cuenta.id, id, estado, e.deps));
       resultados.push({ ...linea, despues: estado });
     } catch (error) {
@@ -418,6 +466,30 @@ async function actualizarPresupuesto(args: Args, ctx: McpOperadorContext) {
 
 /* ------------------------------------------------ 4. Duplicar una campaña */
 
+/** Un pedido sin final conocido puede seguir en curso este rato. */
+const EN_CURSO_MS = 10 * 60_000;
+/** Con qué nombre nace la copia de cada pedido: su renglón de auditoría la hace única. */
+const marcaDe = (renglon: number) => ` - copia Kairo ${renglon}`;
+
+/**
+ * ¿El mismo pedido ya creó su copia y no llegó a ponerle el nombre? Entonces se
+ * sigue con esa: repetir nunca deja dos. null = no hay ninguna, se puede copiar.
+ */
+async function copiaAnterior(e: Escena, renglon: number, base: string, nombre: string): Promise<string | null> {
+  for (const previa of await e.auditor.copiasPrevias(renglon, base, nombre)) {
+    const id = previa.ok ? previa.campana : await buscarCopia({ cuenta: e.cuenta.id, base, marca: marcaDe(previa.id) }, e.deps);
+    const campana = id ? await leerRecurso(e.cuenta.id, "campaign", id, e.deps) : null;
+    // Con otro nombre ya se terminó (y alguien la renombró después): no es una copia a medias.
+    if (campana?.nombre.endsWith(marcaDe(previa.id)) && (campana.estado === "PAUSED" || campana.estado === "ACTIVE")) {
+      if (campana.estado === "ACTIVE") throw new McpToolError(`Esa copia ya existe y alguien la encendió: «${campana.nombre}» (campaign_id ${campana.id}). Kairo no la cambia.`);
+      return campana.id;
+    }
+    if (previa.ok === null && previa.edadMs < EN_CURSO_MS)
+      throw new McpToolError(`Ya se pidió duplicar una campaña con el nombre «${nombre}» hace menos de 10 minutos y puede seguir en curso. Espera y repite el mismo pedido: si la copia existe, Kairo sigue con esa.`);
+  }
+  return null;
+}
+
 async function duplicarCampana(args: Args, ctx: McpOperadorContext) {
   const tienda = tiendaDe(args, ctx);
   const base = idMeta(args.campaign_base_id, "campaign_base_id");
@@ -441,37 +513,44 @@ async function duplicarCampana(args: Args, ctx: McpOperadorContext) {
   const igual = campanas.find((c) => c.nombre.trim().toLowerCase() === nombre.toLowerCase());
   if (igual) throw new McpToolError(`Ya hay una campaña «${igual.nombre}» en esa cuenta (campaign_id ${igual.id}). Usa esa, o pide otro nombre.`);
 
-  const conocidas = new Set(campanas.map((c) => c.id));
-  const desde = Date.now();
+  const auditor = e.auditor;
+  const renglon = await auditor.abrir({ tipo: "campaign", id: base, antes: { campaign_base_id: base, nombre: original.nombre }, despues: { nombre } });
   let nueva: string;
   try {
-    nueva = await e.auditor.escribirUnaVez(
-      { tipo: "campaign", id: base, antes: { campaign_base_id: base, nombre: original.nombre }, despues: { nombre }, clave: "nombre" },
-      `Ya se pidió duplicar una campaña con el nombre «${nombre}» hace menos de 10 minutos. Búscala con marketing_pub_listar_recursos antes de repetir.`,
-      async () => {
-        try {
-          return await copiarCampana(e.cuenta.id, base, e.deps);
-        } catch (error) {
-          if (!(error instanceof PublicadorError) || error.fallo !== "temporal") throw error;
-          // Se perdió la respuesta: ¿Meta la creó?
-          const hallada = await buscarCopia({ cuenta: e.cuenta.id, base, desde, conocidas }, e.deps).catch(() => null);
-          if (!hallada) throw error;
-          return hallada;
-        }
-      },
-      (id) => ({ id, despues: { nombre, campaign_id: id, estado: "PAUSED" } }),
-    );
+    const anterior = await copiaAnterior(e, renglon, base, nombre).catch(async (error) => {
+      await auditor.descartar(renglon, "No se copió: hay un pedido igual anterior sin resolver, o no se pudo comprobar.");
+      throw error;
+    });
+    if (anterior) {
+      await auditor.descartar(renglon, `No se copió: se sigue con la campaña ${anterior}, de un pedido igual anterior.`);
+      nueva = anterior;
+    } else
+      nueva = await auditor.completar(
+        renglon,
+        async () => {
+          try {
+            return await copiarCampana(e.cuenta.id, base, marcaDe(renglon), e.deps);
+          } catch (error) {
+            if (!(error instanceof PublicadorError) || error.fallo !== "temporal") throw error;
+            // Se perdió la respuesta: ¿Meta la creó?
+            const hallada = await buscarCopia({ cuenta: e.cuenta.id, base, marca: marcaDe(renglon) }, e.deps).catch(() => null);
+            if (!hallada) throw error;
+            return hallada;
+          }
+        },
+        (id) => ({ id, despues: { nombre, campaign_id: id, estado: "PAUSED" } }),
+      );
   } catch (error) {
     await anotarRetencion(error, e.cuenta.id);
     if (error instanceof PublicadorError && error.fallo === "temporal")
-      throw new McpToolError(`Meta no confirmó la copia. Puede haber quedado una campaña en pausa y sin conjuntos llamada «${original.nombre} - copia Kairo». Búscala con marketing_pub_listar_recursos antes de volver a pedirla.`);
+      throw new McpToolError("Meta no confirmó la copia. Repite el mismo pedido en 10 minutos, con el mismo nombre: si la copia existe, Kairo sigue con esa y no crea otra.");
     throw error;
   }
 
   // Desde aquí la campaña existe: lo que falle se dice con su id.
   const configurar = () =>
     e.auditor.escribir(
-      { tipo: "campaign", id: nueva, antes: { nombre: `${original.nombre} - copia Kairo`, daily_budget: original.diario }, despues: { nombre, daily_budget: diario, moneda: e.cuenta.moneda, estado: "PAUSED" } },
+      { tipo: "campaign", id: nueva, antes: { copiada_de: base, daily_budget: original.diario }, despues: { nombre, daily_budget: diario, moneda: e.cuenta.moneda, estado: "PAUSED" } },
       () => configurarCampana({ cuenta: e.cuenta.id, id: nueva, nombre, presupuesto: diario }, e.deps),
     );
   try {
@@ -484,7 +563,7 @@ async function duplicarCampana(args: Args, ctx: McpOperadorContext) {
     await anotarRetencion(error, e.cuenta.id);
     const motivo = error instanceof PublicadorError ? textoDe(error) : "Algo falló.";
     throw new McpToolError(
-      `La campaña se copió (campaign_id ${nueva}, en pausa y sin conjuntos), pero no se le pudo poner el nombre${cbo ? ` ni el presupuesto: tiene el de la original, ${presupuestoEnTexto(original.diario as number, e.cuenta.moneda)}` : ""}. ${motivo} No la dupliques otra vez${cbo ? ": cambia su presupuesto con marketing_ads_actualizar_presupuesto, o pide a una persona que la borre." : "."}`,
+      `La campaña se copió (campaign_id ${nueva}, en pausa y sin conjuntos), pero no se le pudo poner el nombre${cbo ? ` ni el presupuesto: tiene el de la original, ${presupuestoEnTexto(original.diario as number, e.cuenta.moneda)}` : ""}. ${motivo} Repite el mismo pedido, con el mismo nombre: Kairo sigue con esta campaña y no crea otra.`,
     );
   }
 
@@ -513,7 +592,9 @@ async function duplicarCampana(args: Args, ctx: McpOperadorContext) {
       conjuntos_base: bases.map((c) => ({ conjunto_base_id: c.id, nombre: c.nombre, estado: c.estado })),
       anuncios_plantilla: plantillas.map((a) => ({ anuncio_plantilla_id: a.id, nombre: a.nombre, estado: a.estado })),
     },
-    nota: "Está en pausa y sin conjuntos ni anuncios. Llénala con marketing_pub_crear_lote usando su campaign_id y un conjunto_base_id y un anuncio_plantilla_id de la original.",
+    nota: ctx.publicar.some((s) => s.code === e.tienda.code)
+      ? "Está en pausa y sin conjuntos ni anuncios. Llénala con marketing_pub_crear_lote usando su campaign_id y un conjunto_base_id y un anuncio_plantilla_id de la original."
+      : "Está en pausa y sin conjuntos ni anuncios. Esta clave no puede crear anuncios: la llena una persona, o una clave con el permiso de publicar.",
   };
 }
 
@@ -531,7 +612,7 @@ export const OPERADOR_TOOLS: McpTool<McpOperadorContext>[] = [
     escribe: { idempotente: true, enVivo: true },
     description:
       `${EN_VIVO}Enciende los anuncios de un lote del Publicador que ya están creados en pausa y, salvo que digas lo contrario, sus conjuntos nuevos. Empiezan a gastar si la campaña está activa. ` +
-      "No enciende un conjunto cuyo presupuesto pase del tope de la clave. Un lote grande puede necesitar varias llamadas: si responde «pendientes», repite la misma.",
+      "No enciende nada que gaste un presupuesto (del conjunto o de la campaña) por encima del tope de la clave. Un lote grande puede necesitar varias llamadas: si responde «pendientes», repite la misma.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -550,7 +631,7 @@ export const OPERADOR_TOOLS: McpTool<McpOperadorContext>[] = [
     escribe: { idempotente: true, enVivo: true },
     description:
       `${EN_VIVO}Enciende (ACTIVE) o pausa (PAUSED) hasta ${IDS_MAX} campañas, conjuntos o anuncios de una cuenta. Comprueba que cada uno sea de esa cuenta y responde por cada id cómo estaba y cómo quedó. ` +
-      "No borra ni archiva. No enciende algo cuyo presupuesto diario pase del tope de la clave (en una campaña ABO cuentan los conjuntos que arrancarían con ella).",
+      "No borra ni archiva. No enciende nada que gaste un presupuesto diario por encima del tope de la clave, sea suyo, de su conjunto o de su campaña (en una campaña ABO cuentan los conjuntos que arrancarían con ella).",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -592,7 +673,7 @@ export const OPERADOR_TOOLS: McpTool<McpOperadorContext>[] = [
     escribe: { idempotente: false, enVivo: true },
     description:
       "Crea en Meta una copia de una campaña: mismo objetivo, categorías y puja, SIEMPRE en pausa y sin conjuntos ni anuncios. Devuelve el campaign_id nuevo y los conjuntos y anuncios de la original que sirven para llenarla con marketing_pub_crear_lote. " +
-      "Si ya hay una campaña con ese nombre, no crea otra: dice cuál es.",
+      "Si ya hay una campaña con ese nombre, no crea otra: dice cuál es. Repetir el mismo pedido es seguro: sigue con la copia que haya quedado a medias.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
