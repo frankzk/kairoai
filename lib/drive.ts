@@ -100,6 +100,10 @@ export function consultaDeCarpeta(carpeta: string, palabras: string[] = [], tipo
   return [`${literal(carpeta)} in parents`, "trashed = false", tipos, ...palabras.map((p) => `name contains ${literal(p)}`)].join(" and ");
 }
 
+/** Qué pedirle a Drive para ver las carpetas que hay dentro de una (solo el primer nivel). */
+export const consultaDeSubcarpetas = (carpeta: string): string =>
+  [`${literal(carpeta)} in parents`, "trashed = false", "mimeType = 'application/vnd.google-apps.folder'"].join(" and ");
+
 /** La proporción más cercana de las que usa Meta; "otra" si no se parece a ninguna. */
 export function proporcionDe(width: number | null, height: number | null): string | null {
   if (!width || !height || width <= 0 || height <= 0) return null;

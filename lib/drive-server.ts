@@ -12,7 +12,7 @@
 // Lo puro (qué carpeta nombra un enlace, qué archivo sirve) está en
 // lib/drive.ts. Pruebas: tests/drive-server.test.ts.
 import { createSign } from "node:crypto";
-import { consultaDeCarpeta, creativosDeCarpeta, type CreativoDrive, type TipoCreativo } from "./drive";
+import { consultaDeCarpeta, consultaDeSubcarpetas, creativosDeCarpeta, type CreativoDrive, type TipoCreativo } from "./drive";
 
 type Env = Record<string, string | undefined>;
 type Fetcher = typeof fetch;
@@ -229,6 +229,33 @@ export async function listarCreativos(
     vueltas += 1;
   } while (pagina && vueltas < MAX_PAGINAS);
   return { creativos: creativosDeCarpeta(filas), incompleta: Boolean(pagina) };
+}
+
+export interface SubcarpetaDrive {
+  id: string;
+  nombre: string;
+  modificada: string | null;
+}
+
+/** Las carpetas que hay dentro de una (primer nivel), la modificada más hace poco primero. Hasta 200. */
+export async function listarSubcarpetas(carpeta: string, deps: DriveDeps = {}): Promise<{ subcarpetas: SubcarpetaDrive[]; incompleta: boolean }> {
+  const consulta = new URLSearchParams({
+    q: consultaDeSubcarpetas(carpeta.replace(/['\\]/g, "")),
+    fields: "nextPageToken,files(id,name,modifiedTime)",
+    pageSize: "200",
+    orderBy: "modifiedTime desc",
+    supportsAllDrives: "true",
+    includeItemsFromAllDrives: "true",
+  });
+  const { respuesta } = await pedir(`/files?${consulta.toString()}`, {}, deps);
+  const json = (await respuesta.json().catch(() => null)) as { files?: unknown; nextPageToken?: unknown } | null;
+  const filas = (Array.isArray(json?.files) ? json.files : []) as Array<{ id?: unknown; name?: unknown; modifiedTime?: unknown }>;
+  return {
+    subcarpetas: filas
+      .filter((f): f is typeof f & { id: string } => typeof f?.id === "string" && f.id.length > 0)
+      .map((f) => ({ id: f.id, nombre: typeof f.name === "string" ? f.name : "", modificada: typeof f.modifiedTime === "string" ? f.modifiedTime : null })),
+    incompleta: typeof json?.nextPageToken === "string",
+  };
 }
 
 /** Los datos de UN archivo, releídos en el servidor antes de subirlo a Meta. */

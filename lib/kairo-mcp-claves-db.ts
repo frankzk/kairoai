@@ -6,8 +6,12 @@ import { hashClaveMcp, MCP_KEYS_MAX_ACTIVE, nuevaClaveMcp } from "./kairo-mcp-cl
 
 const TABLE = "kairo_mcp_keys";
 const SIN_PUBLICAR = "id,nombre,key_prefix,tiendas,created_by,created_at,last_used_at,revoked_at,revoked_by";
-const PUBLICAS = `${SIN_PUBLICAR},tiendas_publicar`;
-/** Falta la columna `tiendas_publicar` (migración 20261230120000): las claves siguen, de solo lectura. */
+const SIN_OPERAR = `${SIN_PUBLICAR},tiendas_publicar`;
+const PUBLICAS = `${SIN_OPERAR},tiendas_operar,presupuesto_max_diario_usd`;
+/**
+ * Falta una columna de permiso: `tiendas_operar` (migración 20261230200000) o
+ * `tiendas_publicar` (20261230120000). Las claves siguen, sin ese permiso.
+ */
 const sinColumna = (error: { code?: string } | null) => ["42703", "PGRST204"].includes(String(error?.code));
 /** Una clave apagada deja de servir en, como mucho, este tiempo (por instancia). */
 export const MCP_KEY_CACHE_MS = 30_000;
@@ -20,8 +24,12 @@ export interface McpKeyPublica {
   nombre: string;
   key_prefix: string;
   tiendas: string[];
-  /** Tiendas donde puede crear anuncios en pausa. Vacío = solo lectura. */
+  /** Tiendas donde puede crear anuncios en pausa. */
   tiendas_publicar: string[];
+  /** Tiendas donde puede activar, pausar, duplicar y cambiar presupuestos en vivo. */
+  tiendas_operar: string[];
+  /** Tope de presupuesto diario por campaña o conjunto. null = el del servidor. */
+  presupuesto_max_diario_usd: number | null;
   created_by: string;
   created_at: string;
   last_used_at: string | null;
@@ -36,12 +44,25 @@ export class McpKeysPendientes extends Error {
 }
 
 const textos = (valor: unknown): string[] => (Array.isArray(valor) ? valor.filter((x): x is string => typeof x === "string") : []);
+const numero = (valor: unknown): number | null => (valor === null || valor === undefined || !Number.isFinite(Number(valor)) ? null : Number(valor));
+type Leido = { data: unknown; error: { code?: string; message?: string } | null };
+/** Prueba cada lista de columnas, de la más nueva a la más vieja, hasta una que la base tenga. */
+async function conColumnas(leer: (columnas: string) => PromiseLike<unknown>, listas: string[]): Promise<Leido> {
+  let r: Leido = { data: null, error: null };
+  for (const columnas of listas) {
+    r = (await leer(columnas)) as Leido;
+    if (!sinColumna(r.error)) break;
+  }
+  return r;
+}
 const fila = (row: Record<string, unknown>): McpKeyPublica => ({
   id: Number(row.id),
   nombre: String(row.nombre ?? ""),
   key_prefix: String(row.key_prefix ?? ""),
   tiendas: textos(row.tiendas),
   tiendas_publicar: textos(row.tiendas_publicar),
+  tiendas_operar: textos(row.tiendas_operar),
+  presupuesto_max_diario_usd: numero(row.presupuesto_max_diario_usd),
   created_by: String(row.created_by ?? ""),
   created_at: String(row.created_at ?? ""),
   last_used_at: typeof row.last_used_at === "string" ? row.last_used_at : null,
@@ -52,8 +73,7 @@ const fila = (row: Record<string, unknown>): McpKeyPublica => ({
 /** Todas las claves, las encendidas primero. `available: false` = falta la migración. */
 export async function listMcpKeys(): Promise<{ available: boolean; keys: McpKeyPublica[] }> {
   const leer = (columnas: string) => getDB().from(TABLE).select(columnas).order("created_at", { ascending: false }).limit(200);
-  let { data, error } = await leer(PUBLICAS);
-  if (sinColumna(error)) ({ data, error } = await leer(SIN_PUBLICAR));
+  const { data, error } = await conColumnas(leer, [PUBLICAS, SIN_OPERAR, SIN_PUBLICAR]);
   if (error) {
     if (isMissingRelation(error)) return { available: false, keys: [] };
     throw new Error("No se pudieron leer las claves del conector.");
@@ -67,6 +87,8 @@ export async function createMcpKey(input: {
   nombre: string;
   tiendas: string[];
   publicar?: string[];
+  operar?: string[];
+  tope?: number | null;
   by: string;
 }): Promise<{ key: McpKeyPublica; clave: string } | { error: string }> {
   const db = getDB();
@@ -79,10 +101,14 @@ export async function createMcpKey(input: {
     return { error: `Ya hay ${MCP_KEYS_MAX_ACTIVE} claves encendidas. Apaga las que no se usen antes de crear otra.` };
   const { clave, hash, prefijo } = nuevaClaveMcp();
   const publicar = input.publicar ?? [];
+  const operar = input.operar ?? [];
+  const tope = input.tope ?? null;
+  // Solo se piden las columnas que hacen falta: una clave de lectura se crea igual sin las migraciones nuevas.
+  const columnas = operar.length || tope != null ? PUBLICAS : publicar.length ? SIN_OPERAR : SIN_PUBLICAR;
   const { data, error } = await db
     .from(TABLE)
-    .insert({ nombre: input.nombre, key_prefix: prefijo, key_hash: hash, tiendas: input.tiendas, created_by: input.by, ...(publicar.length ? { tiendas_publicar: publicar } : {}) })
-    .select(publicar.length ? PUBLICAS : SIN_PUBLICAR)
+    .insert({ nombre: input.nombre, key_prefix: prefijo, key_hash: hash, tiendas: input.tiendas, created_by: input.by, ...(publicar.length ? { tiendas_publicar: publicar } : {}), ...(operar.length ? { tiendas_operar: operar } : {}), ...(tope != null ? { presupuesto_max_diario_usd: tope } : {}) })
+    .select(columnas)
     .single();
   if (error || !data) {
     if (isMissingRelation(error) || sinColumna(error)) throw new McpKeysPendientes();
@@ -115,6 +141,10 @@ export interface McpKeyActiva {
   tiendas: string[];
   /** Tiendas donde puede crear anuncios en pausa. */
   publicar: string[];
+  /** Tiendas donde puede operar en vivo (activar, pausar, duplicar, presupuestos). */
+  operar: string[];
+  /** Su tope de presupuesto diario en USD. null = el del servidor. */
+  tope: number | null;
 }
 
 const cache = new Map<string, { at: number; key: McpKeyActiva | null }>();
@@ -136,11 +166,21 @@ export async function findActiveMcpKey(clave: string, nowMs = Date.now()): Promi
   const hit = cache.get(hash);
   if (hit && nowMs - hit.at < MCP_KEY_CACHE_MS) return hit.key;
   const leer = (columnas: string) => getDB().from(TABLE).select(columnas).eq("key_hash", hash).maybeSingle();
-  let { data, error } = await leer("id,nombre,tiendas,tiendas_publicar,revoked_at");
-  if (sinColumna(error)) ({ data, error } = await leer("id,nombre,tiendas,revoked_at"));
+  const base = "id,nombre,tiendas,revoked_at";
+  const { data, error } = await conColumnas(leer, [`${base},tiendas_publicar,tiendas_operar,presupuesto_max_diario_usd`, `${base},tiendas_publicar`, base]);
   if (error && !isMissingRelation(error)) throw new Error("No se pudo comprobar la clave del conector.");
-  const row = data as unknown as { id: number; nombre: string; tiendas: string[] | null; tiendas_publicar?: string[] | null; revoked_at: string | null } | null;
-  const key = row && !row.revoked_at ? { id: Number(row.id), nombre: row.nombre, tiendas: row.tiendas ?? [], publicar: textos(row.tiendas_publicar) } : null;
+  const row = data as Record<string, unknown> | null;
+  const key: McpKeyActiva | null =
+    row && !row.revoked_at
+      ? {
+          id: Number(row.id),
+          nombre: String(row.nombre ?? ""),
+          tiendas: textos(row.tiendas),
+          publicar: textos(row.tiendas_publicar),
+          operar: textos(row.tiendas_operar),
+          tope: numero(row.presupuesto_max_diario_usd),
+        }
+      : null;
   if (cache.size >= CACHE_MAX) cache.clear();
   cache.set(hash, { at: nowMs, key });
   return key;

@@ -23,8 +23,15 @@ primer mensaje; PK `(store_id, icomfly_order_id)`, índice
 service role. No guarda datos del cliente ni el texto de sus mensajes.
 Re-ejecutable.
 
+Claves MCP que operan en vivo: `20261230200000_kairo_mcp_operar.sql`.
+**PENDIENTE de aplicar** (antes de publicar el código). Solo agrega: a
+`kairo_mcp_keys`, `tiendas_operar` (vacío = no opera; siempre dentro de `tiendas`) y
+`presupuesto_max_diario_usd` (vacío = 300 USD); y la tabla `kairo_mcp_audit_log`, un
+renglón por escritura en vivo. Ninguna clave existente gana el permiso. Sin
+aplicarla, las claves siguen como hoy y nadie opera. Se puede correr dos veces.
+
 Cola del Publicador y claves MCP que publican: `20261230120000_marketing_publicador_cola.sql`.
-PENDIENTE de aplicar: va ANTES de publicar el código (la pantalla de antes sigue
+Aplicada el 30/12/2026, antes de publicar el código (la pantalla de antes seguía
 funcionando con ella). Sin ella, Marketing › Publicar dice que falta la migración,
 el cron `marketing-publicador` no hace nada y las claves MCP siguen, todas de solo
 lectura. Crea `marketing_publicador_conjuntos` (los conjuntos nuevos que arma cada

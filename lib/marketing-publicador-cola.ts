@@ -139,6 +139,8 @@ export async function crearLote(
     campana?: string;
     /** El id del lote, si lo pone quien pide: repetir el pedido con el mismo id devuelve el lote ya guardado. */
     lote?: string;
+    /** Otro límite para el presupuesto de cada conjunto nuevo (el tope de una clave del conector). Devuelve el motivo, o null si va. */
+    revisarPresupuesto?: (presupuesto: number, moneda: string | null) => Promise<string | null>;
   },
   deps: PublicadorDeps,
 ): Promise<LoteCreado> {
@@ -157,12 +159,27 @@ export async function crearLote(
   let campana = leido.campana;
   if (entrada.campana && !nuevo && leido.conjunto.campaignId !== entrada.campana) no("Ese conjunto no es de la campaña indicada.", 400);
   if (nuevo) {
-    if (leido.conjunto.campaignId !== nuevo.campaignId) no("El conjunto que se copia tiene que ser de la misma campaña de destino.", 400);
     const destino = campana.id === nuevo.campaignId ? campana : (await campanasDestino(pedido.cuenta, deps)).find((c) => c.id === nuevo.campaignId);
     if (!destino) return no("La campaña de destino no está activa ni en pausa.");
     campana = destino;
     const problema = problemaDePresupuesto({ cbo: destino.cbo, presupuesto: nuevo.presupuesto, minimo: cuenta.presupuestoMinimo, moneda: cuenta.moneda });
     if (problema) no(problema, 400);
+    const excede = nuevo.presupuesto !== undefined ? await entrada.revisarPresupuesto?.(nuevo.presupuesto, cuenta.moneda) : null;
+    if (excede) no(excede, 400);
+    // El conjunto base puede ser de otra campaña de la MISMA cuenta (leerDestino
+    // ya lo buscó ahí): así se llena una campaña recién duplicada, que nace sin
+    // conjuntos. Meta no deja copiar entre campañas de distinto objetivo, y un
+    // conjunto sin presupuesto propio (CBO) no sirve en una ABO, ni al revés.
+    if (leido.campana.id !== destino.id) {
+      if (leido.campana.objetivo !== destino.objetivo) no("El conjunto que se copia es de una campaña con otro objetivo, y Meta no deja copiarlo ahí. Elige uno de una campaña con el mismo objetivo.", 400);
+      if (leido.campana.cbo !== destino.cbo)
+        no(
+          destino.cbo
+            ? "La campaña de destino tiene el presupuesto en la campaña (CBO) y el conjunto que se copia tiene el suyo (ABO). Elige un conjunto de una campaña CBO."
+            : "La campaña de destino tiene el presupuesto en los conjuntos (ABO) y el conjunto que se copia no tiene uno propio (CBO). Elige un conjunto de una campaña ABO.",
+          400,
+        );
+    }
     if (!destino.cbo && leido.conjunto.presupuestoTotal)
       no("El conjunto que se copia usa un presupuesto total, y Meta no deja pasarlo a uno diario. Elige otro conjunto con presupuesto diario.");
   } else {

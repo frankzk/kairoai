@@ -6,17 +6,18 @@
 // tiendas de ese permiso (kairo_mcp_keys.tiendas_publicar). Las demás claves
 // siguen siendo de solo lectura.
 //
-// Aquí NO existe activar, y no debe agregarse: todo lo que se crea por el
-// conector queda en pausa hasta que una persona lo active en Kairo o en Ads
-// Manager. Este archivo tampoco importa la función que activa; lo comprueba
-// tests/kairo-mcp-publicador.test.ts.
+// Aquí NO existe activar, y no debe agregarse: con este permiso todo queda en
+// pausa. Encender, pausar y cambiar presupuestos es OTRO permiso, con sus propias
+// herramientas (lib/kairo-mcp-operador.ts). Este archivo tampoco importa la
+// función que activa; lo comprueba tests/kairo-mcp-publicador.test.ts.
 import { carpetaDeEnlace, palabrasDeBusqueda } from "./drive";
-import { DriveError, driveConfigurado, listarCreativos, textoDeFalloDrive } from "./drive-server";
+import { DriveError, driveConfigurado, listarCreativos, listarSubcarpetas, textoDeFalloDrive } from "./drive-server";
 import { McpToolError, type McpTool } from "./kairo-mcp";
 import type { McpContext, McpStore } from "./kairo-mcp-marketing";
+import { excedeElTope } from "./kairo-mcp-tope";
 import { ANUNCIOS_POR_CONJUNTO, LOTE_MAX_SERVIDOR, minutosAlRitmoTexto, presupuestoEnTexto, validarPedido, type EstadoPublicacion, type Publicacion } from "./marketing-publicador";
 import { crearLote, enMarcha, estadoDeLotes, reintentarFallidos, type EstadoDeLote } from "./marketing-publicador-cola";
-import { leerLote, publicacionesEnMarcha, PublicadorSinTabla, publicadosPorMd5 } from "./marketing-publicador-db";
+import { cancelarLoRestante, leerLote, publicacionesEnMarcha, PublicadorSinTabla, publicadosPorMd5 } from "./marketing-publicador-db";
 import {
   anunciosDeCampana,
   campanasDestino,
@@ -32,27 +33,33 @@ export interface McpPublicadorContext extends McpContext {
   publicar: McpStore[];
   /** Quién queda anotado en cada anuncio: «mcp-3:Grok Bot». */
   autor: string;
+  /** Lo más, en USD al día, que la clave puede ponerle a un conjunto nuevo. */
+  tope: number;
+  /** Tiendas donde además opera en vivo. Aquí solo cambia lo que se le dice que siga. */
+  operar?: McpStore[];
 }
 
 type Args = Record<string, unknown>;
-const texto = (v: unknown): string => (typeof v === "string" ? v.trim() : typeof v === "number" && Number.isSafeInteger(v) ? String(v) : "");
-const idMeta = (v: unknown, campo: string): string => {
+export const texto = (v: unknown): string => (typeof v === "string" ? v.trim() : typeof v === "number" && Number.isSafeInteger(v) ? String(v) : "");
+export const idMeta = (v: unknown, campo: string): string => {
   const id = texto(v).replace(/^act_/, "");
   if (!/^\d{1,40}$/.test(id)) throw new McpToolError(`«${campo}» debe ser un id de Meta (solo números, como texto).`);
   return id;
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-function tiendaDe(args: Args, ctx: McpPublicadorContext): McpStore {
+/** La tienda del pedido. Consultar también se puede en las tiendas donde la clave solo opera; crear, no. */
+function tiendaDe(args: Args, ctx: McpPublicadorContext, consulta = false): McpStore {
   const pedida = texto(args.tienda).toLowerCase();
-  if (!pedida && ctx.publicar.length === 1) return ctx.publicar[0];
-  const tienda = ctx.publicar.find((s) => s.code === pedida);
-  if (!tienda) throw new McpToolError(`Esta clave puede publicar en: ${ctx.publicar.map((s) => `"${s.code}" (${s.label})`).join(", ")}. Indica «tienda» con uno de esos códigos.`);
+  const suyas = consulta ? [...ctx.publicar, ...(ctx.operar ?? []).filter((o) => !ctx.publicar.some((p) => p.code === o.code))] : ctx.publicar;
+  if (!pedida && suyas.length === 1) return suyas[0];
+  const tienda = suyas.find((s) => s.code === pedida);
+  if (!tienda) throw new McpToolError(`Esta clave puede ${consulta ? "consultar esto" : "publicar"} en: ${suyas.map((s) => `"${s.code}" (${s.label})`).join(", ")}. Indica «tienda» con uno de esos códigos.`);
   return tienda;
 }
 
 /** Los fallos con un texto pensado para la persona llegan al asistente; cualquier otro va genérico. */
-async function conTextos<T>(tarea: () => Promise<T>, siNo: string): Promise<T> {
+export async function conTextos<T>(tarea: () => Promise<T>, siNo: string): Promise<T> {
   try {
     return await tarea();
   } catch (error) {
@@ -80,7 +87,7 @@ function carpetaDe(args: Args, tienda: McpStore): string | null {
 /* ------------------------------------------------------ 1. Listar recursos */
 
 async function listarRecursos(args: Args, ctx: McpPublicadorContext) {
-  const tienda = tiendaDe(args, ctx);
+  const tienda = tiendaDe(args, ctx, true);
   const deps: PublicadorDeps = { store: tienda.code };
   const cuentas = await cuentasDelPublicador(deps);
   const cuentaId = texto(args.ad_account_id) ? idMeta(args.ad_account_id, "ad_account_id") : null;
@@ -130,20 +137,35 @@ async function listarRecursos(args: Args, ctx: McpPublicadorContext) {
         estado: a.estado,
         conjunto_id: a.conjuntoId,
         destino: a.plantilla?.destino,
+        // Lo que hereda un anuncio nuevo si el lote no manda otros textos.
+        textos_principales: a.plantilla?.cuerpos ?? [],
+        titulos: a.plantilla?.titulos ?? [],
+        descripciones: a.plantilla?.descripciones ?? [],
+        cta: a.plantilla?.boton?.type ?? null,
+        enlace: a.plantilla?.enlace ?? null,
         // Sin acceso a la página, Meta rechaza cada anuncio al crearlo.
         acceso_a_la_pagina: a.identidad?.acceso ?? "desconocido",
       }));
+    if (!conjuntos.length)
+      salida.nota = "Esta campaña todavía no tiene conjuntos. Para marketing_pub_crear_lote usa modo \"nuevo_conjunto\" con conjunto_base_id y anuncio_plantilla_id de otra campaña de la misma cuenta, con el mismo objetivo y el presupuesto en el mismo lugar (la campaña que duplicaste sirve).";
   }
 
   const carpeta = carpetaDe(args, tienda);
   if (carpeta) {
     const limite = Math.max(1, Math.min(300, Number(args.limite) || 100));
     const tipo = args.tipo === "video" || args.tipo === "imagen" ? args.tipo : null;
-    const { creativos, incompleta } = await listarCreativos(carpeta, undefined, {
-      palabras: palabrasDeBusqueda(texto(args.buscar)),
-      orden: args.orden === "nombre" ? "nombre" : "reciente",
-      tipo,
-    });
+    const [{ creativos, incompleta }, dentro] = await Promise.all([
+      listarCreativos(carpeta, undefined, {
+        palabras: palabrasDeBusqueda(texto(args.buscar)),
+        orden: args.orden === "nombre" ? "nombre" : "reciente",
+        tipo,
+      }),
+      // Si las subcarpetas no se pueden leer, los archivos llegan igual.
+      listarSubcarpetas(carpeta).catch(() => null),
+    ]);
+    salida.subcarpetas = dentro?.subcarpetas.map((c) => ({ drive_folder_id: c.id, nombre: c.nombre, modificado: c.modificada })) ?? null;
+    if (!dentro) salida.subcarpetas_nota = "No se pudieron leer las subcarpetas. Vuelve a intentarlo.";
+    else if (dentro.incompleta) salida.subcarpetas_nota = "Hay más subcarpetas: estas son las 200 modificadas más hace poco.";
     if (args.orden !== "nombre") creativos.sort((a, b) => (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? ""));
     const publicados = await publicadosPorMd5(marketingStoreInfo(tienda.code).id, creativos.map((c) => c.md5 ?? "")).catch(() => new Map());
     const lista = args.solo_nuevos === true ? creativos.filter((c) => !(c.md5 && publicados.has(c.md5))) : creativos;
@@ -159,6 +181,7 @@ async function listarRecursos(args: Args, ctx: McpPublicadorContext) {
     salida.archivos_total = incompleta ? `más de ${lista.length}` : lista.length;
   } else {
     const drive = driveConfigurado();
+    salida.subcarpetas = null;
     salida.archivos = null;
     salida.archivos_nota = drive.listo
       ? `Manda «carpeta_drive» (enlace de la carpeta) para ver sus archivos. Debe estar compartida como lector con ${drive.correo}.`
@@ -216,6 +239,7 @@ async function crear(args: Args, ctx: McpPublicadorContext) {
       pedido: validado.pedido,
       repetir: args.permitir_repetidos === true,
       campana,
+      revisarPresupuesto: (presupuesto, moneda) => excedeElTope(tienda.code, presupuesto, moneda, ctx.tope),
     },
     { store: tienda.code },
   );
@@ -233,7 +257,9 @@ async function crear(args: Args, ctx: McpPublicadorContext) {
         }
       : {}),
     ritmo: minutosAlRitmoTexto(publicaciones.length * 2 + conjuntos.length),
-    siguiente: "Kairo empieza en menos de un minuto. Consulta marketing_pub_estado_lote con este lote_id. Una persona activa los anuncios en Kairo o en Ads Manager.",
+    siguiente:
+      "Kairo empieza en menos de un minuto. Consulta marketing_pub_estado_lote con este lote_id. " +
+      (ctx.operar?.some((s) => s.code === tienda.code) ? "Cuando estén creados, enciéndelos con marketing_pub_activar_lote." : "Los anuncios los activa una persona en Kairo o en Ads Manager."),
   };
 }
 
@@ -244,7 +270,7 @@ const ESTADO: Record<EstadoPublicacion, string> = {
   subiendo: "subiendo",
   procesando: "procesando_video",
   creado: "creado_en_pausa",
-  activo: "activado_por_una_persona",
+  activo: "activado",
   error: "fallido",
   cancelado: "descartado",
 };
@@ -292,15 +318,15 @@ function resumenDe(l: EstadoDeLote, detalle: string) {
   };
 }
 
-const loteId = (args: Args): string => {
+export const loteId = (args: Args): string => {
   const id = texto(args.lote_id).toLowerCase();
   if (!UUID.test(id)) throw new McpToolError("«lote_id» no es válido: usa el que devolvió marketing_pub_crear_lote.");
   return id;
 };
-const NO_EXISTE = "Ese lote no existe en esta tienda.";
+export const NO_EXISTE = "Ese lote no existe en esta tienda.";
 
 async function estado(args: Args, ctx: McpPublicadorContext) {
-  const storeId = marketingStoreInfo(tiendaDe(args, ctx).code).id;
+  const storeId = marketingStoreInfo(tiendaDe(args, ctx, true).code).id;
   if (!texto(args.lote_id)) {
     const lotes = await estadoDeLotes(storeId, await publicacionesEnMarcha(storeId));
     return { lotes_en_curso: lotes.map((l) => resumenDe(l, "resumen")) };
@@ -327,6 +353,40 @@ async function reintentar(args: Args, ctx: McpPublicadorContext) {
   };
 }
 
+/* ------------------------------------------------- 5. Cancelar lo que falta */
+
+async function cancelar(args: Args, ctx: McpPublicadorContext) {
+  if (args.solo_pendientes !== undefined && typeof args.solo_pendientes !== "boolean") throw new McpToolError("«solo_pendientes» debe ser true o false.");
+  const storeId = marketingStoreInfo(tiendaDe(args, ctx).code).id;
+  const lote = loteId(args);
+  if (!(await leerLote(storeId, lote)).length) throw new McpToolError(NO_EXISTE);
+  const estados: EstadoPublicacion[] = args.solo_pendientes === false ? ["pendiente", "error", "subiendo", "procesando"] : ["pendiente", "error"];
+  const descartados = await cancelarLoRestante(storeId, lote, Date.now(), estados);
+  // Se relee: lo que la cola estaba trabajando en ese momento sigue.
+  const filas = await leerLote(storeId, lote);
+  const [l] = await estadoDeLotes(storeId, filas);
+  const siguen = filas.filter((p) => enMarcha(p) || (p.estado === "error" && !p.ad_id)).length;
+  const enMeta = filas.filter((p) => p.ad_id).length;
+  return {
+    lote_id: lote,
+    descartados,
+    ...(siguen ? { siguen_en_curso: siguen } : {}),
+    ya_creados_en_meta: enMeta,
+    ...(l?.avisos.length ? { avisos: l.avisos } : {}),
+    nota: [
+      descartados ? "La cola ya no va a trabajar los descartados." : "No había nada más que descartar.",
+      siguen
+        ? args.solo_pendientes === false
+          ? "Los que siguen se estaban trabajando en este momento: repite la llamada en un minuto."
+          : "Los que siguen ya se estaban subiendo: con solo_pendientes=false también se descartan."
+        : "",
+      enMeta ? "Lo que ya se creó en Meta no se tocó." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  };
+}
+
 /* ------------------------------------------------------------------ Registro */
 
 const TIENDA = { type: "string", description: "Código de la tienda (mireva-cr, mireva-hn, mireva-sv). Opcional si la clave publica en una sola." };
@@ -338,7 +398,7 @@ export const PUBLICADOR_TOOLS: McpTool<McpPublicadorContext>[] = [
     title: "Publicador: cuentas, campañas, conjuntos, plantillas y archivos",
     description:
       "Lo que hace falta para armar un lote. Sin filtros: las cuentas publicitarias. Con ad_account_id: sus campañas y si el presupuesto está en la campaña (CBO) o en los conjuntos (ABO). " +
-      "Con ad_account_id y campaign_id: sus conjuntos y los anuncios que sirven de plantilla. Con carpeta_drive: los videos e imágenes de esa carpeta y cuáles ya se publicaron. No cambia nada.",
+      "Con ad_account_id y campaign_id: sus conjuntos y los anuncios que sirven de plantilla. Cada plantilla trae los textos, el botón y el enlace que hereda un anuncio nuevo. Con carpeta_drive: los videos e imágenes de esa carpeta, cuáles ya se publicaron y sus subcarpetas (para entrar a una, manda su drive_folder_id como carpeta_drive). No cambia nada.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -361,9 +421,9 @@ export const PUBLICADOR_TOOLS: McpTool<McpPublicadorContext>[] = [
     title: "Publicador: crear un lote de anuncios en pausa",
     escribe: { idempotente: false },
     description:
-      `Deja en la cola hasta ${LOTE_MAX_SERVIDOR} anuncios, uno por archivo de Drive, dentro de una campaña que ya existe. Kairo los crea en Meta SIEMPRE en pausa (PAUSED); activarlos lo hace una persona. ` +
-      "modo \"nuevo_conjunto\": copia conjunto_base_id (de la misma campaña) con el nombre nombre_conjunto. En una campaña ABO daily_budget es obligatorio; en una CBO está prohibido. " +
-      `Cada conjunto lleva hasta ${ANUNCIOS_POR_CONJUNTO} anuncios: con más archivos se crean varios («Nombre 1/3»…), y en ABO CADA UNO tiene ese daily_budget. ` +
+      `Deja en la cola hasta ${LOTE_MAX_SERVIDOR} anuncios, uno por archivo de Drive, dentro de una campaña que ya existe. Kairo los crea en Meta SIEMPRE en pausa (PAUSED); encenderlos es otro paso. ` +
+      "modo \"nuevo_conjunto\": copia conjunto_base_id (de esa campaña o de otra de la misma cuenta con el mismo objetivo y el presupuesto en el mismo lugar) con el nombre nombre_conjunto. En una campaña ABO daily_budget es obligatorio; en una CBO está prohibido. " +
+      `Cada conjunto lleva hasta ${ANUNCIOS_POR_CONJUNTO} anuncios: con más archivos se crean varios («Nombre 1/3»…), y en ABO CADA UNO tiene ese daily_budget, que no puede pasar del tope de la clave. ` +
       "modo \"conjunto_existente\": agrega los anuncios a conjunto_id. Los textos que no mandes se copian del anuncio plantilla. " +
       "Rechaza archivos que ya se están publicando en esa campaña. Si no llega la respuesta, consulta marketing_pub_estado_lote sin lote_id antes de repetir.",
     inputSchema: {
@@ -375,16 +435,16 @@ export const PUBLICADOR_TOOLS: McpTool<McpPublicadorContext>[] = [
         ad_account_id: { type: "string" },
         campaign_id: { type: "string", description: "Campaña activa o en pausa de esa cuenta." },
         modo: { type: "string", enum: ["nuevo_conjunto", "conjunto_existente"] },
-        conjunto_base_id: { type: "string", description: "Solo nuevo_conjunto: el conjunto de la misma campaña del que se copian segmentación, píxel o WhatsApp y puja." },
+        conjunto_base_id: { type: "string", description: "Solo nuevo_conjunto: el conjunto del que se copian segmentación, píxel o WhatsApp y puja." },
         conjunto_id: { type: "string", description: "Solo conjunto_existente: el conjunto que recibe los anuncios." },
         nombre_conjunto: { type: "string", maxLength: 200, description: "Solo nuevo_conjunto." },
         daily_budget: {
           type: "integer",
           minimum: 1,
-          description: "Presupuesto diario de CADA conjunto nuevo, en la unidad mínima de la moneda de la cuenta (en USD, centavos: 1500 = USD 15,00). Obligatorio en ABO + nuevo_conjunto; prohibido en CBO.",
+          description: "Presupuesto diario de CADA conjunto nuevo, en la unidad mínima de la moneda de la cuenta (en USD, centavos: 1500 = USD 15,00). Obligatorio en ABO + nuevo_conjunto; prohibido en CBO. No puede pasar del tope de la clave.",
         },
         whatsapp: { type: "string", description: "Solo nuevo_conjunto de WhatsApp: número que recibe los chats, con prefijo de país. Sin él, el del conjunto base." },
-        anuncio_plantilla_id: { type: "string", description: "Anuncio de la campaña del que se copian página, Instagram, botón, enlace y textos." },
+        anuncio_plantilla_id: { type: "string", description: "Anuncio de la misma cuenta del que se copian página, Instagram, botón, enlace y textos." },
         textos: {
           type: "object",
           additionalProperties: false,
@@ -427,9 +487,28 @@ export const PUBLICADOR_TOOLS: McpTool<McpPublicadorContext>[] = [
     inputSchema: { type: "object", additionalProperties: false, required: ["lote_id"], properties: { tienda: TIENDA, lote_id: { type: "string" } } },
     run: (args, ctx) => conTextos(() => reintentar(args, ctx), "No se pudo reintentar el lote. Consulta marketing_pub_estado_lote y vuelve a probar."),
   },
+  {
+    name: "marketing_pub_cancelar_lote",
+    title: "Publicador: descartar lo que falta de un lote",
+    escribe: { idempotente: true },
+    description:
+      "Saca de la cola los anuncios de un lote que esperan turno o que fallaron: quedan «descartado» y Kairo no los crea. No borra ni cambia nada de lo que ya se creó en Meta. Repetirla no hace nada más.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["lote_id"],
+      properties: {
+        tienda: TIENDA,
+        lote_id: { type: "string" },
+        solo_pendientes: { type: "boolean", description: "true (por defecto) = solo los pendientes y los fallidos. false = también los que se están subiendo o procesando y todavía no son un anuncio." },
+      },
+    },
+    run: (args, ctx) => conTextos(() => cancelar(args, ctx), "No se pudo confirmar. Consulta marketing_pub_estado_lote y vuelve a probar."),
+  },
 ];
 
 /** Se suma a las instrucciones del conector solo para una clave que puede publicar. */
-export const instruccionesDePublicar = (tiendas: McpStore[]): string =>
+export const instruccionesDePublicar = (tiendas: McpStore[], opera = false): string =>
   ` Esta clave además puede crear anuncios EN PAUSA en ${tiendas.map((s) => s.label).join(", ")} con las herramientas marketing_pub_*: ` +
-  "lista los recursos, crea el lote y consulta su avance. No puede activar anuncios, cambiar presupuestos existentes ni borrar nada: eso lo hace una persona en Kairo o en Ads Manager.";
+  "lista los recursos, crea el lote y consulta su avance." +
+  (opera ? "" : " No puede activar anuncios, cambiar presupuestos existentes ni borrar nada: eso lo hace una persona en Kairo o en Ads Manager.");

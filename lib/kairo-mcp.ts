@@ -1,12 +1,13 @@
 // Conector MCP de Kairo (04/12/2026). De solo lectura, salvo para las claves a
-// las que se les dio permiso de publicar (30/12/2026).
+// las que se les dio permiso de publicar en pausa o de operar en vivo (30/12/2026).
 //
 // Pedido del dueño: que su asistente (Grok Bot) pueda entrar a leer los datos
 // de Marketing. Kairo expone un servidor MCP (Model Context Protocol) por HTTP
 // en /api/mcp: un POST con JSON-RPC 2.0 y la respuesta en JSON, sin sesiones
 // ni streaming. Aquí vive el protocolo y la comprobación de la clave; las
-// herramientas están en lib/kairo-mcp-marketing.ts (lectura) y
-// lib/kairo-mcp-publicador.ts (crear anuncios en pausa).
+// herramientas están en lib/kairo-mcp-marketing.ts (lectura),
+// lib/kairo-mcp-publicador.ts (crear anuncios en pausa) y
+// lib/kairo-mcp-operador.ts (encender, pausar, presupuestos, duplicar).
 //
 // Reglas de seguridad:
 //   - Entra solo quien trae una clave encendida: las que se crean en Kairo
@@ -14,8 +15,10 @@
 //     de la variable KAIRO_MCP_TOKEN (≥ 32 caracteres). Sin ninguna, nadie entra.
 //   - La clave se compara en tiempo constante. Nunca se registra ni se devuelve.
 //   - Las herramientas de Marketing solo leen. Las del Publicador, que dejan
-//     anuncios EN PAUSA en la cola, solo existen para una clave con ese permiso y
-//     en sus tiendas. Ninguna activa anuncios, cambia presupuestos ni borra.
+//     anuncios EN PAUSA en la cola, y las que operan en vivo son dos permisos
+//     aparte, por tienda: sin el suyo no se listan ni se pueden llamar.
+//   - Las que operan en vivo tienen un tope de presupuesto por clave y anotan cada
+//     escritura en kairo_mcp_audit_log. Ninguna herramienta borra ni archiva.
 //   - Solo agregados: ningún nombre, teléfono ni pedido de un cliente.
 //
 // Sin red ni base: se prueba en tests/kairo-mcp.test.ts.
@@ -60,8 +63,11 @@ export interface McpTool<Ctx> {
   title: string;
   description: string;
   inputSchema: Record<string, unknown>;
-  /** Solo las que escriben. `idempotente`: repetirla con lo mismo no cambia nada más. */
-  escribe?: { idempotente: boolean };
+  /**
+   * Solo las que escriben. `idempotente`: repetirla con lo mismo no cambia nada
+   * más. `enVivo`: cambia pauta que ya corre o puede empezar a gastar.
+   */
+  escribe?: { idempotente: boolean; enVivo?: boolean };
   run: (args: Record<string, unknown>, ctx: Ctx) => Promise<unknown>;
 }
 
@@ -118,7 +124,7 @@ export async function handleMcpMessage<Ctx>(
           annotations: {
             title: tool.title,
             readOnlyHint: !tool.escribe,
-            destructiveHint: false,
+            destructiveHint: tool.escribe?.enVivo ?? false,
             idempotentHint: tool.escribe?.idempotente ?? true,
             openWorldHint: Boolean(tool.escribe),
           },

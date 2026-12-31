@@ -104,7 +104,7 @@ export interface PublicadorDeps {
   anunciosDeOtros?: (conjunto: string) => Promise<string[]>;
 }
 
-interface Graph {
+export interface Graph {
   version: string;
   token: string;
   headers: Record<string, string>;
@@ -160,7 +160,7 @@ function graphsOf(deps: PublicadorDeps): Graph[] {
 }
 
 /** El Graph con el token del portafolio de la cuenta (sin cuenta: el primero). */
-function graphOf(deps: PublicadorDeps, cuenta?: string | null): Graph {
+export function graphOf(deps: PublicadorDeps, cuenta?: string | null): Graph {
   const graphs = graphsOf(deps);
   if (!cuenta) return graphs[0];
   const graph = graphs.find((g) => g.ids.includes(cuenta));
@@ -173,8 +173,8 @@ export function tokensIncompletos(deps: Pick<PublicadorDeps, "store" | "env">): 
   return metaConfigFor(deps.store, deps.env ?? process.env).gruposIncompletos;
 }
 
-const raiz = (graph: Graph) => `https://graph.facebook.com/${graph.version}`;
-const cuentaDe = (graph: Graph, cuenta: string) => {
+export const raiz = (graph: Graph) => `https://graph.facebook.com/${graph.version}`;
+export const cuentaDe = (graph: Graph, cuenta: string) => {
   if (!graph.ids.includes(cuenta)) throw new PublicadorError("datos", "Esa cuenta publicitaria no es de esta tienda.", 400);
   return `${raiz(graph)}/act_${cuenta}`;
 };
@@ -280,9 +280,9 @@ async function pedir(graph: Graph, paso: string, url: string, init: RequestInit 
   return cuerpo;
 }
 
-const leer = (graph: Graph, paso: string, url: URL) => pedir(graph, paso, url.toString(), { method: "GET", timeout: READ_TIMEOUT_MS });
+export const leer = (graph: Graph, paso: string, url: URL) => pedir(graph, paso, url.toString(), { method: "GET", timeout: READ_TIMEOUT_MS });
 
-const escribir = (graph: Graph, paso: string, url: string, params: Record<string, string>, timeout = WRITE_TIMEOUT_MS) =>
+export const escribir = (graph: Graph, paso: string, url: string, params: Record<string, string>, timeout = WRITE_TIMEOUT_MS) =>
   pedir(graph, paso, url, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -291,14 +291,14 @@ const escribir = (graph: Graph, paso: string, url: string, params: Record<string
   });
 
 /** Pide lugar en el ritmo de la cuenta antes de crear algo en Meta. Sin lugar no se crea nada. */
-async function pedirTurno(graph: Graph, cuenta: string, tipo: TipoCreacion): Promise<void> {
+export async function pedirTurno(graph: Graph, cuenta: string, tipo: TipoCreacion): Promise<void> {
   const espera = graph.reservar ? await graph.reservar(cuenta, tipo) : 0;
   if (espera > 0) throw new PublicadorError("ritmo", falloDeRitmo, 429, espera);
 }
 const falloDeRitmo = "Kairo espera un momento para no crear demasiados anuncios seguidos en esta cuenta.";
 
 /** Todas las páginas de un borde de la cuenta (con tope). */
-async function paginas(graph: Graph, paso: string, primera: URL): Promise<Json[]> {
+export async function paginas(graph: Graph, paso: string, primera: URL): Promise<Json[]> {
   const filas: Json[] = [];
   let url: URL | null = primera;
   for (let i = 0; url && i < PAGINAS_MAX; i++) {
@@ -1274,6 +1274,9 @@ async function conjuntoEncendido(graph: Graph, cuenta: string, conjunto: string)
   }
 }
 
+/** Lo que envuelve cada escritura al activar: el conector MCP la anota en su auditoría antes de hacerla. */
+export type EnvolverEscritura = (recurso: { tipo: "adset" | "ad"; id: string }, escritura: () => Promise<unknown>) => Promise<unknown>;
+
 /**
  * Activa un anuncio que creó el Publicador (y su conjunto, si también es nuevo).
  * Meta deja cambiar un mismo conjunto una vez cada 30 segundos: el conjunto
@@ -1286,16 +1289,20 @@ export async function activarPublicacion(
   pub: Publicacion,
   deps: PublicadorDeps,
   encendidos: Set<string> = new Set(),
+  envolver: EnvolverEscritura = (_recurso, escritura) => escritura(),
 ): Promise<{ ok: true } | { ok: false; texto: string; esperaSeg?: number }> {
   try {
     const graph = graphOf(deps, pub.account_id);
     cuentaDe(graph, pub.account_id);
     if (!pub.ad_id) return { ok: false, texto: "Este anuncio todavía no se creó en Meta." };
     if (pub.adset_nuevo && pub.adset_id && !encendidos.has(pub.adset_id)) {
-      if (!(await conjuntoEncendido(graph, pub.account_id, pub.adset_id))) await escribir(graph, "activar conjunto", `${raiz(graph)}/${pub.adset_id}`, { status: "ACTIVE" });
+      const conjunto = pub.adset_id;
+      if (!(await conjuntoEncendido(graph, pub.account_id, conjunto)))
+        await envolver({ tipo: "adset", id: conjunto }, () => escribir(graph, "activar conjunto", `${raiz(graph)}/${conjunto}`, { status: "ACTIVE" }));
       encendidos.add(pub.adset_id);
     }
-    await escribir(graph, "activar anuncio", `${raiz(graph)}/${pub.ad_id}`, { status: "ACTIVE" });
+    const anuncio = pub.ad_id;
+    await envolver({ tipo: "ad", id: anuncio }, () => escribir(graph, "activar anuncio", `${raiz(graph)}/${anuncio}`, { status: "ACTIVE" }));
     return { ok: true };
   } catch (fallo) {
     // Con el límite de Meta no es un error del anuncio: la ruta corta ahí y la pantalla reintenta sola.

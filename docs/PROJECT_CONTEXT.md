@@ -1700,7 +1700,7 @@ y que el original siga siendo reemplazable; archiva el intento con `abandoned_at
 y muestra un formulario nuevo sin crear otro pedido todavía. Índices únicos
 parciales conservan un solo intento activo por original y mantienen el historial.
 
-## Conector MCP: Marketing (2026-12-04; publicar en pausa desde 2026-12-30)
+## Conector MCP: Marketing (2026-12-04; publicar en pausa y operar en vivo desde 2026-12-30)
 
 Para que un asistente externo (el Grok Bot del dueño) lea los datos de Marketing
 sin entrar a la pantalla. Es un servidor MCP por HTTP: `POST /api/mcp` con
@@ -1740,20 +1740,49 @@ JSON-RPC 2.0 y respuesta JSON, sin sesiones ni streaming (`GET` responde 405).
   en producción, `VERCEL_URL` en una vista previa), nunca de la petición.
   Lo leído se guarda 2 minutos por instancia.
 - **Reglas:** una clave es de solo lectura salvo que se le dé el permiso de
-  publicar. Una herramienta de lectura nueva devuelve solo agregados; si necesita
+  publicar o el de operar (son dos, y ninguno trae al otro). Una herramienta de lectura nueva devuelve solo agregados; si necesita
   otra ruta, se agrega a `MCP_READ_ROUTES` (solo `GET`) con su prueba en
   `tests/kairo-mcp.test.ts`.
 - **Publicar en pausa (30/12/2026):** `kairo_mcp_keys.tiendas_publicar` dice en qué
   tiendas la clave crea anuncios (vacío = solo lectura, como todas las anteriores y
   como `KAIRO_MCP_TOKEN`, que nunca publica). Lo da, al crear la clave, quien tiene
   `usuarios`, `marketing` y `marketing_publicar` y no es solo lectura; siempre dentro
-  de las tiendas que la clave lee. Suma cuatro herramientas
-  (`lib/kairo-mcp-publicador.ts`): `marketing_pub_listar_recursos`,
-  `marketing_pub_crear_lote` (hasta 200 archivos), `marketing_pub_estado_lote` y
-  `marketing_pub_reintentar_fallidos`. Pasan por la misma cola que la pantalla.
-  **Activar no existe en el conector**, a propósito: todo queda en `PAUSED` y lo
-  enciende una persona. `tests/kairo-mcp-publicador.test.ts` falla si alguien
-  importa `activarPublicacion` ahí.
+  de las tiendas que la clave lee. Suma cinco herramientas
+  (`lib/kairo-mcp-publicador.ts`): `marketing_pub_listar_recursos`
+  (con los textos, el botón y el enlace de cada plantilla, y las subcarpetas de
+  Drive), `marketing_pub_crear_lote` (hasta 200 archivos), `marketing_pub_estado_lote`,
+  `marketing_pub_reintentar_fallidos` y `marketing_pub_cancelar_lote` (descarta lo
+  pendiente y lo fallido; no borra nada en Meta). Pasan por la misma cola que la
+  pantalla. **Con este permiso no se activa nada**: todo queda en `PAUSED`.
+  `tests/kairo-mcp-publicador.test.ts` falla si alguien importa
+  `activarPublicacion` ahí. El conjunto base puede ser de otra campaña de la misma
+  cuenta si tiene el mismo objetivo y el presupuesto en el mismo lugar.
+- **Operar en vivo (30/12/2026):** `kairo_mcp_keys.tiendas_operar`, otro permiso,
+  vacío en todas las claves anteriores y siempre en `KAIRO_MCP_TOKEN`. Lo da quien
+  puede dar el de publicar. Sin él, estas herramientas no se listan ni se pueden
+  llamar (`lib/kairo-mcp-operador.ts`; lo que toca Meta, en
+  `lib/marketing-operador-server.ts`): `marketing_pub_activar_lote`,
+  `marketing_ads_cambiar_estado` (ACTIVE o PAUSED, hasta 50 ids),
+  `marketing_ads_actualizar_presupuesto` (CBO en la campaña, ABO en el conjunto) y
+  `marketing_pub_duplicar_campana` (sin conjuntos y en pausa). Nada borra ni archiva.
+  - Cada id se lee en Meta antes de tocarlo: si no es de esa cuenta o es de otro
+    tipo, no se toca.
+  - **Tope:** `presupuesto_max_diario_usd` por clave (vacío = 300 USD al día; máximo
+    10 000), por campaña o conjunto. Vale para lo que pone (también al crear un lote)
+    y para lo que enciende: cuenta el presupuesto que se gastaría, esté en el
+    conjunto o en la campaña (un anuncio dentro de una CBO de 2 000 USD no se enciende
+    con un tope de 300), y los conjuntos que arrancarían con una campaña ABO. Un presupuesto total no se puede comparar: lo enciende una
+    persona. Otra moneda se convierte con la tasa de Marketing; sin tasa se
+    rechaza (`lib/kairo-mcp-tope.ts`; la tasa que fijó el equipo no vence). Pausar no tiene tope. No limita la suma de
+    varias campañas.
+  - **Duplicar no deja dos:** cada copia nace con la marca de su renglón de auditoría
+    en el nombre. Repetir el mismo pedido sigue con la copia que quedó a medias.
+  - Una clave que solo opera ve además las dos herramientas de consulta del Publicador.
+  - **Auditoría:** `kairo_mcp_audit_log`, un renglón por escritura, guardado ANTES
+    de escribir. `ok` null = no se supo el resultado. Si no se puede guardar, no se
+    escribe (`lib/kairo-mcp-auditoria.ts`). No tiene pantalla. Los cambios de
+    presupuesto salen además en el historial de Marketing, y comparten su reserva
+    con el botón de Kairo.
 
 ## Gestión: guías detrás de cada cifra de «Efectividad por paquetería» (2026-12-05)
 

@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { Identidad } from "@/lib/auth";
 import { identidadActual } from "@/lib/identidad";
 import { mcpStoresDe } from "@/lib/kairo-mcp-acceso";
-import { nombreDeClave, publicarDeClave, tiendasDeClave } from "@/lib/kairo-mcp-claves";
+import { MCP_TOPE_DIARIO_MAX_USD, MCP_TOPE_DIARIO_USD, nombreDeClave, operarDeClave, publicarDeClave, tiendasDeClave, topeDeClave } from "@/lib/kairo-mcp-claves";
 import { createMcpKey, listMcpKeys, McpKeysPendientes } from "@/lib/kairo-mcp-claves-db";
 import { registrarEvento } from "@/lib/usuarios";
 
@@ -23,7 +23,10 @@ function quien(): { yo: Identidad } | { error: NextResponse } {
   return { yo };
 }
 
-/** Las tiendas donde quien llama puede publicar: las únicas en las que puede dar ese permiso. */
+/**
+ * Las tiendas donde quien llama puede publicar: las únicas en las que puede dar
+ * los permisos de publicar y de operar en vivo (activar es del mismo permiso).
+ */
 const dondePublica = (yo: Identidad): string[] => {
   const permisos = yo.permisos as string[];
   return permisos.includes("marketing") && permisos.includes("marketing_publicar") && !permisos.includes("solo_lectura") ? yo.tiendas : [];
@@ -40,6 +43,7 @@ export async function GET() {
       keys,
       tiendas: mcpStoresDe(acceso.yo.tiendas).map((s) => ({ code: s.code, label: s.label })),
       publicar: mcpStoresDe(dondePublica(acceso.yo)).map((s) => s.code),
+      tope: { defecto: MCP_TOPE_DIARIO_USD, maximo: MCP_TOPE_DIARIO_MAX_USD },
     });
   } catch (err) {
     console.error("[mcp-keys GET]", err instanceof Error ? err.message : err);
@@ -47,8 +51,10 @@ export async function GET() {
   }
 }
 
-// POST { nombre, tiendas: string[], publicar?: string[] } → { key, clave }
+// POST { nombre, tiendas: string[], publicar?, operar?: string[], tope_diario_usd? } → { key, clave }
 // `publicar`: tiendas donde la clave además puede crear anuncios en pausa.
+// `operar`: donde puede activar, pausar, duplicar campañas y cambiar presupuestos en vivo.
+// `tope_diario_usd`: lo más que puede poner por campaña o conjunto (sin él, el del servidor).
 export async function POST(req: NextRequest) {
   const acceso = quien();
   if ("error" in acceso) return acceso.error;
@@ -62,15 +68,23 @@ export async function POST(req: NextRequest) {
   if ("error" in tiendas) return reply({ error: tiendas.error }, 400);
   const publicar = publicarDeClave(body.publicar, tiendas.tiendas, dondePublica(acceso.yo));
   if ("error" in publicar) return reply({ error: publicar.error }, 403);
+  const operar = operarDeClave(body.operar, tiendas.tiendas, dondePublica(acceso.yo));
+  if ("error" in operar) return reply({ error: operar.error }, 403);
+  const tope = topeDeClave(body.tope_diario_usd);
+  if ("error" in tope) return reply({ error: tope.error }, 400);
+  // El tope solo dice algo en una clave que puede poner presupuestos.
+  const escribe = publicar.publicar.length > 0 || operar.operar.length > 0;
   const by = acceso.yo.nombre || `usuario ${acceso.yo.id}`;
   try {
-    const creada = await createMcpKey({ nombre: nombre.nombre, tiendas: tiendas.tiendas, publicar: publicar.publicar, by });
+    const creada = await createMcpKey({ nombre: nombre.nombre, tiendas: tiendas.tiendas, publicar: publicar.publicar, operar: operar.operar, tope: escribe ? tope.tope : null, by });
     if ("error" in creada) return reply({ error: creada.error }, 409);
     await registrarEvento(null, by, "clave_mcp_creada", {
       clave_id: creada.key.id,
       nombre: creada.key.nombre,
       tiendas: creada.key.tiendas,
       ...(creada.key.tiendas_publicar.length ? { publicar: creada.key.tiendas_publicar } : {}),
+      ...(creada.key.tiendas_operar.length ? { operar: creada.key.tiendas_operar } : {}),
+      ...(escribe ? { tope_diario_usd: creada.key.presupuesto_max_diario_usd ?? MCP_TOPE_DIARIO_USD } : {}),
     });
     return reply(creada, 201);
   } catch (err) {
