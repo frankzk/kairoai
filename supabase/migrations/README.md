@@ -24,7 +24,7 @@ service role. No guarda datos del cliente ni el texto de sus mensajes.
 Re-ejecutable.
 
 Claves MCP que operan en vivo: `20261230200000_kairo_mcp_operar.sql`.
-**PENDIENTE de aplicar** (antes de publicar el código). Solo agrega: a
+Aplicada en producción el 30/12/2026. Solo agrega: a
 `kairo_mcp_keys`, `tiendas_operar` (vacío = no opera; siempre dentro de `tiendas`) y
 `presupuesto_max_diario_usd` (vacío = 300 USD); y la tabla `kairo_mcp_audit_log`, un
 renglón por escritura en vivo. Ninguna clave existente gana el permiso. Sin
