@@ -34,6 +34,14 @@
       "schedule": "5,18,35,48 * * * *"
     },
     {
+      "path": "/api/cron/marketing-meta",
+      "schedule": "9,24,39,54 * * * *"
+    },
+    {
+      "path": "/api/cron/marketing-pedidos",
+      "schedule": "56 * * * *"
+    },
+    {
       "path": "/api/cron/icomfly-historial",
       "schedule": "25 * * * *"
     },

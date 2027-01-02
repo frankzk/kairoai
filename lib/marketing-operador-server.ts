@@ -101,6 +101,28 @@ export async function conjuntosQueGastarian(cuenta: string, campana: string, dep
   return filas.map((f) => recursoDe(f, "adset")).filter((c) => c.estado === "ACTIVE");
 }
 
+/** Lo que puede estar gastando ahora: en revisión o con un problema también cuenta. */
+const GASTANDO = JSON.stringify(["ACTIVE", "IN_PROCESS", "WITH_ISSUES"]);
+/**
+ * Los presupuestos diarios activos de una cuenta: el de cada campaña CBO y el de
+ * cada conjunto ABO. null = son demasiados para leerlos todos. Un presupuesto
+ * total no tiene valor diario y no suma.
+ */
+export async function presupuestosActivos(cuenta: string, deps: PublicadorDeps): Promise<Map<string, number> | null> {
+  const graph = graphOf(deps, cuenta);
+  const leidos = await Promise.all(
+    (["campaign", "adset"] as const).map(async (tipo) => {
+      const url = new URL(`${cuentaDe(graph, cuenta)}/${tipo}s`);
+      url.searchParams.set("fields", CAMPOS[tipo]);
+      url.searchParams.set("effective_status", GASTANDO);
+      url.searchParams.set("limit", String(PAGINA));
+      return paginas(graph, "presupuestos activos", url).then((l) => l.map((f) => recursoDe(f, tipo)));
+    }),
+  );
+  if (leidos.some((l) => l.length >= CONJUNTOS_MAX)) return null;
+  return new Map(leidos.flat().flatMap((r) => (r.diario != null ? [[r.id, r.diario] as [string, number]] : [])));
+}
+
 /** Meta contesta `success: true` a un cambio. Con otra cosa no se sabe si quedó. */
 async function cambiar(graph: Graph, paso: string, id: string, params: Record<string, string>): Promise<void> {
   const r = await escribir(graph, paso, `${raiz(graph)}/${id}`, params);

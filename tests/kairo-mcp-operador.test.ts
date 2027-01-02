@@ -16,6 +16,8 @@ const m = vi.hoisted(() => ({
   registro: { claim: vi.fn(), confirm: vi.fn(), release: vi.fn() },
   autorRegistro: "",
   orden: [] as string[],
+  bases: [] as Record<string, unknown>[],
+  turno: { libre: true, tomados: 0, sueltos: 0 },
 }));
 vi.mock("../lib/kairo-mcp-claves-db", async (original) => ({
   ...(await original<typeof import("../lib/kairo-mcp-claves-db")>()),
@@ -33,6 +35,22 @@ vi.mock("../lib/marketing-budget-change-server", async (original) => ({
     m.autorRegistro = autor;
     return m.registro;
   },
+}));
+vi.mock("../lib/marketing-surf-db", async (original) => ({
+  ...(await original<typeof import("../lib/marketing-surf-db")>()),
+  guardarBases: async (filas: Record<string, unknown>[], soloSiFalta = false) => {
+    for (const f of filas) {
+      const i = m.bases.findIndex((b) => b.object_id === f.object_id && b.level === f.level);
+      if (i < 0) m.bases.push(f);
+      else if (!soloSiFalta) m.bases[i] = f;
+    }
+  },
+  leerBases: async ({ ids }: { ids: string[] }) => m.bases.filter((b) => ids.includes(String(b.object_id))),
+  leerCuentas: async () => [{ account_id: CUENTA, zona_horaria: "America/Mexico_City" }],
+  leerCambiosClave: async ({ storeId, desde, ids }: { storeId: number; desde: string; ids: string[] }) =>
+    m.auditoria.filter((a) => a.store_id === storeId && String(a.created_at) >= desde && ids.includes(String(a.resource_id))),
+  tomarTurno: async () => (m.turno.libre ? (m.turno.tomados++, true) : false),
+  soltarTurno: async () => void m.turno.sueltos++,
 }));
 // Solo la auditoría toca la base aquí.
 vi.mock("../lib/db", () => ({
@@ -77,7 +95,7 @@ import { handleMcpRequest } from "../lib/kairo-mcp-server";
 const TOKEN = "EAAB-token-secreto";
 const CUENTA = "977543905316404";
 const LOTE = "0f0f0f0f-0000-4000-8000-000000000001";
-const OPERAR = ["marketing_pub_activar_lote", "marketing_ads_cambiar_estado", "marketing_ads_actualizar_presupuesto", "marketing_pub_duplicar_campana"];
+const OPERAR = ["marketing_pub_activar_lote", "marketing_ads_cambiar_estado", "marketing_ads_actualizar_presupuesto", "marketing_ads_fijar_presupuesto_base", "marketing_ads_restaurar_presupuesto_base", "marketing_pub_duplicar_campana"];
 
 /* ---------------------------------------------------------- Meta de mentira */
 
@@ -179,6 +197,8 @@ beforeEach(() => {
   m.sinAuditoria = false;
   m.lote = [];
   m.orden = [];
+  m.bases = [];
+  m.turno = { libre: true, tomados: 0, sueltos: 0 };
   m.db.pausasDeCuentas.mockResolvedValue([]);
   m.db.reservarCreacion.mockResolvedValue(0);
   m.db.guardarPublicacion.mockResolvedValue(undefined);
@@ -195,7 +215,7 @@ beforeEach(() => {
 });
 
 describe("quién puede operar", () => {
-  it("con el permiso ve las 4, marcadas como destructivas, y las instrucciones dicen que es en vivo y el tope", async () => {
+  it("con el permiso ve las 6, marcadas como destructivas, y las instrucciones dicen que es en vivo y el tope", async () => {
     const { result } = await pedir("tools/list");
     const propias = result.tools.filter((t: { name: string }) => OPERAR.includes(t.name));
     expect(propias.map((t: { name: string }) => t.name)).toEqual(OPERAR);
@@ -529,5 +549,145 @@ describe("encender un lote", () => {
     m.lote = [fila(1, { estado: "pendiente", ad_id: null })];
     expect((await activar()).datos).toMatchObject({ activados: 0, nota: expect.stringMatching(/Todavía no hay/) });
     expect(escrituras).toEqual([]);
+  });
+});
+
+/* ------------------------------------------------- Base, motivo y topes */
+
+const conTopes = (topes: Fila, tope = 60) => (m.clave = { ...m.clave, tope, topes: { cuenta: null, subidas: null, porcentaje: null, ...topes } });
+const fijar = (args: Fila) => llamar("marketing_ads_fijar_presupuesto_base", { ad_account_id: CUENTA, ...args });
+const restaurar = (args: Fila) => llamar("marketing_ads_restaurar_presupuesto_base", { ad_account_id: CUENTA, ...args });
+
+describe("motivo y presupuesto base", () => {
+  it("el motivo queda anotado; uno largo se rechaza", async () => {
+    expect((await presupuesto({ tipo: "adset", id: "11", daily_budget: 2400, motivo: "  CPA de hoy\n 6,50 " })).datos.motivo).toBe("CPA de hoy 6,50");
+    expect(m.auditoria[0]).toMatchObject({ motivo: "CPA de hoy 6,50" });
+    await estado({ tipo: "ad", ids: ["12"], estado: "ACTIVE", motivo: "Prueba" });
+    expect(m.auditoria[1]).toMatchObject({ motivo: "Prueba" });
+    expect((await presupuesto({ tipo: "adset", id: "11", daily_budget: 2500, motivo: "x".repeat(301) })).error).toBe(true);
+  });
+
+  it("la primera subida guarda el valor de antes como base; las siguientes y una bajada no la mueven", async () => {
+    await presupuesto({ tipo: "adset", id: "11", daily_budget: 1500 });
+    expect(m.bases).toEqual([]);
+    await presupuesto({ tipo: "adset", id: "11", daily_budget: 2400 });
+    await presupuesto({ tipo: "adset", id: "11", daily_budget: 2800 });
+    expect(m.bases).toMatchObject([{ level: "adset", object_id: "11", daily_budget: 1500, origen: "primera_subida" }]);
+  });
+
+  it("fijar la base no escribe en Meta, respeta el tope y queda anotado; sin monto usa el actual", async () => {
+    expect((await fijar({ tipo: "campaign", id: "20" })).datos).toMatchObject({ base: { valor: 5000 }, base_antes: null });
+    expect((await fijar({ tipo: "campaign", id: "20", daily_budget: 4000, motivo: "Cierre" })).datos).toMatchObject({ base: { valor: 4000 }, base_antes: { valor: 5000 } });
+    expect(escrituras).toEqual([]);
+    expect(m.auditoria[1]).toMatchObject({ before_json: { presupuesto_base: 5000 }, after_json: { presupuesto_base: 4000 }, motivo: "Cierre", ok: true });
+    conTopes({}, 30);
+    expect((await fijar({ tipo: "campaign", id: "20", daily_budget: 4000 })).texto).toMatch(/tope/);
+    // En una ABO la base es del conjunto.
+    expect((await fijar({ tipo: "campaign", id: "10", daily_budget: 2000 })).texto).toMatch(/ABO/);
+  });
+
+  it("restaurar devuelve varias a la vez; la que no tiene base lo dice y no detiene a las demás", async () => {
+    m.bases = [
+      { level: "campaign", object_id: "20", account_id: CUENTA, daily_budget: 3000, moneda: "USD" },
+      { level: "adset", object_id: "11", account_id: CUENTA, daily_budget: 2000, moneda: "USD" },
+      { level: "adset", object_id: "14", account_id: "555", daily_budget: 1000, moneda: "USD" },
+    ];
+    const { datos } = await restaurar({ ids: ["99", "20", "11", "14"] });
+    expect(datos).toMatchObject({ restaurados: 1, con_error: 2, resultados: [{ id: "99" }, { id: "20", antes: { valor: 5000 }, despues: { valor: 3000 } }, { id: "11", sin_cambios: true }, { id: "14" }] });
+    expect(escrituras).toEqual([{ ruta: "20", params: { daily_budget: "3000" } }]);
+    expect(m.auditoria[0]).toMatchObject({ tool_name: "marketing_ads_restaurar_presupuesto_base", motivo: "Vuelve a su presupuesto base" });
+  });
+
+  it("volver a la base no es un atajo para subir por encima de los topes", async () => {
+    conTopes({ porcentaje: 20 });
+    m.bases = [{ level: "adset", object_id: "11", account_id: CUENTA, daily_budget: 5500, moneda: "USD" }];
+    expect((await restaurar({ ids: ["11"] })).datos.resultados[0].error).toMatch(/20 %/);
+    conTopes({}, 30);
+    expect((await restaurar({ ids: ["11"] })).datos.resultados[0].error).toMatch(/tope/);
+    expect(escrituras).toEqual([]);
+    // Bajar sí, aunque la base pase del tope por objeto: gasta menos que ahora.
+    poner("adset", "11", { daily_budget: "9000" });
+    expect((await restaurar({ ids: ["11"] })).datos.restaurados).toBe(1);
+  });
+});
+
+describe("topes por clave", () => {
+  it("por subida: dice el máximo permitido", async () => {
+    conTopes({ porcentaje: 20 });
+    expect((await presupuesto({ tipo: "adset", id: "11", daily_budget: 2401 })).texto).toMatch(/Tope por subida \(20 %\).*USD 24,00 como máximo/);
+    expect((await presupuesto({ tipo: "adset", id: "11", daily_budget: 2400 })).error).toBe(false);
+    expect((await presupuesto({ tipo: "adset", id: "11", daily_budget: 1000 })).error).toBe(false);
+  });
+
+  it("subidas al día: no cuenta lo rechazado ni lo de ayer; bajar siempre se puede", async () => {
+    conTopes({ subidas: 2 });
+    fallas = [{ ruta: /^11$/, con: RECHAZO }];
+    await presupuesto({ tipo: "adset", id: "11", daily_budget: 2100 });
+    for (const n of [2200, 2300]) expect((await presupuesto({ tipo: "adset", id: "11", daily_budget: n })).error).toBe(false);
+    expect((await presupuesto({ tipo: "adset", id: "11", daily_budget: 2400 })).texto).toMatch(/Tope de subidas \(2 al día.*ya se subió 2 veces hoy.*USD 23,00 o menos/);
+    expect((await presupuesto({ tipo: "adset", id: "11", daily_budget: 2000 })).error).toBe(false);
+    m.auditoria.forEach((a) => (a.created_at = "2026-12-01T00:00:00Z"));
+    expect((await presupuesto({ tipo: "adset", id: "11", daily_budget: 2100 })).error).toBe(false);
+  });
+
+  it("toda la cuenta: suma lo activo, CBO y ABO, y dice cuánto cabe", async () => {
+    conTopes({ cuenta: 80 });
+    poner("campaign", "20", { daily_budget: "5000", status: "ACTIVE", effective_status: "ACTIVE" });
+    poner("campaign", "10", { status: "ACTIVE", effective_status: "ACTIVE" });
+    poner("adset", "11", { daily_budget: "2000", status: "ACTIVE", effective_status: "ACTIVE" });
+    poner("adset", "13", { daily_budget: "9000" }); // en pausa: no suma
+    const r = await presupuesto({ tipo: "adset", id: "11", daily_budget: 3001 });
+    expect(r.texto).toMatch(/Tope de la cuenta \(USD 80,00 al día.*sumarían USD 80,01.*ya suma USD 50,00.*caben hasta USD 30,00/);
+    expect((await presupuesto({ tipo: "adset", id: "11", daily_budget: 3000 })).error).toBe(false);
+    // Ya está en su tope: bajar se puede.
+    expect((await presupuesto({ tipo: "campaign", id: "20", daily_budget: 4000 })).error).toBe(false);
+    expect(m.turno).toMatchObject({ tomados: 2, sueltos: 2 });
+  });
+
+  it("encender también cuenta: de a una, y una ABO con los conjuntos que arrancan", async () => {
+    conTopes({ cuenta: 70 });
+    poner("campaign", "30", { daily_budget: "2000" });
+    poner("campaign", "31", { daily_budget: "2000" });
+    const { datos } = await estado({ tipo: "campaign", ids: ["20", "30", "31"], estado: "ACTIVE" });
+    expect(datos).toMatchObject({ cambiados: 2, con_error: 1 });
+    expect(datos.resultados[2].error).toMatch(/Tope de la cuenta/);
+    poner("campaign", "20", { daily_budget: "5000", effective_status: "ACTIVE", status: "ACTIVE" });
+    poner("campaign", "30", { daily_budget: "500" });
+    poner("adset", "11", { daily_budget: "3000", status: "ACTIVE", effective_status: "CAMPAIGN_PAUSED" });
+    expect((await estado({ tipo: "campaign", ids: ["10"], estado: "ACTIVE" })).datos.resultados[0].error).toMatch(/sumarían USD 80,00/);
+    // Pausar no mira topes ni espera turno.
+    m.turno.libre = false;
+    expect((await estado({ tipo: "campaign", ids: ["20"], estado: "PAUSED" })).datos.cambiados).toBe(1);
+  });
+
+  it("un lote que no cabe en la cuenta no se enciende", async () => {
+    conTopes({ cuenta: 10 });
+    poner("campaign", "10", { status: "ACTIVE", effective_status: "ACTIVE" });
+    poner("ad", "101", { adset_id: "11" });
+    m.lote = [{ id: 1, lote: LOTE, account_id: CUENTA, campaign_id: "10", ad_name: "V", estado: "creado", adset_id: "11", adset_nuevo: true, ad_id: "101" }];
+    expect((await activar()).datos.fallidos[0].error).toMatch(/Tope de la cuenta/);
+    expect(escrituras).toEqual([]);
+  });
+
+  it("con otra llamada en curso no sube nada, y siempre suelta el turno", async () => {
+    conTopes({ porcentaje: 20 });
+    // Las esperas entre intentos, sin esperar.
+    const espera = vi.spyOn(globalThis, "setTimeout").mockImplementation(((f: () => void) => (queueMicrotask(f), 0)) as never);
+    m.turno.libre = false;
+    const r = await presupuesto({ tipo: "adset", id: "11", daily_budget: 2100 });
+    espera.mockRestore();
+    expect(r.texto).toMatch(/Otra llamada/);
+    expect(escrituras).toEqual([]);
+    m.turno.libre = true;
+    await presupuesto({ tipo: "adset", id: "11", daily_budget: 9000 });
+    fallas = [{ ruta: /^11$/, con: RECHAZO }];
+    await presupuesto({ tipo: "adset", id: "11", daily_budget: 2100 });
+    expect(m.turno.tomados).toBe(m.turno.sueltos);
+  });
+
+  it("las instrucciones dicen los topes de la clave", async () => {
+    conTopes({ cuenta: 250, subidas: 3, porcentaje: 20 });
+    const { instructions } = (await pedir("initialize", { protocolVersion: "2025-06-18" })).result;
+    expect(instructions).toMatch(/USD 60,00.*USD 250,00.*3 veces al día.*20 %/);
   });
 });

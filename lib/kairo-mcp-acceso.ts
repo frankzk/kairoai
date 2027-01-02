@@ -26,6 +26,10 @@ export const MCP_READ_ROUTES: readonly string[] = [
   "/api/marketing/charlie-settings",
   "/api/marketing/target",
   "/api/marketing/charlie",
+  // Surf scaling (02/01/2027): ventas, métricas guardadas e historial. Solo agregados.
+  "/api/marketing/ventas",
+  "/api/marketing/metricas",
+  "/api/marketing/historial",
 ];
 
 export function mcpPuedeLeer(pathname: string, method: string): boolean {

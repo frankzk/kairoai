@@ -46,6 +46,7 @@ import { MARKETING_TARGETS as t } from "./marketing-targets";
 import { reportChannel } from "./marketing-team-report";
 import { asUsd } from "./marketing-usd-rate";
 import { McpToolError, type McpTool } from "./kairo-mcp";
+import { actualizadoA, camposDeAnuncio, camposDeProducto, cambioOut, extrasDe, herramientasSurf, NOTAS_SURF, prepararCampanas } from "./kairo-mcp-surf";
 
 /** Trae el JSON de una ruta interna de Marketing (solo GET). */
 export type MarketingReader = (path: string) => Promise<unknown>;
@@ -354,12 +355,13 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
       const today = marketingDate(ctx.now);
       const store = storeOf(args, ctx);
       const period = periodOf(args, today);
-      const [data, sources, settings, rate, goal] = await Promise.all([
+      const [data, sources, settings, rate, goal, x] = await Promise.all([
         summaryOf(ctx, store, period),
         sourcesOf(ctx, store, period, "basic"),
         settingsOf(ctx, store),
         fx(ctx, store),
         goalOf(ctx, store),
+        extrasDe(ctx, store, `from=${period.from}&to=${period.to}`, `vista=dias&nivel=campaign&from=${period.from}&to=${period.to}`),
       ]);
       const model = buildMarketingIntelligence(data, sources, settings, goal.cpa.cpaUsd);
       const products = buildProductHighlights({
@@ -391,7 +393,16 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
           etiqueta: p.tag,
           motivo: p.reason,
           stock: { unidades: p.coverage.available, dias_de_cobertura: r1(p.coverage.days), estado: p.coverage.label },
+          ...camposDeProducto({ x, miembros: p.members, campanas: p.campaigns.map((i) => model.campaigns[i]), gastoUsd: p.spendUsd, periodo: period, fx: rate }),
         })),
+        ventas: cambioOut(x.ventas),
+        datos_actualizados_a: (x.metricas?.cuentas ?? []).map((c) => ({ ad_account_id: c.account_id, ...actualizadoA(x, c.account_id, store) })),
+        notas: [
+          ...x.notas,
+          ...NOTAS_SURF.slice(0, 1),
+          "Ventas y unidades de un producto: solo sus renglones de cada pedido. Impresiones, clics y demás: la suma de sus campañas de Meta; en null si Kairo no guardó todos los días del período.",
+          "alcance y frecuencia van en null: Meta no permite sumarlos entre campañas ni días.",
+        ],
         gasto_sobre_la_meta: {
           total_usd: overspend.totalExcessUsd,
           explicacion: "gasto − meta × pedidos reales, solo productos con datos suficientes",
@@ -445,7 +456,7 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
       const today = marketingDate(ctx.now);
       const store = storeOf(args, ctx);
       const window = windowPeriod(today);
-      const [data, sources, control, settings, changes, rate, goal] = await Promise.all([
+      const [data, sources, control, settings, changes, rate, goal, x] = await Promise.all([
         summaryOf(ctx, store, window),
         sourcesOf(ctx, store, window, "actions"),
         controlOf(ctx, store, window),
@@ -455,6 +466,7 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
         } | null>,
         fx(ctx, store),
         goalOf(ctx, store),
+        extrasDe(ctx, store, `from=${window.from}&to=${window.to}`, "vista=ventanas&nivel=campaign"),
       ]);
       const manual = changes?.changes ?? [];
       const built = buildCampaignActionRows({
@@ -478,6 +490,7 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
         buildActionQueue({ campaigns: decisions, creatives: null, rules: goal.rules }).map((i) => [i.key, i]),
       );
       const byKey = new Map(decisions.map((d) => [d.key, d]));
+      const nuevo = prepararCampanas({ x, store, today, summary: data, sources, settings, fx: rate });
       const soloConGasto = args.solo_con_gasto !== false;
       const plataforma = args.plataforma === "meta" || args.plataforma === "tiktok" ? args.plataforma : null;
       const pedido = Number(args.limite);
@@ -497,6 +510,7 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
         campanas: visibles.slice(0, limite).map((row) => {
             const d = byKey.get(row.key);
             const q = queue.get(row.key);
+            const n = nuevo.de(row);
             return {
               campana: row.name,
               plataforma: row.platform,
@@ -519,15 +533,27 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
                     presupuesto_sugerido: d.suggestedBudget,
                     aviso_de_hoy: d.todayAlert,
                     aproximado: d.approximate,
+                    surf_scaling: n.surf,
                   }
                 : null,
-              hoy: windowOut(row.today),
-              ayer: windowOut(row.yesterday),
-              ultimos_3_dias: windowOut(row.days3),
-              ultimos_7_dias: windowOut(row.days7),
+              ...n.raiz,
+              hoy: { ...windowOut(row.today), ...n.hoy },
+              ayer: { ...windowOut(row.yesterday), ...n.ayer },
+              ultimos_3_dias: { ...windowOut(row.days3), ...n.ultimos_3_dias },
+              ultimos_7_dias: { ...windowOut(row.days7), ...n.ultimos_7_dias },
             };
         }),
-        notas: [...built.notes, DEFINICIONES.por_campana],
+        total_de_la_tienda: nuevo.tienda,
+        ventas: cambioOut(x.ventas),
+        reglas_surf_scaling: x.metricas?.reglas ?? null,
+        notas: [
+          ...built.notes,
+          DEFINICIONES.por_campana,
+          ...x.notas,
+          ...NOTAS_SURF,
+          "total_de_la_tienda son todos los pedidos reales del módulo de pedidos. La suma de las campañas puede ser menor: lo que no tiene campaña asignada no se reparte.",
+          "decision.surf_scaling es una sugerencia con las reglas de surf scaling de la tienda. Kairo no cambia el presupuesto solo.",
+        ],
         fuentes: {
           meta: built.unavailable.meta ?? "ok",
           tiktok: built.unavailable.tiktok ?? sourceState(sources, "tiktok"),
@@ -563,11 +589,12 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
       const store = storeOf(args, ctx);
       const from = shiftDate(today, -29);
       const period = marketingPeriod(from, today)!;
-      const [report, control, settings, rate] = await Promise.all([
+      const [report, control, settings, rate, x] = await Promise.all([
         ctx.read(`/api/marketing/charlie?${periodQuery(period, store.code)}&scope=ads`) as Promise<CharlieReport>,
         controlOf(ctx, store, period).catch(() => null),
         settingsOf(ctx, store),
         fx(ctx, store),
+        extrasDe(ctx, store, `from=${from}&to=${today}`, "vista=ventanas&nivel=ad"),
       ]);
       if (report.status !== "ready" || !report.data) {
         throw new McpToolError(report.message || "Meta no respondió con los anuncios. Intenta en unos minutos.");
@@ -582,6 +609,8 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
       });
       const buscar = typeof args.buscar === "string" ? args.buscar : "";
       const visibles = filtrarAnuncios(rows, buscar, args.solo_con_gasto !== false);
+      const objetos = new Map((x.metricas?.objetos ?? []).filter((o) => o.level === "ad").map((o) => [o.object_id, o]));
+      const fechasDe = (dias: number) => Array.from({ length: dias }, (_, i) => shiftDate(today, -i));
       const pedido = Number(args.limite);
       const limite = Number.isInteger(pedido) && pedido >= 1 ? Math.min(pedido, 300) : 60;
       return {
@@ -589,8 +618,30 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
         ventana: { ultimos_30_dias: { desde: from, hasta: today }, ultimos_7_dias: { desde: shiftDate(today, -6), hasta: today } },
         anuncios_totales: rows.length,
         anuncios_que_cumplen_el_filtro: visibles.length,
-        anuncios: visibles.slice(0, limite),
+        anuncios: visibles.slice(0, limite).map((a) => {
+          const guardado = a.plataforma === "meta" ? objetos.get(a.anuncio_id) : undefined;
+          const de = (dias: 7 | 30, gastoUsd: number | null) =>
+            camposDeAnuncio({ x, anuncio: { id: a.anuncio_id, plataforma: a.plataforma }, ventana: { dias, fechas: fechasDe(dias) }, gastoUsd, fx: rate });
+          return {
+            ...a,
+            conjunto_id: guardado?.adset_id ?? null,
+            campana_id: guardado?.campaign_id ?? null,
+            ad_account_id: guardado?.account_id ?? null,
+            estado_revision: guardado?.estado_revision ?? null,
+            motivo_rechazo: guardado?.motivo_rechazo ?? null,
+            // Lo que ya existía manda: los campos nuevos no lo pisan.
+            ultimos_7_dias: { ...de(7, a.ultimos_7_dias.gasto_usd), ...a.ultimos_7_dias },
+            ultimos_30_dias: { ...de(30, a.ultimos_30_dias.gasto_usd), ...a.ultimos_30_dias },
+          };
+        }),
+        ventas: cambioOut(x.ventas),
+        datos_actualizados_a: (x.metricas?.cuentas ?? []).map((c) => ({ ad_account_id: c.account_id, ...actualizadoA(x, c.account_id, store) })),
         notas: [
+          ...x.notas,
+          ...NOTAS_SURF.slice(0, 1),
+          "ventas_reales, unidades y roas_real de un anuncio: solo los pedidos cuyo origen lo nombra (un piso). Por eso pedidos_por_reparto va en null.",
+          "hook_rate = vistas de 3 segundos ÷ impresiones; hold_rate = ThruPlay ÷ vistas de 3 segundos. En %, y null si el anuncio no es un video.",
+          "frecuencia y alcance: los de la ventana completa, como Ads Manager.",
           "Compras y CPA del píxel: atribución de Meta (7 días clic / 1 día vista), como Ads Manager.",
           "pedidos_con_utm_del_anuncio: pedidos reales cuyo origen nombra ese anuncio. Es un piso: los pedidos de la campaña sin UTM no se reparten aquí (ver marketing_campanas para el CPA real de la campaña).",
           "frecuencia_promedio_diaria: promedio de la frecuencia de cada día, ponderado por impresiones. No es la frecuencia del período de Ads Manager.",
@@ -646,4 +697,5 @@ export const MARKETING_TOOLS: McpTool<McpContext>[] = [
       };
     },
   },
+  ...herramientasSurf({ tienda: TIENDA, storeOf, summaryOf, sourcesOf, settingsOf, fx, windowPeriod, periodOf }),
 ];
