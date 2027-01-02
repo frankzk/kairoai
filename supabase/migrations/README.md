@@ -29,7 +29,7 @@ Aplicada en producción el 02/01/2027. `zadarma_calls`, `order_events`, `quick_r
 No cambia datos. Toda tabla nueva nace con RLS y sin permisos para `anon` y `authenticated`.
 
 Surf scaling (métricas de Meta por hora, pedidos con valor y topes): `20270102120000_marketing_surf_scaling.sql`.
-PENDIENTE de aplicar. Solo agrega: 12 tablas (`meta_insights_hourly`, `meta_insights_daily`,
+Aplicada en producción el 02/01/2027. Solo agrega: 12 tablas (`meta_insights_hourly`, `meta_insights_daily`,
 `meta_objetos`, `meta_objetos_hora`, `meta_cambios`, `meta_presupuesto_base`,
 `marketing_surf_reglas`, `marketing_pedidos`, `marketing_rentabilidad_diaria`,
 `meta_sync_cuentas`, `marketing_sync_tiendas`, `kairo_mcp_turnos`), tres topes opcionales en
