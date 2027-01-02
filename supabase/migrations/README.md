@@ -23,8 +23,24 @@ primer mensaje; PK `(store_id, icomfly_order_id)`, índice
 service role. No guarda datos del cliente ni el texto de sus mensajes.
 Re-ejecutable.
 
+RLS de cuatro tablas internas: `20270102030027_rls_tablas_internas.sql`.
+Aplicada en producción el 02/01/2027. `zadarma_calls`, `order_events`, `quick_replies` y
+`finance_order_index` quedan sin acceso para la clave pública; `service_role` sigue igual.
+No cambia datos. Toda tabla nueva nace con RLS y sin permisos para `anon` y `authenticated`.
+
+Surf scaling (métricas de Meta por hora, pedidos con valor y topes): `20270102120000_marketing_surf_scaling.sql`.
+PENDIENTE de aplicar. Solo agrega: 12 tablas (`meta_insights_hourly`, `meta_insights_daily`,
+`meta_objetos`, `meta_objetos_hora`, `meta_cambios`, `meta_presupuesto_base`,
+`marketing_surf_reglas`, `marketing_pedidos`, `marketing_rentabilidad_diaria`,
+`meta_sync_cuentas`, `marketing_sync_tiendas`, `kairo_mcp_turnos`), tres topes opcionales en
+`kairo_mcp_keys` (vacío = sin tope, como hoy), `kairo_mcp_audit_log.motivo` y las funciones
+`mcp_tomar_turno` y `mcp_soltar_turno`. Sin aplicarla, los crons `marketing-meta` y
+`marketing-pedidos` responden ok con `pendiente` y el conector sigue como antes, con los
+campos nuevos en `null`. Ningún dato de clientes. RLS sin políticas: solo service role. Las
+métricas no se borran solas: la tabla por hora es la que más crece. Se puede correr dos veces.
+
 Claves MCP que operan en vivo: `20261230200000_kairo_mcp_operar.sql`.
-**PENDIENTE de aplicar** (antes de publicar el código). Solo agrega: a
+Aplicada en producción el 30/12/2026. Solo agrega: a
 `kairo_mcp_keys`, `tiendas_operar` (vacío = no opera; siempre dentro de `tiendas`) y
 `presupuesto_max_diario_usd` (vacío = 300 USD); y la tabla `kairo_mcp_audit_log`, un
 renglón por escritura en vivo. Ninguna clave existente gana el permiso. Sin

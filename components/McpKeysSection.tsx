@@ -1,11 +1,12 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { Check, Copy, Plus, Power, ShieldCheck, X } from "lucide-react";
+import { Check, Copy, Plus, Power, ShieldCheck, SlidersHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import SurfReglasCard from "@/components/SurfReglasCard";
 
 // Claves para asistentes (conector MCP, lib/kairo-mcp.ts). Todas leen Marketing;
 // crear anuncios en pausa y operar pauta en vivo son dos permisos aparte, por
@@ -25,6 +26,10 @@ interface Clave {
   tiendas_operar?: string[];
   /** Tope diario propio, en USD. null = el del servidor. */
   presupuesto_max_diario_usd?: number | null;
+  /** Topes opcionales de quien opera en vivo. null = sin tope. */
+  tope_cuenta_diario_usd?: number | null;
+  max_subidas_dia?: number | null;
+  max_porcentaje_subida?: number | null;
   created_by: string;
   created_at: string;
   last_used_at: string | null;
@@ -36,11 +41,39 @@ interface Tienda {
   label: string;
 }
 
-/** Los permisos y el tope vienen al crear y al listar; al apagar, la respuesta no los trae. */
-const permisosDe = ({ tiendas_publicar, tiendas_operar, presupuesto_max_diario_usd }: Clave) => ({
-  tiendas_publicar,
-  tiendas_operar,
-  presupuesto_max_diario_usd,
+/** Los permisos y los topes vienen al crear y al listar; al apagar, la respuesta no los trae. */
+const permisosDe = (k: Clave) => ({
+  tiendas_publicar: k.tiendas_publicar,
+  tiendas_operar: k.tiendas_operar,
+  presupuesto_max_diario_usd: k.presupuesto_max_diario_usd,
+  tope_cuenta_diario_usd: k.tope_cuenta_diario_usd,
+  max_subidas_dia: k.max_subidas_dia,
+  max_porcentaje_subida: k.max_porcentaje_subida,
+});
+
+/** Los topes como se escriben en el formulario. Vacío = sin ese tope. */
+interface Topes {
+  diario: string;
+  cuenta: string;
+  subidas: string;
+  porcentaje: string;
+}
+const SIN_TOPES: Topes = { diario: "", cuenta: "", subidas: "", porcentaje: "" };
+const topesDe = (k: Clave): Topes => ({
+  diario: k.presupuesto_max_diario_usd == null ? "" : String(k.presupuesto_max_diario_usd),
+  cuenta: k.tope_cuenta_diario_usd == null ? "" : String(k.tope_cuenta_diario_usd),
+  subidas: k.max_subidas_dia == null ? "" : String(k.max_subidas_dia),
+  porcentaje: k.max_porcentaje_subida == null ? "" : String(k.max_porcentaje_subida),
+});
+const cuerpoDeTopes = (t: Topes, opera: boolean) => ({
+  tope_diario_usd: t.diario.trim(),
+  ...(opera
+    ? {
+        tope_gasto_diario_total_por_cuenta_usd: t.cuenta.trim(),
+        max_subidas_por_objeto_por_dia: t.subidas.trim(),
+        max_porcentaje_por_subida: t.porcentaje.trim(),
+      }
+    : {}),
 });
 const usd = (n: number) => `$${n.toLocaleString("es-CR", { maximumFractionDigits: 2 })}`;
 
@@ -104,6 +137,41 @@ function Permiso({
   );
 }
 
+/** Los topes de una clave que pone presupuestos. Los tres últimos solo valen para quien opera en vivo. */
+function CamposTopes({ titulo = "Topes de presupuesto", topes, cambiar, opera, defecto }: { titulo?: string; topes: Topes; cambiar: (t: Topes) => void; opera: boolean; defecto: number }) {
+  const campos: Array<{ k: keyof Topes; titulo: string; vacio: string; ayuda: string; entero?: boolean }> = [
+    { k: "diario", titulo: "Por campaña o conjunto, USD al día", vacio: String(defecto), ayuda: `Vacío: ${usd(defecto)}.` },
+    ...(opera
+      ? [
+          { k: "cuenta" as const, titulo: "Toda la cuenta, USD al día", vacio: "Sin tope", ayuda: "Suma de los presupuestos diarios activos." },
+          { k: "subidas" as const, titulo: "Subidas al día por campaña", vacio: "Sin tope", ayuda: "También por conjunto.", entero: true },
+          { k: "porcentaje" as const, titulo: "Máximo por subida, %", vacio: "Sin tope", ayuda: "Sobre el presupuesto actual." },
+        ]
+      : []),
+  ];
+  return (
+    <fieldset className="w-full min-w-0 text-sm">
+      <legend className="mb-1 text-muted-foreground">{titulo}</legend>
+      <div className="flex flex-wrap gap-x-4 gap-y-3">
+        {campos.map((c) => (
+          <label key={c.k} className="block w-full max-w-[15rem] space-y-1">
+            <span className="text-xs text-foreground">{c.titulo}</span>
+            <Input
+              value={topes[c.k]}
+              onChange={(e) => cambiar({ ...topes, [c.k]: e.target.value })}
+              inputMode={c.entero ? "numeric" : "decimal"}
+              placeholder={c.vacio}
+              maxLength={9}
+            />
+            <span className="block text-xs text-muted-foreground">{c.ayuda}</span>
+          </label>
+        ))}
+      </div>
+      <p className="mt-1 text-xs text-muted-foreground">La clave no puede poner ni encender nada que pase de estos topes. Bajar y pausar se puede siempre.</p>
+    </fieldset>
+  );
+}
+
 export default function McpKeysSection() {
   const [claves, setClaves] = useState<Clave[] | null>(null);
   const [tiendas, setTiendas] = useState<Tienda[]>([]);
@@ -117,7 +185,7 @@ export default function McpKeysSection() {
   const [elegidas, setElegidas] = useState<string[]>([]);
   const [publica, setPublica] = useState<string[]>([]);
   const [opera, setOpera] = useState<string[]>([]);
-  const [tope, setTope] = useState("");
+  const [topes, setTopes] = useState<Topes>(SIN_TOPES);
   const [limites, setLimites] = useState({ defecto: 300, maximo: 10000 });
   const [guardando, setGuardando] = useState(false);
   const [errorForm, setErrorForm] = useState("");
@@ -127,6 +195,9 @@ export default function McpKeysSection() {
   // Confirmación de apagar, en la propia fila.
   const [porApagar, setPorApagar] = useState<number | null>(null);
   const [apagando, setApagando] = useState(false);
+  // Cambiar los topes de una clave encendida, debajo de su fila.
+  const [editando, setEditando] = useState<{ id: number; topes: Topes } | null>(null);
+  const [errorTopes, setErrorTopes] = useState("");
   const [direccion, setDireccion] = useState("/api/mcp");
 
   useEffect(() => {
@@ -166,7 +237,7 @@ export default function McpKeysSection() {
     setElegidas(tiendas.map((t) => t.code));
     setPublica([]);
     setOpera([]);
-    setTope("");
+    setTopes(SIN_TOPES);
     setErrorForm("");
     setCreando(true);
   }
@@ -189,7 +260,7 @@ export default function McpKeysSection() {
           tiendas: elegidas,
           publicar: marcadas(publica),
           operar: marcadas(opera),
-          ...(ponePresupuestos && tope.trim() ? { tope_diario_usd: tope.trim() } : {}),
+          ...(ponePresupuestos ? cuerpoDeTopes(topes, marcadas(opera).length > 0) : {}),
         }),
       });
       const j = (await res.json().catch(() => ({}))) as { error?: string; key?: Clave; clave?: string };
@@ -221,6 +292,29 @@ export default function McpKeysSection() {
       setError(err instanceof Error ? err.message : "No se pudo apagar la clave.");
     } finally {
       setApagando(false);
+    }
+  }
+
+  const claveEditada = claves?.find((k) => k.id === editando?.id && !k.revoked_at);
+  async function guardarTopes(e: FormEvent, clave: Clave) {
+    e.preventDefault();
+    if (!editando) return;
+    setGuardando(true);
+    setErrorTopes("");
+    try {
+      const res = await fetch(`/api/mcp-keys/${clave.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(cuerpoDeTopes(editando.topes, Boolean(clave.tiendas_operar?.length))),
+      });
+      const j = (await res.json().catch(() => ({}))) as { error?: string; key?: Clave };
+      if (!res.ok || !j.key) throw new Error(j.error ?? "No se pudieron guardar los topes.");
+      setClaves((prev) => (prev ?? []).map((k) => (k.id === clave.id ? { ...k, ...permisosDe(j.key!) } : k)));
+      setEditando(null);
+    } catch (err) {
+      setErrorTopes(err instanceof Error ? err.message : "No se pudieron guardar los topes.");
+    } finally {
+      setGuardando(false);
     }
   }
 
@@ -359,20 +453,7 @@ export default function McpKeysSection() {
                       ayuda="En vivo: gasta dinero real. Cada cambio queda anotado con el nombre de la clave."
                     />
                     {ponePresupuestos && (
-                      <label className="block w-full max-w-xs space-y-1 text-sm">
-                        <span className="text-muted-foreground">Tope diario por campaña o conjunto, en USD</span>
-                        <Input
-                          value={tope}
-                          onChange={(e) => setTope(e.target.value)}
-                          inputMode="decimal"
-                          placeholder={String(limites.defecto)}
-                          maxLength={9}
-                          aria-describedby="ayuda-tope-mcp"
-                        />
-                        <span id="ayuda-tope-mcp" className="block text-xs text-muted-foreground">
-                          Vacío: {usd(limites.defecto)}. No puede poner ni encender un presupuesto mayor.
-                        </span>
-                      </label>
+                      <CamposTopes topes={topes} cambiar={setTopes} opera={marcadas(opera).length > 0} defecto={limites.defecto} />
                     )}
                   </>
                 )}
@@ -426,6 +507,13 @@ export default function McpKeysSection() {
                 <tbody>
                   {claves.map((k) => {
                     const apagada = Boolean(k.revoked_at);
+                    const escribe = Array.from(new Set([...(k.tiendas_publicar ?? []), ...(k.tiendas_operar ?? [])]));
+                    const puedeEditar = !apagada && escribe.length > 0 && escribe.every((c) => puedeDar.includes(c));
+                    const extras = [
+                      k.tope_cuenta_diario_usd != null ? `${usd(k.tope_cuenta_diario_usd)} al día en toda la cuenta` : "",
+                      k.max_subidas_dia != null ? `${k.max_subidas_dia} ${k.max_subidas_dia === 1 ? "subida" : "subidas"} al día` : "",
+                      k.max_porcentaje_subida != null ? `${k.max_porcentaje_subida} % por subida` : "",
+                    ].filter(Boolean);
                     return (
                       <tr key={k.id} className="border-b border-border/50 align-top last:border-b-0">
                         <td className="px-4 py-3">
@@ -458,6 +546,9 @@ export default function McpKeysSection() {
                           {k.tiendas_publicar?.length || k.tiendas_operar?.length ? (
                             <div className="mt-1.5 tabular-nums text-muted-foreground">
                               Tope: {usd(k.presupuesto_max_diario_usd ?? limites.defecto)} al día
+                              {extras.map((t) => (
+                                <div key={t}>{t}</div>
+                              ))}
                             </div>
                           ) : null}
                         </td>
@@ -499,7 +590,22 @@ export default function McpKeysSection() {
                                 </Button>
                               </div>
                             ) : (
-                              <div className="flex justify-end">
+                              <div className="flex flex-col items-start">
+                                {puedeEditar && (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => {
+                                      setErrorTopes("");
+                                      setEditando(editando?.id === k.id ? null : { id: k.id, topes: topesDe(k) });
+                                    }}
+                                    className="gap-1.5"
+                                    aria-expanded={editando?.id === k.id}
+                                    aria-label={`Cambiar los topes de la clave ${k.nombre}`}
+                                  >
+                                    <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" /> Topes
+                                  </Button>
+                                )}
                                 <Button
                                   variant="ghost"
                                   size="sm"
@@ -519,6 +625,31 @@ export default function McpKeysSection() {
               </table>
             </div>
           )}
+          {/* Fuera de la tabla: en el teléfono la tabla se desplaza y los campos quedarían fuera de la vista. */}
+          {claveEditada && editando && (
+            <form onSubmit={(e) => void guardarTopes(e, claveEditada)} className="border-t border-border bg-muted/30 p-4">
+              <CamposTopes
+                titulo={`Topes de presupuesto de ${claveEditada.nombre}`}
+                topes={editando.topes}
+                cambiar={(t) => setEditando({ id: claveEditada.id, topes: t })}
+                opera={Boolean(claveEditada.tiendas_operar?.length)}
+                defecto={limites.defecto}
+              />
+              <div className="mt-3 flex gap-2">
+                <Button type="submit" size="sm" disabled={guardando}>
+                  {guardando ? "Guardando..." : "Guardar topes"}
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setEditando(null)} disabled={guardando}>
+                  Cancelar
+                </Button>
+              </div>
+              {errorTopes && (
+                <p role="alert" className="mt-3 border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm">
+                  {errorTopes}
+                </p>
+              )}
+            </form>
+          )}
         </CardContent>
       </Card>
       {claves !== null && claves.some((k) => !k.revoked_at) && (
@@ -527,6 +658,7 @@ export default function McpKeysSection() {
           crea una nueva.
         </p>
       )}
+      <SurfReglasCard tiendas={tiendas} />
     </section>
   );
 }

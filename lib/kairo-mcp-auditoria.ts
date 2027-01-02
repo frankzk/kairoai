@@ -36,7 +36,12 @@ export interface Escritura {
   id: string;
   antes: Datos;
   despues: Datos;
+  /** Por qué, si quien llama lo dijo. */
+  motivo?: string | null;
 }
+
+/** Falta la columna `motivo` (migración 20270102120000): el cambio se anota igual, sin él. */
+const sinColumna = (error: { code?: string } | null) => ["42703", "PGRST204"].includes(String(error?.code));
 
 export class Auditor {
   /** La base no dejó anotar: quien recorre una lista para aquí. */
@@ -46,22 +51,21 @@ export class Auditor {
   async abrir(e: Escritura): Promise<number> {
     const { quien } = this;
     try {
-      const { data, error } = await getDB()
-        .from(TABLA)
-        .insert({
-          key_id: quien.keyId,
-          autor: quien.autor,
-          store_id: quien.storeId,
-          tool_name: quien.herramienta,
-          meta_account_id: quien.cuenta,
-          resource_type: e.tipo,
-          resource_id: e.id,
-          before_json: e.antes,
-          after_json: e.despues,
-          ok: null,
-        })
-        .select("id")
-        .single();
+      const fila = {
+        key_id: quien.keyId,
+        autor: quien.autor,
+        store_id: quien.storeId,
+        tool_name: quien.herramienta,
+        meta_account_id: quien.cuenta,
+        resource_type: e.tipo,
+        resource_id: e.id,
+        before_json: e.antes,
+        after_json: e.despues,
+        ok: null,
+      };
+      const insertar = (f: Record<string, unknown>) => getDB().from(TABLA).insert(f).select("id").single();
+      let { data, error } = await insertar(e.motivo ? { ...fila, motivo: e.motivo } : fila);
+      if (e.motivo && sinColumna(error)) ({ data, error } = await insertar(fila));
       const id = Number((data as { id?: unknown } | null)?.id);
       if (error || !Number.isSafeInteger(id) || id <= 0) throw new Error(String(error?.code ?? "sin id"));
       return id;

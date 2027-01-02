@@ -18,6 +18,8 @@ import {
   MCP_READ_ROUTES,
   MCP_USER_ID,
 } from "../lib/kairo-mcp-acceso";
+import { construirVentas } from "../lib/marketing-ventas";
+import { REGLAS_DE_FABRICA } from "../lib/marketing-surf";
 import { MARKETING_TOOLS, type McpContext } from "../lib/kairo-mcp-marketing";
 import { handleMcpRequest, limpiarCacheMcp, marketingReader } from "../lib/kairo-mcp-server";
 import { firmarSesion, leerSesion, SESSION_COOKIE } from "../lib/auth";
@@ -518,7 +520,7 @@ describe("lector interno", () => {
 });
 
 describe("herramientas de Marketing", () => {
-  it("son siete, todas con esquema de entrada cerrado", () => {
+  it("son nueve, todas con esquema de entrada cerrado", () => {
     expect(MARKETING_TOOLS.map((t) => t.name)).toEqual([
       "kairo_tiendas",
       "marketing_resumen",
@@ -527,6 +529,8 @@ describe("herramientas de Marketing", () => {
       "marketing_campanas",
       "marketing_anuncios",
       "marketing_gasto_por_cuenta",
+      "marketing_intradia",
+      "marketing_historial_cambios",
     ]);
     for (const tool of MARKETING_TOOLS) {
       expect(tool.inputSchema).toMatchObject({ type: "object", additionalProperties: false });
@@ -710,6 +714,141 @@ describe("herramientas de Marketing", () => {
   });
 });
 
+describe("surf scaling", () => {
+  const ZONA = "America/Mexico_City";
+  const ayer = shiftDate(TODAY, -1);
+  const metrica = (c: Record<string, unknown>) => ({
+    account_id: "1", campaign_id: "9", adset_id: null, object_id: "9", level: "campaign", spend: "10", impressions: 1000, clicks: 50, inline_link_clicks: 20, landing_page_view: 15,
+    initiate_checkout: 4, purchase: 2, purchase_value: 60, messaging_started: 0, reach: 800, frequency: "1.25", dias: 1, date: TODAY, ...c,
+  });
+  const hora = (date: string, hour: number, spend: number) => metrica({ date, hour, spend, reach: undefined, frequency: undefined });
+  const objeto = (c: Record<string, unknown>) => ({
+    level: "campaign", object_id: "9", store_id: 1, account_id: "1", campaign_id: "9", adset_id: null, nombre: "CBO GOMITAS | CR", configured_status: "ACTIVE", effective_status: "ACTIVE",
+    daily_budget: 2000, tipo_presupuesto: "CBO", learning_stage: null, creado_en: "2026-10-01T00:00:00Z", synced_at: "", ...c,
+  });
+  const metricas = {
+    cuentas: [{ store_id: 1, account_id: "1", nombre: "CR4", moneda: "USD", zona_horaria: ZONA, horas_at: now.toISOString(), diario_at: now.toISOString(), diario_desde: dates[0], error: null, hoy: TODAY, hora: 14 }],
+    objetos: [objeto({}), objeto({ level: "adset", object_id: "71", adset_id: "71", tipo_presupuesto: "CBO", daily_budget: null, learning_stage: "LEARNING" })],
+    dias: [metrica({}), metrica({ date: ayer }), metrica({ date: ayer, dias: 3, spend: "30" }), metrica({ date: ayer, dias: 7, spend: "70" })],
+    horas: [hora(TODAY, 9, 4), hora(TODAY, 10, 6), ...[9, 10, 15].map((h) => hora(ayer, h, 5))],
+    bases: [{ level: "campaign", object_id: "9", store_id: 1, account_id: "1", daily_budget: 1800, moneda: "USD", origen: "cierre", por: "Kairo", motivo: null, updated_at: now.toISOString() }],
+    subidas: { "9": 1 },
+    reglas: REGLAS_DE_FABRICA,
+  };
+  const pedidoReal = (id: string, utc: string, valor: number, cantidad = 1) =>
+    ({ order_key: id, customer_name: "Cliente Privado", phone: "50688887777", created_at: utc, tracking_status: "pending", order_value: valor, settlement_count: 0, items: [{ sku: "GOMITAS/SHILAJIT", title: "Gomitas", quantity: cantidad, price: valor / cantidad }] }) as unknown as OrderProfitabilityRow;
+  const pedidos = [pedidoReal("PEDIDO-SECRETO-A", `${TODAY}T15:30:00Z`, 10100), pedidoReal("PEDIDO-SECRETO-B", `${TODAY}T16:30:00Z`, 20200, 2), pedidoReal("PEDIDO-SECRETO-C", `${ayer}T16:30:00Z`, 10100)];
+  const origenes = new Map([["PEDIDO-SECRETO-A", { platform: "meta", campaignId: "9", adsetId: "71", adId: "501", source: "facebook", conflicts: [] } as never]]);
+  const historial = {
+    zona: ZONA, total: 1, meta_actualizado_a: now.toISOString(),
+    cambios: [{ cambiado_en: now.toISOString(), nivel: "campaign", objeto_id: "9", nombre: "CBO GOMITAS | CR", tipo: "presupuesto", antes: 18, despues: 20, moneda: "USD", quien: "Clave «Grok»", desde: "conector", motivo: "CPA 6,50", resultado: true, ad_account_id: "1" }],
+  };
+  const conDatos = (cambios: Record<string, unknown> = {}): McpContext => {
+    const base = ctxOf();
+    return {
+      ...base,
+      read: async (ruta) => {
+        const u = new URL(ruta, "http://kairo.test");
+        const p = u.searchParams;
+        if (u.pathname in cambios) {
+          const c = cambios[u.pathname];
+          if (c instanceof Error) throw c;
+          return c;
+        }
+        if (u.pathname === "/api/marketing/metricas") return metricas;
+        if (u.pathname === "/api/marketing/historial") return historial;
+        if (u.pathname === "/api/marketing/ventas")
+          return {
+            ...construirVentas({ orders: pedidos, origins: origenes, desde: p.get("from") as string, hasta: p.get("to") as string, grano: p.get("grano") === "hora" ? "hora" : "dia", zona: p.get("zona") ?? ZONA, now }),
+            zona: ZONA, moneda: "CRC", pedidos_actualizados_a: now.toISOString(), origenes: "ok", cambio: { moneda: "CRC", por_usd: 505, fecha: TODAY, fuente: "hacienda" },
+          };
+        return base.read(ruta);
+      },
+    };
+  };
+
+  it("marketing_campanas: suma los campos nuevos sin tocar los de antes", async () => {
+    const antes = (await call("marketing_campanas", { plataforma: "meta" })).data;
+    const out = (await call("marketing_campanas", { plataforma: "meta" }, conDatos())).data;
+    const [vieja] = antes.campanas;
+    const [c] = out.campanas;
+    for (const k of Object.keys(vieja)) expect(c).toHaveProperty(k);
+    for (const k of ["gasto_usd", "pedidos_reales", "cpa_real"]) expect(c.ultimos_3_dias[k]).toEqual(vieja.ultimos_3_dias[k]);
+    expect(c).toMatchObject({ campana_id: "9", en_aprendizaje: true, presupuesto_base_usd: 18, presupuesto_en: "campana" });
+    expect(c.datos_actualizados_a).toMatchObject({ meta: "2026-11-05T14:35:00-06:00", pedidos: "2026-11-05T14:35:00-06:00", zona_de_la_cuenta: ZONA, zona_de_la_tienda: "America/Costa_Rica" });
+    expect(c.hoy).toMatchObject({ alcance: 800, frecuencia: 1.25, cpm: 10, ctr: 5, cpc: 0.2, clics_enlace: 20, roas_pixel: 6, pedidos_por_utm: 1 });
+    expect(c.hoy.ventas_reales_usd).toBeGreaterThan(20);
+    expect(c.hoy.ventas_reales_usd).toBeLessThanOrEqual(60);
+    // En aprendizaje no es apta para escalar.
+    expect(c.decision.surf_scaling).toMatchObject({ apta: false, aplica_a: { tipo: "campaign", id: "9" } });
+    // El total de la tienda es el de los pedidos: 30 300 colones a 505.
+    expect(out.total_de_la_tienda.hoy).toMatchObject({ pedidos_reales: 2, ventas_reales_usd: 60, ventas_reales_local: 30300, unidades: 3, pedidos_multi_unidad: 1 });
+    expect(out.ventas).toMatchObject({ moneda_local: "CRC", tipo_de_cambio: { unidades_por_usd: 505 } });
+  });
+
+  it("si las fuentes nuevas fallan, lo nuevo va en null con una nota y lo de antes sigue", async () => {
+    const caidas = conDatos({ "/api/marketing/ventas": new Error("x"), "/api/marketing/metricas": { pendiente: "falta aplicar la migración." } });
+    const out = (await call("marketing_campanas", { plataforma: "meta" }, caidas)).data;
+    const [c] = out.campanas;
+    expect(c.ultimos_3_dias.gasto_usd).toBe(30);
+    for (const k of ["ventas_reales_usd", "impresiones", "alcance", "cpm", "roas_real", "pedidos_por_utm"]) expect(c.hoy[k]).toBeNull();
+    expect(c).toMatchObject({ en_aprendizaje: null, presupuesto_base_usd: null });
+    expect(JSON.stringify(out.notas)).toMatch(/falta aplicar la migración/);
+    for (const t of ["marketing_productos", "marketing_anuncios"]) expect((await call(t, {}, caidas)).isError).toBe(false);
+  });
+
+  it("marketing_productos: las ventas y las métricas del período", async () => {
+    const out = (await call("marketing_productos", { desde: ayer, hasta: TODAY }, conDatos())).data;
+    const g = out.productos[0];
+    expect(g).toMatchObject({ ventas_reales_usd: 80, ventas_reales_local: 40400, unidades: 4, pedidos_multi_unidad: 1, pedidos_por_utm: 1, pedidos_por_reparto: 2, alcance: null });
+  });
+
+  it("marketing_intradia: hora por hora, acumulado, ritmo y frescura", async () => {
+    const out = (await call("marketing_intradia", {}, conDatos())).data;
+    expect(out).toMatchObject({ fecha: TODAY, es_hoy: true, zona_de_la_cuenta: ZONA });
+    const [c] = out.objetos;
+    expect(c).toMatchObject({ id: "9", presupuesto_actual: { usd: 20 }, presupuesto_base_usd: 18, porcentaje_presupuesto_gastado: 50, subidas_hoy: 1, ritmo_esperado_sale_de: "sus 7 días anteriores" });
+    expect(c.por_hora).toHaveLength(15);
+    // Una hora leída sin entrega es 0; una hora sin pedidos no tiene CPA.
+    expect(c.por_hora[3]).toMatchObject({ gasto_usd: 0, impresiones: 0, cpa_real: null });
+    expect(c.por_hora[9]).toMatchObject({ gasto_usd: 4, pedidos_reales: 1, cpa_real: 4 });
+    expect(c.por_hora[9]).not.toHaveProperty("alcance");
+    expect(c.acumulado_del_dia.gasto_usd).toBe(10);
+    // La curva de ayer: a las 14:35 ya había gastado 10 de 15.
+    expect(c.ritmo_esperado).toBe(13.33);
+    expect(c.datos_actualizados_a.meta).toBe("2026-11-05T14:35:00-06:00");
+    // Las horas suman el día, igual que marketing_campanas.
+    const dia = (await call("marketing_campanas", { plataforma: "meta" }, conDatos())).data.campanas[0].hoy;
+    const suma = c.por_hora.reduce((n: number, h: any) => n + (h.ventas_reales_usd ?? 0), 0);
+    expect(suma).toBeCloseTo(dia.ventas_reales_usd, 1);
+    expect(c.acumulado_del_dia.ventas_reales_usd).toBeCloseTo(dia.ventas_reales_usd, 1);
+  });
+
+  it("marketing_intradia: sin lectura de esa hora no inventa un 0, y avisa lo que no puede", async () => {
+    const atrasada = { ...metricas, cuentas: [{ ...metricas.cuentas[0], horas_at: "2026-11-05T17:10:00Z" }] };
+    const [c] = (await call("marketing_intradia", {}, conDatos({ "/api/marketing/metricas": atrasada }))).data.objetos;
+    expect(c.por_hora[11].gasto_usd).toBe(0);
+    expect(c.por_hora[12].gasto_usd).toBeNull();
+    expect(c.por_hora[14].acumulado.gasto_usd).toBeNull();
+    const malo = async (args: Record<string, unknown>, cambios = {}) => (await call("marketing_intradia", args, conDatos(cambios))).content[0].text;
+    expect(await malo({ fecha: "2026-10-01" })).toMatch(/10 días/);
+    expect(await malo({ ids: ["x"] })).toMatch(/ids/);
+    expect(await malo({ nivel: "cuenta" })).toMatch(/nivel/);
+    expect(await malo({}, { "/api/marketing/metricas": { pendiente: "falta la migración" } })).toMatch(/falta la migración/);
+    expect((await call("marketing_intradia", { ids: ["777"] }, conDatos())).data).toMatchObject({ objetos: [], ids_que_kairo_no_tiene: ["777"] });
+  });
+
+  it("marketing_historial_cambios: antes, después, quién y por qué", async () => {
+    const out = (await call("marketing_historial_cambios", {}, conDatos())).data;
+    expect(out.cambios).toEqual([expect.objectContaining({ cuando: "2026-11-05T14:35:00-06:00", tipo: "presupuesto", antes: 18, despues: 20, quien: "Clave «Grok»", motivo: "CPA 6,50", resultado: "hecho" })]);
+    expect((await call("marketing_historial_cambios", { tipo: "estado" }, conDatos())).data.cambios).toEqual([]);
+  });
+
+  it("con los datos nuevos tampoco salen clientes ni pedidos", async () => {
+    for (const tool of MARKETING_TOOLS) expect((await call(tool.name, {}, conDatos())).content[0].text).not.toMatch(/PEDIDO-SECRETO|Cliente Privado|50688887777/);
+  });
+});
+
 describe("POST /api/mcp", () => {
   const anterior = { ...process.env };
   beforeEach(() => {
@@ -758,7 +897,7 @@ describe("POST /api/mcp", () => {
       expect(res.status).toBe(200);
       expect(res.headers.get("cache-control")).toBe("no-store");
       const body = await res.json();
-      expect(body.result.tools).toHaveLength(7);
+      expect(body.result.tools).toHaveLength(9);
     }
   });
 

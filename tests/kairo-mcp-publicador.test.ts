@@ -23,7 +23,7 @@ vi.mock("../lib/drive-server", async (original) => ({ ...(await original<typeof 
 import { handleMcpRequest, mcpAcceso } from "../lib/kairo-mcp-server";
 import { PublicadorError } from "../lib/marketing-publicador-server";
 
-const LECTURA = 7;
+const LECTURA = 9;
 const CLAVE = `kmcp_${"a".repeat(43)}`;
 const PUBLICAR = ["marketing_pub_listar_recursos", "marketing_pub_crear_lote", "marketing_pub_estado_lote", "marketing_pub_reintentar_fallidos", "marketing_pub_cancelar_lote"];
 const OPERAR = ["marketing_pub_activar_lote", "marketing_ads_cambiar_estado", "marketing_ads_actualizar_presupuesto", "marketing_pub_duplicar_campana"];
@@ -74,7 +74,7 @@ describe("lectura contra escritura", () => {
     expect((await pedir("initialize", { protocolVersion: "2025-06-18" })).result.instructions).toMatch(/solo lectura/);
   });
 
-  it("una clave con el permiso de publicar ve las 7 de lectura y las 5 de publicar; ninguna de operar", async () => {
+  it("una clave con el permiso de publicar ve las 9 de lectura y las 5 de publicar; ninguna de operar", async () => {
     const { result } = await pedir("tools/list");
     expect(result.tools.map((t: { name: string }) => t.name).slice(LECTURA)).toEqual(PUBLICAR);
     const marca = (n: string) => result.tools.find((t: { name: string }) => t.name === n).annotations;

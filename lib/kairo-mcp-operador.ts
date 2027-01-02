@@ -9,11 +9,15 @@
 //     tienda. Cada campaña, conjunto o anuncio se lee por su id antes de tocarlo.
 //   · Tope de presupuesto por clave (lib/kairo-mcp-tope.ts): no lo puede poner, ni
 //     encender algo que lo tenga más alto.
+//   · Topes opcionales por clave al subir o encender: la suma de la cuenta, las
+//     subidas del día y el % por subida (lib/kairo-mcp-limites.ts).
 //   · Cada escritura se anota antes de hacerla (lib/kairo-mcp-auditoria.ts); si no
 //     se puede anotar, no se hace.
 //   · Nada se borra ni se archiva. Si Meta frena, se para y se dice qué faltó.
 import { Auditor, type TipoMeta } from "./kairo-mcp-auditoria";
 import { McpToolError, type McpTool } from "./kairo-mcp";
+import { Limites } from "./kairo-mcp-limites";
+import type { TopesEnVivo } from "./kairo-mcp-claves";
 import type { McpStore } from "./kairo-mcp-marketing";
 import { conTextos, idMeta, loteId, NO_EXISTE, texto, type McpPublicadorContext } from "./kairo-mcp-publicador";
 import { excedeElTope } from "./kairo-mcp-tope";
@@ -45,10 +49,13 @@ import {
   type PublicadorDeps,
 } from "./marketing-publicador-server";
 import { marketingStoreInfo } from "./marketing-stores";
+import { guardarBases, leerBases, SurfSinTabla } from "./marketing-surf-db";
 
 export interface McpOperadorContext extends McpPublicadorContext {
   /** Tiendas donde la clave opera en vivo. */
   operar: McpStore[];
+  /** Topes opcionales al subir un presupuesto o encender algo. */
+  topes: TopesEnVivo;
   /** La clave (para la auditoría). Sin ella no se opera. */
   keyId: number | null;
   /** Cuándo llegó la petición: varias llamadas juntas comparten el mismo tiempo. */
@@ -67,8 +74,11 @@ interface Escena {
   tienda: McpStore;
   storeId: number;
   cuenta: CuentaPublicador;
+  /** Quién queda anotado. */
+  autor: string;
   deps: PublicadorDeps;
   auditor: Auditor;
+  limites: Limites;
   /** Conjuntos y campañas ya leídos en esta llamada. */
   leidos: Map<string, Promise<RecursoMeta | null>>;
 }
@@ -90,7 +100,7 @@ async function escenaDe(tienda: McpStore, cuentaId: string, herramienta: string,
   if (!cuenta) throw new McpToolError("Esa cuenta publicitaria no es de esta tienda.");
   if (!cuenta.moneda) throw new McpToolError("Meta no contestó por esa cuenta publicitaria. No se cambió nada: vuelve a intentarlo en un minuto.");
   const storeId = marketingStoreInfo(tienda.code).id;
-  return { tienda, storeId, cuenta, deps, auditor: new Auditor({ keyId: ctx.keyId, autor: ctx.autor, storeId, herramienta, cuenta: cuentaId }), leidos: new Map() };
+  return { tienda, storeId, cuenta, autor: ctx.autor, deps, auditor: new Auditor({ keyId: ctx.keyId, autor: ctx.autor, storeId, herramienta, cuenta: cuentaId }), limites: new Limites({ tienda: tienda.code, storeId, cuenta: cuentaId, moneda: cuenta.moneda, deps }, ctx.topes), leidos: new Map() };
 }
 
 /** Con la cuenta retenida o en su límite no se crea, no se enciende y no se sube nada. */
@@ -160,6 +170,10 @@ async function activarLote(args: Args, ctx: McpOperadorContext) {
   const filas = await leerLote(marketingStoreInfo(tienda.code).id, lote);
   if (!filas.length) throw new McpToolError(NO_EXISTE);
   const e = await escenaDe(tienda, filas[0].account_id, "marketing_pub_activar_lote", ctx);
+  return e.limites.turno(() => encenderLote({ e, ctx, lote, filas, conConjuntos }));
+}
+
+async function encenderLote({ e, ctx, lote, filas, conConjuntos }: { e: Escena; ctx: McpOperadorContext; lote: string; filas: Publicacion[]; conConjuntos: boolean }) {
   const listos = filas.filter((p) => p.estado === "creado" && p.ad_id && p.account_id === e.cuenta.id);
   const enCola = filas.filter(enMarcha).length;
   const inicio = ctx.inicio;
@@ -204,6 +218,9 @@ async function activarLote(args: Args, ctx: McpOperadorContext) {
     else if (!conConjuntos || !nuevos.has(id)) {
       encendidos.add(id); // «ya resuelto»: activarPublicacion no lo toca.
       enPausa.push(id);
+    } else {
+      const deLaCuenta = await e.limites.porQueNoEncender(conjunto);
+      if (deLaCuenta) cerrados.set(id, deLaCuenta);
     }
   }
 
@@ -287,14 +304,32 @@ const tipoDe = <T extends TipoMeta>(v: unknown, validos: readonly T[]): T => {
   return v as T;
 };
 
+const idsDe = (v: unknown): string[] => {
+  if (!Array.isArray(v) || !v.length || v.length > IDS_MAX) throw new McpToolError(`«ids» debe tener de 1 a ${IDS_MAX} ids.`);
+  return Array.from(new Set(v.map((id) => idMeta(id, "ids"))));
+};
+const MOTIVO_MAX = 300;
+/** Por qué se hace: opcional, y queda en el historial. */
+const motivoDe = (args: Args): string | null => {
+  const crudo = args.motivo;
+  if (crudo === undefined || crudo === null) return null;
+  if (typeof crudo !== "string" || crudo.length > MOTIVO_MAX) throw new McpToolError(`«motivo» es un texto de hasta ${MOTIVO_MAX} caracteres.`);
+  return crudo.replace(/\s+/g, " ").trim() || null;
+};
+
 async function cambiarEstado(args: Args, ctx: McpOperadorContext) {
   const tienda = tiendaDe(args, ctx);
   const tipo = tipoDe(args.tipo, ["campaign", "adset", "ad"] as const);
   if (args.estado !== "ACTIVE" && args.estado !== "PAUSED") throw new McpToolError("«estado» debe ser \"ACTIVE\" o \"PAUSED\". Kairo no borra ni archiva.");
   const estado = args.estado;
-  if (!Array.isArray(args.ids) || !args.ids.length || args.ids.length > IDS_MAX) throw new McpToolError(`«ids» debe tener de 1 a ${IDS_MAX} ids.`);
-  const ids = Array.from(new Set(args.ids.map((id) => idMeta(id, "ids"))));
+  const ids = idsDe(args.ids);
+  const motivo = motivoDe(args);
   const e = await escenaDe(tienda, idMeta(args.ad_account_id, "ad_account_id"), "marketing_ads_cambiar_estado", ctx);
+  const hacer = () => aplicarEstado({ e, ctx, tipo, estado, ids, nota: motivo });
+  return estado === "ACTIVE" ? e.limites.turno(hacer) : hacer();
+}
+
+async function aplicarEstado({ e, ctx, tipo, estado, ids, nota }: { e: Escena; ctx: McpOperadorContext; tipo: TipoMeta; estado: "ACTIVE" | "PAUSED"; ids: string[]; nota: string | null }) {
   // Pausar se puede siempre: es lo que hace falta si algo va mal.
   if (estado === "ACTIVE") await exigirSinPausa(e);
 
@@ -329,7 +364,7 @@ async function cambiarEstado(args: Args, ctx: McpOperadorContext) {
     }
     let motivo: string | null = null;
     try {
-      motivo = estado === "ACTIVE" ? await porQueNoEncender(r, e, ctx.tope) : null;
+      motivo = estado === "ACTIVE" ? ((await porQueNoEncender(r, e, ctx.tope)) ?? (await e.limites.porQueNoEncender(r))) : null;
     } catch (error) {
       if (!(error instanceof PublicadorError)) throw error;
       if (esFreno(error.fallo)) {
@@ -345,7 +380,7 @@ async function cambiarEstado(args: Args, ctx: McpOperadorContext) {
       continue;
     }
     try {
-      await e.auditor.escribir({ tipo, id, antes: { estado: r.estado, nombre: r.nombre }, despues: { estado, nombre: r.nombre } }, () => ponerEstado(e.cuenta.id, id, estado, e.deps));
+      await e.auditor.escribir({ tipo, id, antes: { estado: r.estado, nombre: r.nombre }, despues: { estado, nombre: r.nombre }, motivo: nota }, () => ponerEstado(e.cuenta.id, id, estado, e.deps));
       resultados.push({ ...linea, despues: estado });
     } catch (error) {
       if (!(error instanceof PublicadorError)) throw error;
@@ -391,15 +426,13 @@ async function revisarPresupuesto(diario: number, e: Escena, tope: number): Prom
   if (excede) throw new McpToolError(`${excede} No se cambió nada.`);
 }
 
-async function actualizarPresupuesto(args: Args, ctx: McpOperadorContext) {
-  const tienda = tiendaDe(args, ctx);
-  const tipo = tipoDe(args.tipo, ["campaign", "adset"] as const);
-  const id = idMeta(args.id, "id");
-  const diario = presupuestoDe(args.daily_budget);
-  const e = await escenaDe(tienda, idMeta(args.ad_account_id, "ad_account_id"), "marketing_ads_actualizar_presupuesto", ctx);
-  await exigirSinPausa(e);
-  await revisarPresupuesto(diario, e, ctx.tope);
-
+interface ConPresupuesto {
+  r: RecursoMeta;
+  campana: RecursoMeta;
+  diario: number;
+}
+/** El objeto que tiene ese presupuesto diario. Con el nivel cruzado dice cuál es el correcto. */
+async function leerPresupuesto(e: Escena, tipo: "campaign" | "adset", id: string): Promise<ConPresupuesto> {
   const r = await leerRecurso(e.cuenta.id, tipo, id, e.deps);
   if (!r) throw new McpToolError(`Ese id no es ${TIPOS[tipo]} de esa cuenta. No se cambió nada.`);
   if (r.estado !== "ACTIVE" && r.estado !== "PAUSED") throw new McpToolError("Está archivado o borrado: Kairo no lo cambia.");
@@ -410,8 +443,54 @@ async function actualizarPresupuesto(args: Args, ctx: McpOperadorContext) {
   if (tipo === "adset" && cbo) throw new McpToolError(`El presupuesto de «${r.nombre}» está en su campaña (CBO). Cambia la campaña: tipo "campaign", id ${campana.id}.`);
   if (tipo === "campaign" && !cbo) throw new McpToolError(`«${r.nombre}» tiene el presupuesto en sus conjuntos (ABO). Cambia el del conjunto: tipo "adset".`);
   if (r.diario == null) throw new McpToolError(`Meta no dice el presupuesto diario de «${r.nombre}». No se cambió nada.`);
+  return { r, campana, diario: r.diario };
+}
 
-  const antes = r.diario;
+interface PedidoPresupuesto {
+  tipo: "campaign" | "adset";
+  id: string;
+  diario: number;
+  motivo: string | null;
+}
+
+async function actualizarPresupuesto(args: Args, ctx: McpOperadorContext) {
+  const tienda = tiendaDe(args, ctx);
+  const tipo = tipoDe(args.tipo, ["campaign", "adset"] as const);
+  const id = idMeta(args.id, "id");
+  const diario = presupuestoDe(args.daily_budget);
+  const motivo = motivoDe(args);
+  const e = await escenaDe(tienda, idMeta(args.ad_account_id, "ad_account_id"), "marketing_ads_actualizar_presupuesto", ctx);
+  await exigirSinPausa(e);
+  await revisarPresupuesto(diario, e, ctx.tope);
+  return ponerDiario(e, { tipo, id, diario, motivo });
+}
+
+/** Subir pasa por los topes de la clave, con la cuenta reservada y el valor releído. Bajar, no. */
+async function ponerDiario(e: Escena, p: PedidoPresupuesto) {
+  const antes = await leerPresupuesto(e, p.tipo, p.id);
+  if (p.diario <= antes.diario || !e.limites.hay) return escribirPresupuesto(e, p, antes);
+  return e.limites.turno(async () => {
+    const ahora = await leerPresupuesto(e, p.tipo, p.id);
+    if (p.diario > ahora.diario) {
+      const tope = await e.limites.porQueNoSubir(ahora.r, ahora.diario, p.diario);
+      if (tope) throw new McpToolError(`${tope} No se cambió nada.`);
+    }
+    return escribirPresupuesto(e, p, ahora);
+  });
+}
+
+/** El presupuesto de antes de la primera subida es la base, si no tenía una. El aviso, si no se pudo guardar. */
+async function guardarPrimeraBase(e: Escena, p: PedidoPresupuesto, antes: number, autor: string): Promise<string | null> {
+  try {
+    await guardarBases([{ level: p.tipo, object_id: p.id, store_id: e.storeId, account_id: e.cuenta.id, daily_budget: antes, moneda: e.cuenta.moneda as string, origen: "primera_subida", por: autor, motivo: null }], true);
+    return null;
+  } catch (error) {
+    return error instanceof SurfSinTabla ? null : "No se pudo guardar el presupuesto de antes como base: fíjalo con marketing_ads_fijar_presupuesto_base.";
+  }
+}
+
+async function escribirPresupuesto(e: Escena, p: PedidoPresupuesto, { r, campana, diario: antes }: ConPresupuesto) {
+  const { tipo, id, diario } = p;
   const cabeza = { ad_account_id: e.cuenta.id, tipo, id, nombre: r.nombre, antes: enTexto(e, antes) };
   if (antes === diario) return { ...cabeza, despues: enTexto(e, antes), sin_cambios: true };
 
@@ -420,7 +499,7 @@ async function actualizarPresupuesto(args: Args, ctx: McpOperadorContext) {
   const moneda = e.cuenta.moneda as string;
   const objetivo = { level: tipo, id, name: r.nombre };
   const cambio = { target: objetivo, currentMinor: antes, nextMinor: diario, currency: moneda };
-  const registro = dbBudgetLedger(e.storeId, `${ctx.autor.replace(/^mcp-\d+:/, "")} (asistente)`);
+  const registro = dbBudgetLedger(e.storeId, `${e.autor.replace(/^mcp-\d+:/, "")} (asistente)`);
   const reserva = await registro.claim({
     accountId: e.cuenta.id,
     campaignId: campana.id,
@@ -430,12 +509,13 @@ async function actualizarPresupuesto(args: Args, ctx: McpOperadorContext) {
     transition: budgetTransition(antes, diario, moneda),
   });
   if (!reserva.ok) throw new McpToolError(reserva.reason);
+  const avisoBase = diario > antes ? await guardarPrimeraBase(e, p, antes, e.autor) : null;
 
   const releer = () => leerRecurso(e.cuenta.id, tipo, id, e.deps).then((x) => x?.diario ?? null).catch(() => null);
   let leido: number | null = null;
   try {
     await e.auditor.escribir(
-      { tipo, id, antes: { daily_budget: antes, moneda, nombre: r.nombre }, despues: { daily_budget: diario, moneda, nombre: r.nombre } },
+      { tipo, id, antes: { daily_budget: antes, moneda, nombre: r.nombre }, despues: { daily_budget: diario, moneda, nombre: r.nombre }, motivo: p.motivo },
       async () => {
         try {
           await ponerPresupuesto(e.cuenta.id, id, diario, e.deps);
@@ -461,6 +541,88 @@ async function actualizarPresupuesto(args: Args, ctx: McpOperadorContext) {
     ...cabeza,
     despues: enTexto(e, leido ?? diario),
     ...(leido === diario ? {} : { aviso: leido == null ? "Meta aceptó el cambio, pero no se pudo volver a leer." : "Meta aceptó el cambio y todavía devuelve otro valor: puede tardar unos segundos." }),
+    ...(p.motivo ? { motivo: p.motivo } : {}),
+    ...(avisoBase ? { aviso_base: avisoBase } : {}),
+  };
+}
+
+/* ------------------------------------------------ 3b. Presupuesto base */
+
+/** Guarda la base en Kairo. No cambia nada en Meta. */
+async function fijarBase(args: Args, ctx: McpOperadorContext) {
+  const tienda = tiendaDe(args, ctx);
+  const tipo = tipoDe(args.tipo, ["campaign", "adset"] as const);
+  const id = idMeta(args.id, "id");
+  const pedido = args.daily_budget === undefined || args.daily_budget === null ? null : presupuestoDe(args.daily_budget);
+  const motivo = motivoDe(args);
+  const e = await escenaDe(tienda, idMeta(args.ad_account_id, "ad_account_id"), "marketing_ads_fijar_presupuesto_base", ctx);
+  const { r, diario: actual } = await leerPresupuesto(e, tipo, id);
+  const diario = pedido ?? actual;
+  await revisarPresupuesto(diario, e, ctx.tope);
+  const moneda = e.cuenta.moneda as string;
+  try {
+    const anterior = (await leerBases({ ids: [id] })).find((b) => b.level === tipo) ?? null;
+    const antes = anterior ? Number(anterior.daily_budget) : null;
+    await e.auditor.escribir({ tipo, id, antes: { presupuesto_base: antes, moneda, nombre: r.nombre }, despues: { presupuesto_base: diario, moneda, nombre: r.nombre }, motivo }, () =>
+      guardarBases([{ level: tipo, object_id: id, store_id: e.storeId, account_id: e.cuenta.id, daily_budget: diario, moneda, origen: "manual", por: e.autor, motivo }]),
+    );
+    return { ad_account_id: e.cuenta.id, tipo, id, nombre: r.nombre, base_antes: enTexto(e, antes), base: enTexto(e, diario), presupuesto_actual: enTexto(e, actual), nota: "El presupuesto en Meta no cambió: esto es a lo que vuelve marketing_ads_restaurar_presupuesto_base." };
+  } catch (error) {
+    if (error instanceof SurfSinTabla) throw new McpToolError(error.message);
+    throw error;
+  }
+}
+
+/** Devuelve cada objeto a su base. Bajar se puede siempre; si la base es más alta que lo actual, valen los topes. */
+async function restaurarBase(args: Args, ctx: McpOperadorContext) {
+  const tienda = tiendaDe(args, ctx);
+  const ids = idsDe(args.ids);
+  const motivo = motivoDe(args) ?? "Vuelve a su presupuesto base";
+  const e = await escenaDe(tienda, idMeta(args.ad_account_id, "ad_account_id"), "marketing_ads_restaurar_presupuesto_base", ctx);
+  await exigirSinPausa(e);
+  const bases = await leerBases({ ids }).catch((error) => {
+    throw error instanceof SurfSinTabla ? new McpToolError(error.message) : error;
+  });
+  const resultados: Array<Record<string, unknown>> = [];
+  const sinIntentar: string[] = [];
+  let esperaSeg: number | null = null;
+  let parar = false;
+  for (const id of ids) {
+    const base = bases.find((b) => b.object_id === id && b.account_id === e.cuenta.id);
+    if (!base) {
+      resultados.push({ id, error: "No tiene un presupuesto base guardado en esa cuenta. Fíjalo con marketing_ads_fijar_presupuesto_base." });
+      continue;
+    }
+    if (parar || Date.now() - ctx.inicio > TIEMPO_MS) {
+      sinIntentar.push(id);
+      continue;
+    }
+    try {
+      const diario = Number(base.daily_budget);
+      if (base.moneda !== e.cuenta.moneda) throw new McpToolError("Su base está en otra moneda. Fíjala otra vez.");
+      const { diario: actual } = await leerPresupuesto(e, base.level, id);
+      if (diario > actual) await revisarPresupuesto(diario, e, ctx.tope);
+      const { ad_account_id: _cuenta, ...linea } = await ponerDiario(e, { tipo: base.level, id, diario, motivo });
+      void _cuenta;
+      resultados.push(linea);
+    } catch (error) {
+      if (error instanceof PublicadorError) {
+        if (e.auditor.caido) parar = true;
+        else if (esFreno(error.fallo) && error.texto !== CADA_30_SEGUNDOS) {
+          parar = true;
+          esperaSeg = error.esperaSeg;
+        }
+        resultados.push({ id, tipo: base.level, error: textoDe(error) });
+      } else if (error instanceof McpToolError) resultados.push({ id, tipo: base.level, error: error.message });
+      else throw error;
+    }
+  }
+  return {
+    ad_account_id: e.cuenta.id,
+    restaurados: resultados.filter((r) => !r.error && !r.sin_cambios).length,
+    con_error: resultados.filter((r) => r.error).length,
+    resultados,
+    ...(sinIntentar.length ? { sin_intentar: sinIntentar, ...(esperaSeg ? { repetir_en_segundos: esperaSeg } : {}), siguiente: "Repite la llamada con esos ids." } : {}),
   };
 }
 
@@ -602,6 +764,7 @@ async function duplicarCampana(args: Args, ctx: McpOperadorContext) {
 
 const TIENDA = { type: "string", description: "Código de la tienda (mireva-cr, mireva-hn, mireva-sv). Opcional si la clave opera en una sola." };
 const CUENTA = { type: "string", description: "Cuenta publicitaria de la tienda (solo números)." };
+const MOTIVO = { type: "string", maxLength: MOTIVO_MAX, description: "Por qué se hace. Queda en marketing_historial_cambios." };
 const EN_VIVO = "EN VIVO: cambia pauta real. ";
 const SIN_SABER = "No se pudo confirmar el resultado. Consulta el estado actual con marketing_pub_listar_recursos o marketing_pub_estado_lote antes de repetir.";
 
@@ -642,6 +805,7 @@ export const OPERADOR_TOOLS: McpTool<McpOperadorContext>[] = [
         tipo: { type: "string", enum: ["campaign", "adset", "ad"], description: "Qué son los ids: todos del mismo tipo." },
         ids: { type: "array", minItems: 1, maxItems: IDS_MAX, items: { type: "string" }, description: "Ids de Meta (solo números, como texto)." },
         estado: { type: "string", enum: ["ACTIVE", "PAUSED"] },
+        motivo: MOTIVO,
       },
     },
     run: (args, ctx) => conTextos(() => cambiarEstado(args, ctx), SIN_SABER),
@@ -652,7 +816,7 @@ export const OPERADOR_TOOLS: McpTool<McpOperadorContext>[] = [
     escribe: { idempotente: true, enVivo: true },
     description:
       `${EN_VIVO}Pone el presupuesto diario de UNA campaña (solo si es CBO) o de UN conjunto (solo si su campaña es ABO). Es el valor final, no un aumento. ` +
-      "Rechaza menos del mínimo de la cuenta o más del tope de la clave. Responde el valor de antes y el de después.",
+      "Rechaza menos del mínimo de la cuenta o más de los topes de la clave (por objeto, suma de la cuenta, subidas al día y % por subida), y dice cuál y cuánto se permite. Responde el valor de antes y el de después.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -663,9 +827,52 @@ export const OPERADOR_TOOLS: McpTool<McpOperadorContext>[] = [
         tipo: { type: "string", enum: ["campaign", "adset"] },
         id: { type: "string" },
         daily_budget: { type: "integer", minimum: 1, description: "En la unidad mínima de la moneda de la cuenta (en USD, centavos: 1500 = USD 15,00)." },
+        motivo: MOTIVO,
       },
     },
     run: (args, ctx) => conTextos(() => actualizarPresupuesto(args, ctx), SIN_SABER),
+  },
+  {
+    name: "marketing_ads_fijar_presupuesto_base",
+    title: "Operar: fijar el presupuesto base",
+    escribe: { idempotente: true, enVivo: true },
+    description:
+      "Guarda en Kairo el presupuesto base de UNA campaña CBO o de UN conjunto ABO: el valor al que vuelve marketing_ads_restaurar_presupuesto_base. No cambia el presupuesto en Meta. " +
+      "Sin daily_budget guarda el actual. Si no se fija, Kairo toma el de antes de la primera subida. No puede pasar del tope de la clave.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["ad_account_id", "tipo", "id"],
+      properties: {
+        tienda: TIENDA,
+        ad_account_id: CUENTA,
+        tipo: { type: "string", enum: ["campaign", "adset"] },
+        id: { type: "string" },
+        daily_budget: { type: "integer", minimum: 1, description: "En la unidad mínima de la moneda de la cuenta (en USD, centavos). Sin él, el presupuesto actual." },
+        motivo: MOTIVO,
+      },
+    },
+    run: (args, ctx) => conTextos(() => fijarBase(args, ctx), "No se pudo confirmar si la base quedó guardada. Repite la llamada: no se duplica."),
+  },
+  {
+    name: "marketing_ads_restaurar_presupuesto_base",
+    title: "Operar: volver al presupuesto base",
+    escribe: { idempotente: true, enVivo: true },
+    description:
+      `${EN_VIVO}Devuelve hasta ${IDS_MAX} campañas o conjuntos a su presupuesto base guardado (campañas y conjuntos se pueden mezclar). Responde por cada id cuánto tenía y cuánto quedó. ` +
+      "Si la base es más alta que el presupuesto actual cuenta como una subida, con todos los topes de la clave.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["ad_account_id", "ids"],
+      properties: {
+        tienda: TIENDA,
+        ad_account_id: CUENTA,
+        ids: { type: "array", minItems: 1, maxItems: IDS_MAX, items: { type: "string" }, description: "Ids de campañas o conjuntos con base guardada." },
+        motivo: MOTIVO,
+      },
+    },
+    run: (args, ctx) => conTextos(() => restaurarBase(args, ctx), SIN_SABER),
   },
   {
     name: "marketing_pub_duplicar_campana",
@@ -690,9 +897,18 @@ export const OPERADOR_TOOLS: McpTool<McpOperadorContext>[] = [
   },
 ];
 
+const topesEnTexto = (t: TopesEnVivo): string =>
+  [
+    t.cuenta !== null ? `los presupuestos activos de una cuenta no pueden sumar más de ${presupuestoEnTexto(Math.round(t.cuenta * 100), "USD")} al día` : "",
+    t.subidas !== null ? `cada campaña o conjunto se sube como mucho ${t.subidas} ${t.subidas === 1 ? "vez" : "veces"} al día` : "",
+    t.porcentaje !== null ? `cada subida es de ${t.porcentaje} % como mucho` : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
+
 /** Se suma a las instrucciones del conector solo para una clave que puede operar en vivo. */
-export const instruccionesDeOperar = (tiendas: McpStore[], tope: number): string =>
+export const instruccionesDeOperar = (tiendas: McpStore[], tope: number, topes: TopesEnVivo): string =>
   ` Esta clave opera pauta EN VIVO en ${tiendas.map((s) => s.label).join(", ")}: enciende lotes (marketing_pub_activar_lote), enciende y pausa (marketing_ads_cambiar_estado), ` +
-  "cambia presupuestos diarios (marketing_ads_actualizar_presupuesto) y duplica campañas en pausa (marketing_pub_duplicar_campana). Estos cambios gastan dinero real: " +
+  "cambia presupuestos diarios (marketing_ads_actualizar_presupuesto), los devuelve a su base (marketing_ads_restaurar_presupuesto_base) y duplica campañas en pausa (marketing_pub_duplicar_campana). Estos cambios gastan dinero real: " +
   "confirma con la persona antes de encender o subir un presupuesto, salvo que ya te lo haya pedido. " +
-  `Tope: ${presupuestoEnTexto(Math.round(tope * 100), "USD")} al día por campaña o conjunto. Cada cambio queda anotado con el nombre de la clave. No puede borrar ni archivar nada.`;
+  `Tope: ${presupuestoEnTexto(Math.round(tope * 100), "USD")} al día por campaña o conjunto${topesEnTexto(topes) ? `; además, ${topesEnTexto(topes)}` : ""}. Cada cambio queda anotado con el nombre de la clave. No puede borrar ni archivar nada.`;

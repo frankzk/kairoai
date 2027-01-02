@@ -1773,8 +1773,8 @@ JSON-RPC 2.0 y respuesta JSON, sin sesiones ni streaming (`GET` responde 405).
     conjunto o en la campaña (un anuncio dentro de una CBO de 2 000 USD no se enciende
     con un tope de 300), y los conjuntos que arrancarían con una campaña ABO. Un presupuesto total no se puede comparar: lo enciende una
     persona. Otra moneda se convierte con la tasa de Marketing; sin tasa se
-    rechaza (`lib/kairo-mcp-tope.ts`; la tasa que fijó el equipo no vence). Pausar no tiene tope. No limita la suma de
-    varias campañas.
+    rechaza (`lib/kairo-mcp-tope.ts`; la tasa que fijó el equipo no vence). Pausar no tiene tope. La suma de
+    varias campañas la limita otro tope, opcional (ver «Surf scaling»).
   - **Duplicar no deja dos:** cada copia nace con la marca de su renglón de auditoría
     en el nombre. Repetir el mismo pedido sigue con la copia que quedó a medias.
   - Una clave que solo opera ve además las dos herramientas de consulta del Publicador.
@@ -1783,6 +1783,56 @@ JSON-RPC 2.0 y respuesta JSON, sin sesiones ni streaming (`GET` responde 405).
     escribe (`lib/kairo-mcp-auditoria.ts`). No tiene pantalla. Los cambios de
     presupuesto salen además en el historial de Marketing, y comparten su reserva
     con el botón de Kairo.
+
+## Surf scaling: datos intradía, presupuesto base y topes (2027-01-02)
+
+Para que un asistente revise cada hora y suba o devuelva presupuestos según el CPA
+del día. **Kairo guarda los datos y calcula una sugerencia; no cambia presupuestos
+solo.** Migración `20270102120000_marketing_surf_scaling.sql`; sin ella todo lo
+anterior sigue igual, los dos crons responden «pendiente» y los campos nuevos van en
+`null` con una nota.
+
+- **Cron `marketing-meta`** (cada 15 min, `lib/marketing-meta-sync.ts`): por cada
+  cuenta, campañas, conjuntos y anuncios. En cada corrida, el estado y hoy por hora y
+  por día; en la primera de cada hora, además, los 3 días anteriores (7 la primera
+  vez), las ventanas de 3, 7 y 30 días, el historial de Meta, la foto de la hora
+  (`meta_objetos_hora`) y el cierre del día anterior. Si el cupo de Meta pasa de 75 %
+  deja lo de una vez por hora; con 95 %, para. Tablas: `meta_insights_hourly`,
+  `meta_insights_daily` (`dias` = 1, 3, 7 o 30, con `date` = último día), `meta_objetos`,
+  `meta_cambios`, `meta_sync_cuentas` (cuándo se leyó y `cuadre`: suma por hora contra
+  el día). Un trigger no reescribe una fila de insights igual a la guardada.
+- **Meta no da por hora** alcance, frecuencia ni `video_*`: solo por día o ventana. El
+  alcance nunca se suma.
+- **Cron `marketing-pedidos`** (cada hora, `lib/marketing-pedidos-guardar.ts`):
+  `marketing_pedidos`, anónimos (valor local y en USD con su tipo de cambio, hora,
+  estado, unidades, oferta, UTM, canal, `atribucion` = `utm` o `reparto`) y, una vez al
+  día, `marketing_rentabilidad_diaria`.
+- **Ventas** (`lib/marketing-ventas.ts`): los mismos pedidos de Gestión y Finanzas, y el
+  mismo reparto que los pedidos reales: con UTM a su campaña; el resto, por producto
+  según el gasto del día. Las campañas suman el total y las horas suman el día. Sin tipo
+  de cambio guardado (lempira), usa el de referencia de open.er-api.com y lo dice
+  (`lib/marketing-tasa.ts`); metas y CPA no lo usan.
+- **«Hoy» y las horas** van en la zona de la cuenta publicitaria. `null` = sin dato;
+  `0` = se leyó y no hubo nada.
+- **Conector** (`lib/kairo-mcp-surf.ts`): campos nuevos en `marketing_campanas`,
+  `marketing_productos` y `marketing_anuncios` (ninguno anterior cambió), y dos
+  herramientas de lectura: `marketing_intradia` y `marketing_historial_cambios` (claves,
+  pantalla de Kairo y Ads Manager, unidos sin repetir; `lib/marketing-historial.ts`).
+- **Reglas** (`lib/marketing-surf.ts`): `decision.surf_scaling` en `marketing_campanas`.
+  Umbrales por tienda en Usuarios y accesos › Reglas de surf scaling
+  (`marketing_surf_reglas`, permiso de editar Marketing); el conector las lee, no las
+  cambia.
+- **Presupuesto base** (`meta_presupuesto_base`): lo fija una clave
+  (`marketing_ads_fijar_presupuesto_base`), la primera subida (el valor de antes) o el
+  cierre del día. El cierre no toca lo fijado a mano ni lo que una clave movió hoy o
+  ayer. `marketing_ads_restaurar_presupuesto_base` vuelve a ella; si eso es subir, valen
+  todos los topes.
+- **Topes por clave** (`lib/kairo-mcp-limites.ts`), opcionales, además del tope por
+  objeto: suma de presupuestos diarios activos de la cuenta, subidas por objeto al día y
+  % por subida. Se ponen al crear la clave y se cambian después con «Topes»
+  (`PATCH /api/mcp-keys/[id]`). Subir y encender reservan la cuenta
+  (`kairo_mcp_turnos`) para que dos llamadas a la vez no pasen juntas; bajar y pausar
+  no tienen estos topes. Un presupuesto total no tiene valor diario: no suma.
 
 ## Gestión: guías detrás de cada cifra de «Efectividad por paquetería» (2026-12-05)
 

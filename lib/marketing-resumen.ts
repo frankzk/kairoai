@@ -86,6 +86,9 @@ export interface ProductHighlight {
   tag: ProductTag;
   /** Short reason of the tag, in Spanish. */
   reason: string;
+  /** Catalog keys of the product and the positions in `campaigns` of the ones that sell it. */
+  members: string[];
+  campaigns: number[];
 }
 
 export interface HighlightCampaign {
@@ -150,8 +153,9 @@ export function buildProductHighlights(input: {
   const unassignedSpend = input.campaigns.some(
     (c) => c.spend > 0 && !c.mapping,
   );
-  const sells = input.campaigns.map((c) => ({
+  const sells = input.campaigns.map((c, index) => ({
     ...c,
+    index,
     members: c.mapping ? mappingMemberKeys(c.mapping, families) : [],
   }));
   return items.map((p) => {
@@ -228,6 +232,8 @@ export function buildProductHighlights(input: {
       coverage,
       tag,
       reason: reason.charAt(0).toLocaleUpperCase("es") + reason.slice(1),
+      members: p.members,
+      campaigns: related.map((c) => c.index),
     };
   });
 }

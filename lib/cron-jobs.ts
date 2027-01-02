@@ -32,6 +32,8 @@ export interface CronJob {
 //   :04/:19/:34/:49 call-recordings · :01/:11/:21/:31/:41/:51 icomfly-whatsapp-ads (≤ 60 consultas
 //   a iComfly por tienda, consultas a la base por clave o índice) ·
 //   :14/:29/:44/:59 drop (≤ 10 páginas de Drop por tienda, upsert por clave) ·
+//   :09/:24/:39/:54 marketing-meta (lee Meta; upsert por clave, lo igual no se reescribe) ·
+//   :56 marketing-pedidos (una lectura de la tabla de pedidos por tienda) ·
 //   15:26 UTC (09:26 en CR y HN) boxful, una vez al día ·
 //   12:37 UTC (06:37 en CR y HN) gastos-recurrentes, una vez al día.
 // Al agregar uno pesado, busca un minuto libre.
@@ -76,6 +78,10 @@ export const CRON_JOBS: CronJob[] = [
   { name: "finance-pendientes", label: "Tabla de Gestión en cola", everyMinutes: 3 },
   // Anuncios que Marketing › Publicar (o el conector MCP) dejó en la cola.
   { name: "marketing-publicador", label: "Publicación de anuncios en Meta", everyMinutes: 1 },
+  // Surf scaling (02/01/2027): métricas de Meta por hora y pedidos con valor.
+  // Sin la migración 20270102120000 responden ok sin hacer nada.
+  { name: "marketing-meta", label: "Métricas de Meta por hora", everyMinutes: 15 },
+  { name: "marketing-pedidos", label: "Pedidos y rentabilidad para Marketing", everyMinutes: 60 },
   { name: "incidencias", label: "Novedades", everyMinutes: 60 },
   { name: "moovin", label: "Tracking Moovin", everyMinutes: 60 },
   { name: "forza", label: "Tracking Forza (Honduras y El Salvador)", everyMinutes: 60 },

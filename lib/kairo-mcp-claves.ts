@@ -108,3 +108,40 @@ export function topeDeClave(valor: unknown): { tope: number | null } | { error: 
 /** El tope que vale: el de la clave si es válido; si no, el del servidor. */
 export const topeQueVale = (tope: number | null | undefined): number =>
   typeof tope === "number" && Number.isFinite(tope) && tope > 0 ? Math.min(tope, MCP_TOPE_DIARIO_MAX_USD) : MCP_TOPE_DIARIO_USD;
+
+/* --------------------------------- Topes opcionales de una clave que opera */
+
+/** null = sin ese tope. El de cada campaña o conjunto (`tope`) va siempre y es aparte. */
+export interface TopesEnVivo {
+  /** Lo más que pueden sumar los presupuestos diarios activos de una cuenta, en USD. */
+  cuenta: number | null;
+  /** Subidas del mismo objeto en un día. */
+  subidas: number | null;
+  /** Cuánto puede crecer un presupuesto en un cambio, en %. */
+  porcentaje: number | null;
+}
+export const SIN_TOPES: TopesEnVivo = { cuenta: null, subidas: null, porcentaje: null };
+export const MCP_TOPE_CUENTA_MAX_USD = 99_999;
+
+/** Lee los topes opcionales de una solicitud. Vacío o null = sin tope. Lo que no venga queda en `antes`. */
+export function topesEnVivoDe(body: Record<string, unknown>, antes: TopesEnVivo = SIN_TOPES): { topes: TopesEnVivo } | { error: string } {
+  const campos = [
+    { de: "tope_gasto_diario_total_por_cuenta_usd", a: "cuenta", max: MCP_TOPE_CUENTA_MAX_USD, entero: false, que: "El tope de toda la cuenta", unidad: " USD" },
+    { de: "max_subidas_por_objeto_por_dia", a: "subidas", max: 24, entero: true, que: "El máximo de subidas al día", unidad: "" },
+    { de: "max_porcentaje_por_subida", a: "porcentaje", max: 500, entero: false, que: "El máximo por subida", unidad: " %" },
+  ] as const;
+  const topes = { ...antes };
+  for (const c of campos) {
+    const v = body[c.de];
+    if (v === undefined) continue;
+    if (v === null || (typeof v === "string" && !v.trim())) {
+      topes[c.a] = null;
+      continue;
+    }
+    const n = typeof v === "number" ? v : typeof v === "string" && /^\d{1,6}([.,]\d{1,2})?$/.test(v.trim()) ? Number(v.trim().replace(",", ".")) : NaN;
+    if (!Number.isFinite(n) || n < 1 || n > c.max || (c.entero ? !Number.isInteger(n) : Math.abs(n * 100 - Math.round(n * 100)) > 1e-6))
+      return { error: `${c.que} va de 1 a ${c.max}${c.unidad}${c.entero ? ", sin decimales" : ""}.` };
+    topes[c.a] = n;
+  }
+  return { topes };
+}

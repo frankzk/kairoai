@@ -101,7 +101,7 @@ import {
 } from "../lib/kairo-mcp-claves-db";
 import { handleMcpRequest, limpiarCacheMcp, mcpAcceso } from "../lib/kairo-mcp-server";
 import { GET, POST } from "../app/api/mcp-keys/route";
-import { DELETE } from "../app/api/mcp-keys/[id]/route";
+import { DELETE, PATCH } from "../app/api/mcp-keys/[id]/route";
 
 const admin = { id: 1, nombre: "Frank", permisos: ["usuarios", "marketing"], tiendas: ["mireva-cr", "mireva-hn"], staffId: null };
 
@@ -181,7 +181,7 @@ describe("claves del conector: base", () => {
   it("encuentra la clave encendida y deja de encontrarla al apagarla", async () => {
     const creada = await createMcpKey({ nombre: "Grok Bot", tiendas: ["mireva-cr"], by: "Frank" });
     if ("error" in creada) throw new Error(creada.error);
-    expect(await findActiveMcpKey(creada.clave)).toEqual({ id: 1, nombre: "Grok Bot", tiendas: ["mireva-cr"], publicar: [], operar: [], tope: null });
+    expect(await findActiveMcpKey(creada.clave)).toEqual({ id: 1, nombre: "Grok Bot", tiendas: ["mireva-cr"], publicar: [], operar: [], tope: null, topes: { cuenta: null, subidas: null, porcentaje: null } });
     expect(await findActiveMcpKey(nuevaClaveMcp().clave)).toBeNull();
     const apagada = await revokeMcpKey(1, "Miriam", new Date("2026-12-05T10:00:00Z"));
     expect(apagada).toMatchObject({ revoked_at: "2026-12-05T10:00:00.000Z", revoked_by: "Miriam" });
@@ -388,6 +388,29 @@ describe("/api/mcp-keys", () => {
     expect(await findActiveMcpKey(opera.clave)).toMatchObject({ publicar: [], operar: ["mireva-cr"], tope: 80 });
     expect(db.events.at(-1)?.[3]).toMatchObject({ operar: ["mireva-cr"], tope_diario_usd: 80 });
     expect((await (await GET()).json()).tope).toEqual({ defecto: 300, maximo: 10_000 });
+  });
+
+  it("los topes se cambian en una clave encendida, sin tocar sus permisos, y solo por quien publica en sus tiendas", async () => {
+    const cambiar = (body: unknown, id = "1") =>
+      PATCH(new NextRequest(`https://kairo.test/api/mcp-keys/${id}`, { method: "PATCH", body: JSON.stringify(body) }), { params: { id } });
+    db.identity = { ...admin, permisos: [...admin.permisos, "marketing_publicar"] };
+    const creada = await (await POST(req("POST", { nombre: "Grok", tiendas: ["mireva-cr"], operar: ["mireva-cr"], tope_diario_usd: 20, max_subidas_por_objeto_por_dia: "3" }))).json();
+    expect(creada.key).toMatchObject({ presupuesto_max_diario_usd: 20, max_subidas_dia: 3, max_porcentaje_subida: null });
+    const res = await cambiar({ tope_diario_usd: 60, tope_gasto_diario_total_por_cuenta_usd: "250", max_porcentaje_por_subida: 20, tiendas: ["mireva-hn"] });
+    expect(res.status).toBe(200);
+    // Lo que no vino queda igual.
+    expect((await res.json()).key).toMatchObject({ tiendas: ["mireva-cr"], presupuesto_max_diario_usd: 60, tope_cuenta_diario_usd: 250, max_subidas_dia: 3, max_porcentaje_subida: 20 });
+    expect(await findActiveMcpKey(creada.clave)).toMatchObject({ tope: 60, topes: { cuenta: 250, subidas: 3, porcentaje: 20 } });
+    expect(db.events.at(-1)).toMatchObject([null, "Frank", "clave_mcp_topes", { clave_id: 1, antes: { diario: 20 }, despues: { diario: 60, cuenta: 250 } }]);
+    expect((await (await cambiar({ max_subidas_por_objeto_por_dia: "" })).json()).key.max_subidas_dia).toBeNull();
+    for (const malo of [{ max_subidas_por_objeto_por_dia: 2.5 }, { max_porcentaje_por_subida: 0 }, { tope_gasto_diario_total_por_cuenta_usd: "mil" }, { tope_diario_usd: 50_000 }]) expect((await cambiar(malo)).status).toBe(400);
+    db.identity = admin;
+    expect((await cambiar({ tope_diario_usd: 300 })).status).toBe(403);
+    db.identity = { ...admin, permisos: [...admin.permisos, "marketing_publicar"] };
+    await POST(req("POST", { nombre: "Lectora", tiendas: ["mireva-cr"] }));
+    expect((await cambiar({ tope_diario_usd: 60 }, "2")).status).toBe(400);
+    await borrar("1");
+    expect((await cambiar({ tope_diario_usd: 60 })).status).toBe(404);
   });
 
   it("apaga una clave y lo deja anotado", async () => {
